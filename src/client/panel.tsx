@@ -232,6 +232,11 @@ function FeatureCard(props: {
     return map
   }, [pulls])
   const hasDocs = feature.docs.length > 0
+  const duplicateRepos = new Set(
+    feature.repos
+      .map(repo => repo.repository ?? repo.name)
+      .filter((name, index, all) => all.indexOf(name) !== index),
+  )
   const treeStyle: CSSProperties = {
     borderLeft: `1px solid ${TOKEN.border}`,
     marginLeft: 5,
@@ -373,9 +378,9 @@ function FeatureCard(props: {
                   <div key={repo.path} style={{ minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 12, padding: '2px 0' }}>
                       <TreeGlyph last={last} />
-                      <span style={{ fontFamily: MONO }}>{repo.name}</span>
-                      {repo.repository !== undefined && repo.repository !== repo.name && (
-                        <span style={{ color: TOKEN.muted, fontSize: 10.5 }}>({repo.repository})</span>
+                      <span style={{ fontFamily: MONO }}>{repo.repository ?? repo.name}</span>
+                      {duplicateRepos.has(repo.repository ?? repo.name) && (
+                        <span style={{ color: TOKEN.muted, fontSize: 10 }}>{repo.name}</span>
                       )}
                       <span style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 11 }}>
                         {repo.branch === '' ? '(detached)' : repo.branch}
@@ -453,20 +458,6 @@ function FeatureCard(props: {
               </div>
             </>
           )}
-          <div
-            style={{
-              padding: '4px 0 0',
-              color: TOKEN.muted,
-              fontFamily: MONO,
-              fontSize: 10.5,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-            title={feature.dir}
-          >
-            {feature.dir}
-          </div>
         </div>
       )}
     </section>
@@ -516,6 +507,146 @@ function DocumentView(props: {
   )
 }
 
+/** One option of the branch combobox. */
+interface BranchOption {
+  value: string
+  label: string
+  hint?: string
+}
+
+/** Preview of the branch the Host will create when none is chosen. */
+function previewBranch(feature: string): string {
+  const match = /^([A-Za-z]+)[-_](.+)$/u.exec(feature.trim())
+  const kinds: Record<string, string> = {
+    feat: 'feat', feature: 'feat', fix: 'fix', bug: 'fix', hotfix: 'fix',
+    chore: 'chore', refactor: 'refactor', docs: 'docs',
+  }
+  if (match !== null && kinds[match[1].toLowerCase()] !== undefined) return `${kinds[match[1].toLowerCase()]}/${match[2]}`
+  return feature.trim() === '' ? 'feat/<需求>' : `feat/${feature.trim()}`
+}
+
+/**
+ * Searchable branch picker with an inline option list.
+ *
+ * The list expands inside the card instead of floating: an overlay needs an
+ * opaque colour, and the theme only exposes translucent layers, so an overlay
+ * would either be unreadable or fight the theme in light mode.
+ */
+function BranchPicker(props: {
+  value: string
+  options: BranchOption[]
+  placeholder: string
+  onChange: (value: string) => void
+}): ReactNode {
+  const { value, options, placeholder, onChange } = props
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const filtered = options.filter(option => query === ''
+    || `${option.label} ${option.hint ?? ''}`.toLowerCase().includes(query.toLowerCase()))
+  return (
+    <div style={{ display: 'grid', gap: 4 }}>
+      <input
+        type="text"
+        value={open ? query : value}
+        placeholder={placeholder}
+        onFocus={() => {
+          setQuery(value)
+          setOpen(true)
+        }}
+        onChange={(event) => {
+          setQuery(event.target.value)
+          setOpen(true)
+        }}
+        onBlur={() => {
+          window.setTimeout(() => {
+            setOpen(false)
+            if (query.trim() !== value) onChange(query.trim())
+            setQuery('')
+          }, 120)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            onChange(query.trim())
+            setOpen(false)
+            setQuery('')
+          }
+          if (event.key === 'Escape') {
+            setOpen(false)
+            setQuery('')
+          }
+        }}
+        style={{ ...INPUT, fontSize: 11.5, fontFamily: MONO, padding: '3px 7px' }}
+      />
+      {open && (
+        <div style={{
+          display: 'grid',
+          gap: 1,
+          maxHeight: 170,
+          overflow: 'auto',
+          border: `1px solid ${TOKEN.border}`,
+          borderRadius: 6,
+          padding: 3,
+        }}>
+          {filtered.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 10.5, padding: '2px 6px' }}>
+              没有匹配的分支，回车使用输入值
+            </div>
+          )}
+          {filtered.slice(0, 80).map(option => (
+            <button
+              key={option.value}
+              type="button"
+              onMouseDown={(event) => {
+                event.preventDefault()
+                onChange(option.value)
+                setOpen(false)
+                setQuery('')
+              }}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'baseline',
+                gap: 8,
+                appearance: 'none',
+                border: 'none',
+                borderRadius: 4,
+                background: option.value === value ? TOKEN.hover : 'transparent',
+                color: TOKEN.text,
+                padding: '3px 6px',
+                fontSize: 11.5,
+                textAlign: 'left',
+                cursor: 'pointer',
+              }}
+            >
+              <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {option.label}
+              </span>
+              {option.hint !== undefined && (
+                <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>{option.hint}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Small label above a compact form control. */
+function FormLabel(props: { text: string, hint?: string, children: ReactNode }): ReactNode {
+  const { text, hint, children } = props
+  return (
+    <label style={{ display: 'grid', gap: 4, minWidth: 0 }}>
+      <span style={{ color: TOKEN.muted, fontSize: 10.5 }}>
+        {text}
+        {hint === undefined ? null : <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.8 }}>{hint}</span>}
+      </span>
+      {children}
+    </label>
+  )
+}
+
 /** Inline form that creates a workspace and optionally enters it. */
 function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCancel: () => void; onCreated: () => void }) {
   const { sessionId, initialFeature, onCancel, onCreated } = props
@@ -549,20 +680,67 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     loadRepos(false)
   }, [loadRepos])
 
+  const autoBranch = previewBranch(feature)
   const extraSources = extra.split('\n').map(line => line.trim()).filter(line => line !== '')
   const chosen = (repos ?? []).filter(repo => picked[repo.path] === true)
-  // Every entry carries its own branch: repositories of one requirement often
-  // live on different branches, so there is no meaningful "shared branch".
   const baseOf = (repo: LocalRepository): string => {
-    const pickedBase = bases[repo.path]
-    if (pickedBase !== undefined && pickedBase !== '') return pickedBase
+    const value = bases[repo.path]
+    if (value !== undefined && value !== '') return value
     return repo.currentBranch ?? repo.defaultBranch ?? 'HEAD'
   }
+  const branchOptions = (repo: LocalRepository): BranchOption[] => {
+    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}`, hint: '新分支' }]
+    if (repo.currentBranch !== undefined) options.push({ value: repo.currentBranch, label: repo.currentBranch, hint: '当前' })
+    if (repo.defaultBranch !== undefined && repo.defaultBranch !== repo.currentBranch) {
+      options.push({ value: repo.defaultBranch, label: repo.defaultBranch, hint: '主干' })
+    }
+    for (const branch of repo.branches ?? []) {
+      if (branch === repo.currentBranch || branch === repo.defaultBranch) continue
+      options.push({ value: branch, label: branch, hint: branch.startsWith('origin/') ? '远端' : '本地' })
+    }
+    return options
+  }
+  const baseOptions = (repo: LocalRepository): BranchOption[] => {
+    const options: BranchOption[] = []
+    if (repo.defaultBranch !== undefined) options.push({ value: repo.defaultBranch, label: repo.defaultBranch, hint: '主干' })
+    if (repo.currentBranch !== undefined && repo.currentBranch !== repo.defaultBranch) {
+      options.push({ value: repo.currentBranch, label: repo.currentBranch, hint: '当前' })
+    }
+    for (const branch of repo.branches ?? []) {
+      if (branch === repo.currentBranch || branch === repo.defaultBranch) continue
+      options.push({ value: branch, label: branch, hint: branch.startsWith('origin/') ? '远端' : '本地' })
+    }
+    return options
+  }
   const entries = [
-    ...chosen.map(repo => ({ key: `local:${repo.name}`, label: repo.name, name: repo.name, source: repo.path, base: baseOf(repo) })),
-    ...extraSources.map((source, index) => ({ key: `src:${index}:${source}`, label: source, name: undefined, source, base: undefined })),
+    ...chosen.map(repo => ({
+      key: repo.path,
+      label: repo.name,
+      name: repo.name,
+      source: repo.path,
+      branch: (branches[repo.path] ?? '').trim(),
+      slot: (slots[repo.path] ?? '').trim(),
+      base: baseOf(repo),
+    })),
+    ...extraSources.map((source, index) => {
+      const key = `src:${index}:${source}`
+      return {
+        key,
+        label: source,
+        name: undefined,
+        source,
+        branch: (branches[key] ?? '').trim(),
+        slot: (slots[key] ?? '').trim(),
+        base: undefined,
+      }
+    }),
   ]
   const total = entries.length
+  // Two checkouts can share a repository name (frontend-workspaces/foo and
+  // foo); only then is the parent folder worth showing.
+  const duplicateNames = new Set(
+    (repos ?? []).map(repo => repo.name).filter((name, index, all) => all.indexOf(name) !== index),
+  )
 
   const submit = async (): Promise<void> => {
     if (feature.trim() === '') {
@@ -578,17 +756,13 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     try {
       const outcome = await createWorkspace(sessionId, {
         feature: feature.trim(),
-        repos: entries.map(entry => {
-          const branch = (branches[entry.key] ?? '').trim()
-          const slot = (slots[entry.key] ?? '').trim()
-          return {
-            ...(entry.name === undefined ? {} : { name: entry.name }),
-            ...(slot === '' ? {} : { slot }),
-            source: entry.source,
-            ...(entry.base === undefined ? {} : { base: entry.base }),
-            ...(branch === '' ? {} : { branch }),
-          }
-        }),
+        repos: entries.map(entry => ({
+          ...(entry.name === undefined ? {} : { name: entry.name }),
+          ...(entry.slot === '' ? {} : { slot: entry.slot }),
+          source: entry.source,
+          ...(entry.base === undefined ? {} : { base: entry.base }),
+          ...(entry.branch === '' ? {} : { branch: entry.branch }),
+        })),
         enter,
         fetch: fetchFirst,
       })
@@ -596,9 +770,6 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         onCreated()
         return
       }
-      // Per-repository failures are the norm (a branch already checked out
-      // elsewhere, a locked worktree); showing them beats an apparently
-      // successful create that produced nothing.
       setResult(outcome)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -616,7 +787,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-            目录与文档已建好，但有些仓库没建成工作树：
+            有些仓库没建成工作树：
           </div>
           {result.repos.map(row => (
             <div key={row.name} style={{ marginBottom: 8 }}>
@@ -646,149 +817,169 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <div style={{ ...HEADER }}>
+      <div style={HEADER}>
         <strong style={{ flex: '1 1 auto' }}>{initialFeature === undefined ? '新建 worktrees' : `添加仓库 · ${initialFeature}`}</strong>
         <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
       </div>
       <div style={CONTENT}>
-        <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-          选仓库（或粘贴 Gitee/本地地址）→ 填需求名 → 创建。分支留空时自动建
-          <code style={{ fontFamily: MONO }}> feat/&lt;需求&gt;</code>，填了则复用已有分支。
-        </div>
-        {fieldRow('需求名', '如 feat-dcu-mlu', (
+        <FormLabel text="需求名" hint="创建后成为 <项目>/<需求> 目录">
           <input
             type="text"
             value={feature}
             readOnly={initialFeature !== undefined}
             placeholder="feat-dcu-mlu"
             onChange={event => setFeature(event.target.value)}
-            style={{ ...INPUT, maxWidth: 260 }}
+            style={{ ...INPUT, fontSize: 12 }}
           />
-        ))}
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 11, margin: '2px 0 4px' }}>
-          <span style={{ color: TOKEN.muted }}>Git 仓库</span>
-          <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted }}>
-            <input
-              type="checkbox"
-              checked={fetchFirst}
-              onChange={event => setFetchFirst(event.target.checked)}
-            />
-            先 fetch origin（落后数才准）
+        </FormLabel>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '12px 0 6px' }}>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>本地仓库</span>
+          <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted, fontSize: 11 }}>
+            <input type="checkbox" checked={fetchFirst} onChange={event => setFetchFirst(event.target.checked)} />
+            先 fetch origin
           </label>
-          <button
-            type="button"
-            style={buttonStyle()}
-            disabled={refreshing}
-            onClick={() => loadRepos(fetchFirst)}
-          >
-            {refreshing ? '刷新中…' : '刷新列表'}
+          <button type="button" style={buttonStyle()} disabled={refreshing} onClick={() => loadRepos(fetchFirst)}>
+            {refreshing ? '刷新中…' : '刷新'}
           </button>
         </div>
-        <div style={{ maxHeight: 180, overflow: 'auto', border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: 6 }}>
+        <div style={{ display: 'grid', gap: 6, maxHeight: 320, overflow: 'auto', paddingRight: 2 }}>
           {repos === undefined && <div style={{ color: TOKEN.muted, fontSize: 11 }}>读取中…</div>}
           {repos !== undefined && repos.length === 0 && (
             <div style={{ color: TOKEN.muted, fontSize: 11 }}>项目根目录下没有可用的主检出，直接粘贴地址吧。</div>
           )}
-          {(repos ?? []).map((repo, index) => {
-            const previous = (repos ?? [])[index - 1]
-            const showGroup = repo.group !== '' && (previous === undefined || previous.group !== repo.group)
+          {(repos ?? []).map(repo => {
+            const checked = picked[repo.path] === true
+            const branch = branches[repo.path] ?? ''
             return (
-              <div key={repo.path}>
-                {showGroup && (
-                  <div style={{ color: TOKEN.muted, fontSize: 10.5, margin: '4px 0 1px' }}>{repo.group}/</div>
-                )}
-                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, padding: '1px 0', paddingLeft: repo.group === '' ? 0 : 8 }}>
+              <div
+                key={repo.path}
+                style={{
+                  border: `1px solid ${TOKEN.border}`,
+                  borderRadius: 8,
+                  padding: '6px 9px',
+                  background: checked ? TOKEN.surface : 'transparent',
+                }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={picked[repo.path] === true}
+                    checked={checked}
                     onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
                   />
-                  <span style={{ fontFamily: MONO }}>{repo.name}</span>
-                  <select
-                    value={baseOf(repo)}
-                    disabled={picked[repo.path] !== true}
-                    title="开发分支（feat/<需求>）从这条基线拉出"
-                    onChange={event => setBases(current => ({ ...current, [repo.path]: event.target.value }))}
-                    style={{ ...INPUT, maxWidth: 190, fontSize: 11, padding: '1px 4px' }}
-                  >
-                    {[
-                      ...(repo.currentBranch === undefined ? [] : [{ value: repo.currentBranch, label: `当前 ${repo.currentBranch}` }]),
-                      ...(repo.defaultBranch === undefined ? [] : [{ value: repo.defaultBranch, label: `主干 ${repo.defaultBranch}` }]),
-                      ...(repo.branches ?? [])
-                        .filter(branch => branch !== repo.currentBranch && branch !== repo.defaultBranch)
-                        .map(branch => ({ value: branch, label: branch })),
-                    ].map(option => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
+                  <span style={{ fontFamily: MONO, fontSize: 12 }}>{repo.name}</span>
+                  {repo.group !== '' && duplicateNames.has(repo.name) && (
+                    <span style={{ color: TOKEN.muted, fontSize: 10 }}>{repo.group}</span>
+                  )}
                   {repo.dirty && (
-                    <span style={{ color: TOKEN.warning, fontSize: 10.5 }} title="未提交改动留在主检出，不会被复制">
-                      ● 未提交
-                    </span>
+                    <span style={{ color: TOKEN.warning, fontSize: 10 }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
                   )}
                   {repo.behind !== undefined && repo.behind > 0 && (
-                    <span style={{ color: TOKEN.muted, fontSize: 10.5 }} title="落后默认主干（勾选「先 fetch」可刷新）">
-                      落后 {repo.behind}
-                    </span>
-                  )}
-                  {repo.origin !== '' && (
-                    <span style={{ color: TOKEN.muted, fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {repo.origin}
-                    </span>
+                    <span style={{ color: TOKEN.muted, fontSize: 10 }} title="落后默认主干（勾选「先 fetch」可刷新）">落后 {repo.behind}</span>
                   )}
                 </label>
+                {/* The picker is always visible: choosing a branch selects the
+                    repository, so the branch is reachable before any click on the
+                    checkbox. */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 140px)', gap: 8, marginTop: 8 }}>
+                    <FormLabel text="分支" hint={branch === '' ? '留空自动新建' : '复用已有'}>
+                      <BranchPicker
+                        value={branch}
+                        options={branchOptions(repo)}
+                        placeholder={autoBranch}
+                        onChange={(value) => {
+                          setBranches(current => ({ ...current, [repo.path]: value }))
+                          setPicked(current => (current[repo.path] === true ? current : { ...current, [repo.path]: true }))
+                        }}
+                      />
+                    </FormLabel>
+                    <FormLabel text="worktree 名" hint="默认仓库名">
+                      <input
+                        type="text"
+                        value={slots[repo.path] ?? ''}
+                        placeholder={repo.name}
+                        onChange={event => setSlots(current => ({ ...current, [repo.path]: event.target.value }))}
+                        style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
+                      />
+                    </FormLabel>
+                    {branch === '' && (
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <FormLabel text="基线" hint="新分支从这条分支拉出">
+                          <BranchPicker
+                            value={baseOf(repo)}
+                            options={baseOptions(repo)}
+                            placeholder="HEAD"
+                            onChange={(value) => {
+                              setBases(current => ({ ...current, [repo.path]: value }))
+                              setPicked(current => (current[repo.path] === true ? current : { ...current, [repo.path]: true }))
+                            }}
+                          />
+                        </FormLabel>
+                      </div>
+                    )}
+                  </div>
               </div>
             )
           })}
         </div>
-        <div style={{ color: TOKEN.muted, fontSize: 11, margin: '8px 0 4px' }}>或粘贴地址 / 路径（一行一个，缺本地时自动 clone）</div>
+
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 6px' }}>或粘贴地址 / 路径</div>
+        <div style={{ color: TOKEN.muted, fontSize: 10.5, marginBottom: 4 }}>一行一个；本地没有时先 clone 到项目目录</div>
         <textarea
           rows={2}
           value={extra}
           placeholder={'https://gitee.com/acme/taichu-info.git\ngit@gitee.com:acme/taichu-info-api.git'}
           onChange={event => setExtra(event.target.value)}
-          style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
+          style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6, fontFamily: MONO, fontSize: 11 }}
         />
-        {entries.length > 0 && (
-          <>
-            <div style={{ color: TOKEN.muted, fontSize: 11, margin: '8px 0 4px' }}>
-              已选 {entries.length} 个仓库：每个仓库可单独指定分支（留空 = 自动新建 feat/&lt;需求&gt;）
-            </div>
-            <div style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: 6 }}>
-              {entries.map(entry => (
-                <div key={entry.key} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '2px 0' }}>
-                  <span style={{ fontFamily: MONO, fontSize: 11.5, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.source}>
-                    {entry.label}
-                  </span>
-                  <input
-                    type="text"
-                    value={slots[entry.key] ?? ''}
-                    placeholder="slot（默认仓库名）"
-                    onChange={event => setSlots(current => ({ ...current, [entry.key]: event.target.value }))}
-                    style={{ ...INPUT, maxWidth: 170 }}
-                  />
-                  <input
-                    type="text"
-                    value={branches[entry.key] ?? ''}
-                    placeholder="自动 feat/<需求>"
-                    onChange={event => setBranches(current => ({ ...current, [entry.key]: event.target.value }))}
-                    style={{ ...INPUT, maxWidth: 220 }}
-                  />
+        {extraSources.length > 0 && (
+          <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+            {extraSources.map((source, index) => {
+              const key = `src:${index}:${source}`
+              return (
+                <div key={key} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '6px 9px' }}>
+                  <div style={{ fontFamily: MONO, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginBottom: 6 }} title={source}>
+                    {source}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 140px)', gap: 8 }}>
+                    <FormLabel text="分支" hint="留空自动新建">
+                      <input
+                        type="text"
+                        value={branches[key] ?? ''}
+                        placeholder={autoBranch}
+                        onChange={event => setBranches(current => ({ ...current, [key]: event.target.value }))}
+                        style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO }}
+                      />
+                    </FormLabel>
+                    <FormLabel text="worktree 名" hint="默认仓库名">
+                      <input
+                        type="text"
+                        value={slots[key] ?? ''}
+                        placeholder="默认仓库名"
+                        onChange={event => setSlots(current => ({ ...current, [key]: event.target.value }))}
+                        style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
+                      />
+                    </FormLabel>
+                  </div>
                 </div>
-              ))}
-            </div>
-          </>
+              )
+            })}
+          </div>
         )}
-        <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5, margin: '4px 0 8px' }}>
-          <input type="checkbox" checked={enter} onChange={event => setEnter(event.target.checked)} />
-          创建后进入第一个 worktree（绑定到本会话）
-        </label>
+
         {error === undefined ? null : (
-          <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6, marginBottom: 6 }}>{error}</div>
+          <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6, marginTop: 8 }}>{error}</div>
         )}
-        <button type="button" style={buttonStyle()} disabled={busy} onClick={() => void submit()}>
-          {busy ? '创建中…' : total === 0 ? '创建' : `创建（${total} 个仓库）`}
-        </button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
+          <button type="button" style={buttonStyle()} disabled={busy} onClick={() => void submit()}>
+            {busy ? '创建中…' : total === 0 ? '选择仓库后创建' : `创建 ${total} 个 worktree`}
+          </button>
+          <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 11.5, color: TOKEN.muted }}>
+            <input type="checkbox" checked={enter} onChange={event => setEnter(event.target.checked)} />
+            创建后绑定到本会话
+          </label>
+        </div>
       </div>
     </div>
   )

@@ -69,7 +69,16 @@ test('the panel renders and opens the create form', async () => {
   globalThis.fetch = async (url) => {
     calls.push(String(url))
     if (String(url).includes('/repos')) {
-      return envelope([{ name: 'taichu-info', path: '/tmp/project/taichu-info', origin: 'git@gitee.com:acme/taichu-info.git' }])
+      return envelope([{
+        name: 'taichu-info',
+        path: '/tmp/project/taichu-info',
+        origin: 'git@gitee.com:acme/taichu-info.git',
+        group: '',
+        dirty: false,
+        currentBranch: 'main',
+        defaultBranch: 'main',
+        branches: ['feat/some-long-feature', 'origin/main'],
+      }])
     }
     if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, features: [], notes: [], scannedAt: '' })
     if (String(url).includes('/doc')) return envelope({ path: 'docs/prd.md', text: '# PRD\n正文内容', bytes: 12, truncated: false })
@@ -157,6 +166,26 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /新建 worktrees/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
     assert.match(container.textContent, /读取中|Git 仓库|本地仓库/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    // The branch picker must be usable before the checkbox: focusing it and
+    // typing filters options, and choosing one selects the repository.
+    const branchInputs = [...container.querySelectorAll('input[placeholder="feat/<需求>"]')]
+    assert.ok(branchInputs.length > 0, 'branch picker rendered')
+    const branchInput = branchInputs.at(-1)
+    branchInput.focus()
+    branchInput.value = 'long'
+    branchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 30))
+    assert.match(container.textContent, /feat\/some-long-feature/u, 'filtered branch option shown')
+    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    assert.ok(option !== undefined, 'branch option present')
+    option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 30))
+    const repoCheckbox = [...container.querySelectorAll('input[type="checkbox"]')].find(box => box.checked === true)
+    assert.ok(repoCheckbox !== undefined, 'choosing a branch selects the repository')
+    ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
+    await new Promise(resolveNext => setTimeout(resolveNext, 40))
+
   } finally {
     console.error = originalError
     rootReact.unmount()
