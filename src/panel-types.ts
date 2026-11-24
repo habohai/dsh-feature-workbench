@@ -59,9 +59,17 @@ export interface PanelSnapshot {
   /** id → title for the Sessions shown on the panel, when the Host exposes titles. */
   sessionTitles?: Record<string, string>
   /** Where the Session title came from, for troubleshooting. */
-  titleSource?: 'sessionQuery' | 'sessionTitle' | 'record' | 'none'
+  titleSource?: 'sessionQuery' | 'sessionTitle' | 'sessionLog' | 'overviewCache' | 'record' | 'none'
   /** Version of the Host half that produced this payload. */
   pluginVersion?: string
+  /** Why a Session title could not be resolved, for troubleshooting. */
+  titleDebug?: {
+    hasSessionQuery: boolean
+    sessionQueryMethods: string[]
+    hasSessionTitle: boolean
+    overviewCacheEntries: number
+    error?: string
+  }
   features: PanelFeature[]
   legacy: PanelLegacy[]
   warnings: string[]

@@ -21,6 +21,8 @@ import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, token
 import { githubApiBase, githubTokenRef, listGithubPulls, summarizeGithubPull } from '../src/github.js'
 import { collectPulls } from '../src/pulls.js'
 import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
+import { titleFromSessionLog } from '../src/session-titles.js'
+import { zstdCompressSync } from 'node:zlib'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
@@ -1365,6 +1367,31 @@ describe('github pull requests', () => {
     assert.equal(row.host, 'github.com')
     assert.deepEqual(row.pulls.map(pull => pull.number), [9])
     assert.equal(pulls.tokenConfigured, true)
+  })
+})
+
+describe('session log titles', () => {
+  test('reads the newest session/title event from the log', { timeout: 60_000 }, async () => {
+    const home = await mkdtemp(join(tmpdir(), 'feature-workbench-dshhome-'))
+    temporary.push(home)
+    const projectDir = join(home, 'sessions', '--project--')
+    const sessionId = `session-${Date.now()}`
+    const sessionDir = join(projectDir, sessionId)
+    await mkdir(sessionDir, { recursive: true })
+    const events = [
+      { type: 'session/title', seq: 1, data: { title: '旧标题' } },
+      { type: 'assistant/message', seq: 2, data: {} },
+      { type: 'session/title', seq: 3, data: { title: '最新标题' } },
+    ].map(event => JSON.stringify(event)).join('\n')
+    await writeFile(join(sessionDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(`${events}\n`, 'utf8')))
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    try {
+      assert.equal(await titleFromSessionLog(sessionId), '最新标题')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
   })
 })
 

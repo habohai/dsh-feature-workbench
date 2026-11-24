@@ -11,6 +11,7 @@ import type { WorkbenchSettings } from './config.js'
 import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
+import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -150,9 +151,72 @@ export async function resolveRouteRoot(
  * @param ids - Session ids to read.
  * @returns id → title for the sessions that have one.
  */
-async function readSessionTitles(ctx: WorkbenchContext, ids: readonly string[]): Promise<Record<string, string>> {
+async function resolveSessionTitles(
+  ctx: WorkbenchContext,
+  ids: readonly string[],
+): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'overviewCache' | 'none' }> {
   const wanted = [...new Set(ids.filter(id => id !== ''))]
-  if (wanted.length === 0) return {}
+  if (wanted.length === 0) return { titles: {}, source: 'none' }
+  const fromQuery = await readTitlesFromQuery(ctx, wanted)
+  if (Object.keys(fromQuery).length > 0) return { titles: fromQuery, source: 'sessionQuery' }
+  // The seam is absent in some profiles; the projection cache still knows titles.
+  try {
+    const all = await titlesFromOverviewCache()
+    const picked: Record<string, string> = {}
+    for (const id of wanted) if (all[id] !== undefined) picked[id] = all[id]
+    return Object.keys(picked).length === 0 ? { titles: {}, source: 'none' } : { titles: picked, source: 'overviewCache' }
+  } catch {
+    return { titles: {}, source: 'none' }
+  }
+}
+
+/**
+ * Describe why a title could or could not be resolved.
+ * @param ctx - plugin context.
+ * @returns probe data for the panel payload.
+ */
+async function probeTitleSeams(ctx: WorkbenchContext): Promise<{
+  hasSessionQuery: boolean
+  sessionQueryMethods: string[]
+  hasSessionTitle: boolean
+  overviewCacheEntries: number
+  error?: string
+}> {
+  const probe: {
+    hasSessionQuery: boolean
+    sessionQueryMethods: string[]
+    hasSessionTitle: boolean
+    overviewCacheEntries: number
+    error?: string
+  } = {
+    hasSessionQuery: false,
+    sessionQueryMethods: [],
+    hasSessionTitle: false,
+    overviewCacheEntries: 0,
+  }
+  try {
+    const query = typeof ctx.get === 'function' ? ctx.get('sessionQuery') : undefined
+    if (query !== undefined && query !== null && typeof query === 'object') {
+      probe.hasSessionQuery = true
+      probe.sessionQueryMethods = Object.getOwnPropertyNames(Object.getPrototypeOf(query))
+        .filter(name => name !== 'constructor')
+        .slice(0, 12)
+    }
+    probe.hasSessionTitle = typeof ctx.get === 'function' && ctx.get('sessionTitle') !== undefined
+    probe.overviewCacheEntries = Object.keys(await titlesFromOverviewCache()).length
+  } catch (error) {
+    probe.error = error instanceof Error ? error.message : String(error)
+  }
+  return probe
+}
+
+/**
+ * Ask the Host's session-query seam for titles.
+ * @param ctx - plugin context.
+ * @param wanted - Session ids.
+ * @returns id → title for the sessions that have one.
+ */
+async function readTitlesFromQuery(ctx: WorkbenchContext, wanted: readonly string[]): Promise<Record<string, string>> {
   const query = typeof ctx.get === 'function' ? ctx.get('sessionQuery') as SessionQueryServiceLike | undefined : undefined
   if (query === undefined) return {}
   try {
@@ -203,12 +267,13 @@ export async function handlePanelRequest(
         : undefined
       let label = [record?.title, header?.title, record?.name]
         .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
-      let titleSource: 'sessionQuery' | 'sessionTitle' | 'record' | 'none' =
+      let titleSource: 'sessionQuery' | 'sessionTitle' | 'sessionLog' | 'overviewCache' | 'record' | 'none' =
         label === undefined ? 'none' : 'record'
-      const titles = await readSessionTitles(ctx, [sessionId])
+      const resolved = await resolveSessionTitles(ctx, [sessionId])
+      const titles = resolved.titles
       if (titles[sessionId] !== undefined) {
         label = titles[sessionId]
-        titleSource = 'sessionQuery'
+        titleSource = resolved.source
       }
       if (label === undefined) {
         try {
@@ -221,6 +286,14 @@ export async function handlePanelRequest(
           }
         } catch {
           // The title seam is optional; a failure must not break the panel.
+        }
+      }
+      if (label === undefined) {
+        // Titles are durable session/title events; the log is the last resort.
+        const fromLog = await titleFromSessionLog(sessionId)
+        if (fromLog !== undefined) {
+          label = fromLog
+          titleSource = 'sessionLog'
         }
       }
       // Which Sessions are working inside each feature and worktree. Read once,
@@ -256,7 +329,7 @@ export async function handlePanelRequest(
         ...(feature.sessions ?? []),
         ...feature.repos.flatMap(repo => repo.sessions ?? []),
       ]))]
-      const sessionTitles = await readSessionTitles(ctx, liveIds)
+      const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
       writeJson(res, {
         ok: true,
         value: {
@@ -264,6 +337,7 @@ export async function handlePanelRequest(
           features,
           ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
           titleSource,
+          titleDebug: await probeTitleSeams(ctx),
           pluginVersion: await pluginVersion(),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
           boundFeature: bound?.feature ?? '',
