@@ -1375,11 +1375,17 @@ describe('session workspace', () => {
     )
     const snapshot = JSON.parse(res.read()) as {
       ok: boolean
-      value: { boundFeature: string; boundRepo: string; features: Array<{ name: string }> }
+      value: {
+        boundFeature: string
+        boundRepo: string
+        features: Array<{ name: string, sessions?: string[], repos: Array<{ name: string, sessions?: string[] }> }>
+      }
     }
     assert.equal(snapshot.ok, true)
     assert.equal(snapshot.value.boundFeature, 'feat-demo')
     assert.equal(snapshot.value.boundRepo, 'taichu-info')
+    assert.deepEqual(snapshot.value.features[0]?.sessions, ['session-under-test'])
+    assert.deepEqual(snapshot.value.features[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
 
     const scoped = await call(built, 'feature_worktree_list', { scope: 'session' }, root)
     assert.deepEqual(scoped.features.map((feature: { name: string }) => feature.name), ['feat-demo'])

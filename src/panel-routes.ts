@@ -146,25 +146,34 @@ export async function handlePanelRequest(
         session = undefined
       }
       const bound = await boundWorkspaceOf(ctx, root, session)
-      // Which Sessions are working inside each feature, for the management view.
+      // Which Sessions are working inside each feature and worktree. Read once,
+      // then test each path against the list.
       const live = optionalService(() => ctx.agents)?.list() ?? []
-      const features = await Promise.all(snapshot.features.map(async (feature) => {
-        const canonicalFeature = await canonicalPath(feature.dir)
-        const sessions: string[] = []
-        for (const agent of live) {
-          let cwd = ''
-          try {
-            cwd = ctx.workingDirectory.get(agent.session)
-          } catch {
-            continue
-          }
-          if (cwd === '') continue
-          const canonicalCwd = await canonicalPath(cwd)
-          if (canonicalCwd === canonicalFeature || canonicalCwd.startsWith(`${canonicalFeature}/`)) {
-            sessions.push(agent.session.id ?? '')
-          }
+      const sessionCwds: Array<{ id: string, cwd: string }> = []
+      for (const agent of live) {
+        let cwd = ''
+        try {
+          cwd = ctx.workingDirectory.get(agent.session)
+        } catch {
+          continue
         }
-        return sessions.length === 0 ? feature : { ...feature, sessions }
+        if (cwd === '') continue
+        sessionCwds.push({ id: agent.session.id ?? '', cwd: await canonicalPath(cwd) })
+      }
+      const sessionsIn = async (path: string): Promise<string[]> => {
+        const base = await canonicalPath(path)
+        return sessionCwds
+          .filter(row => row.cwd === base || row.cwd.startsWith(`${base}/`))
+          .map(row => row.id)
+          .filter(id => id !== '')
+      }
+      const features = await Promise.all(snapshot.features.map(async (feature) => {
+        const sessions = await sessionsIn(feature.dir)
+        const repos = await Promise.all(feature.repos.map(async (repo) => {
+          const inside = await sessionsIn(repo.path)
+          return inside.length === 0 ? repo : { ...repo, sessions: inside }
+        }))
+        return { ...feature, repos, ...(sessions.length === 0 ? {} : { sessions }) }
       }))
       writeJson(res, {
         ok: true,

@@ -30,6 +30,8 @@ export interface PanelRepo {
   path: string
   branch: string
   dirty: boolean
+  /** Live Sessions whose working directory is inside this worktree. */
+  sessions?: string[]
 }
 
 /** One worktrees directory (a feature). */

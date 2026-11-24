@@ -221,6 +221,16 @@ function TreeGlyph(props: { last: boolean }): ReactNode {
   )
 }
 
+/**
+ * Short label for a Session id, for inline "who is using this" hints.
+ * @param id - Session id.
+ * @returns a compact label.
+ */
+function shortSession(id: string): string {
+  if (id === '') return '(未命名会话)'
+  return id.length <= 12 ? id : `…${id.slice(-6)}`
+}
+
 /** One requirement's remembered worktrees. */
 interface BindingGroup {
   feature: string
@@ -375,6 +385,14 @@ function RepoRow(props: {
         >
           {repo.branch === '' ? '(detached)' : repo.branch}
         </span>
+        {repo.sessions !== undefined && repo.sessions.length > 0 && (
+          <span
+            title={`正在这个工作树里：${repo.sessions.join('、')}`}
+            style={{ color: TOKEN.danger, fontSize: 10, flex: 'none' }}
+          >
+            {repo.sessions.length} 会话在用
+          </span>
+        )}
         {(pulls?.pulls.length ?? 0) > 0 && (
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{pulls?.pulls.length} PR</span>
         )}
@@ -485,7 +503,9 @@ function FeatureCard(props: {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}>
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
-            {feature.sessions !== undefined && feature.sessions.length > 0 ? ` · ${feature.sessions.length} 会话` : ''}
+            {feature.sessions !== undefined && feature.sessions.length > 0
+              ? ` · ${feature.sessions.length} 会话（${feature.sessions.map(shortSession).join('、')}）`
+              : ''}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
@@ -1684,8 +1704,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                 </span>
                 <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{feature.repos.length} 仓库</span>
                 {(feature.sessions?.length ?? 0) > 0 && (
-                  <span style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none' }}>
-                    {feature.sessions?.length} 会话在用
+                  <span
+                    style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    title={feature.sessions?.join('、')}
+                  >
+                    {feature.sessions?.length} 会话在用（{feature.sessions?.slice(0, 2).map(shortSession).join('、')}）
                   </span>
                 )}
                 <button type="button" style={buttonStyle()} onClick={() => void bind(feature.dir, feature.name)}>
