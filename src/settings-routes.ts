@@ -80,7 +80,7 @@ async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: strin
   if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
   if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
-  if (bound === undefined) throw new Error('目标不在任何 worktrees 目录内；请选择一组 Worktrees')
+  if (bound === undefined) throw new Error('目标不在任何 Workspace 目录内；请选择一个 Workspace')
   return canonicalPath(join(root, bound.feature))
 }
 

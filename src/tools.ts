@@ -190,7 +190,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<CreateArgs, CreateResult>({
     name: 'feature_worktree_create',
     description:
-      'Create one worktrees directory for a requirement that needs its own branch or spans several repositories, '
+      'Create one Workspace directory for a requirement that needs its own branch or spans several repositories, '
       + 'then put each repository\'s worktree inside it as <feature>/<repo>, keeping the repository name. '
       + 'Use it instead of creating sibling checkouts such as <repo>-<feature> or scattering worktrees in the project root. '
       + 'It also scaffolds <feature>/docs (prd.md, pr/, bugs/) and the FEATURE.md index. '
@@ -266,9 +266,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<ListArgs, ListResult>({
     name: 'feature_worktree_list',
     description:
-      'List worktrees directories under the session project: each feature, its repository worktrees with branch and path, '
+      'List Workspace directories under the session project: each feature, its repository worktrees with branch and path, '
       + 'and its documents. It also lists legacy worktrees that still sit directly in the project so they can be adopted. '
-      + 'Call it before creating a feature to reuse an existing one, or when locating the worktrees and docs for a bug.',
+      + 'Call it before creating a feature to reuse an existing one, or when locating the Workspace and docs for a bug.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -397,7 +397,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         : undefined
       const feature = explicit ?? await boundFeatureOf(ctx, root, exec.agent)
       if (feature === undefined) {
-        throw new Error('无法确定本会话 worktrees：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
+        throw new Error('无法确定本会话 Workspace：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
       }
       const featureDir = join(root, feature)
       const written = await writeDoc(featureDir, settings, {
@@ -513,7 +513,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<RemoveFeatureArgs, RemoveFeatureResult>({
     name: 'feature_worktrees_remove',
     description:
-      'Remove a whole Worktrees directory. mode "worktrees" (default) removes every repository worktree but keeps '
+      'Remove a whole Workspace directory. mode "worktrees" (default) removes every repository worktree but keeps '
       + 'docs/ and FEATURE.md, so PR review history survives; mode "all" additionally deletes the directory. '
       + 'A worktree with uncommitted changes is refused unless force is true, branches are kept unless deleteBranch '
       + 'is true, and mode "all" is refused when any worktree could not be removed. It never touches the main checkout.',
@@ -521,7 +521,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Worktrees directory name.' },
+        feature: { type: 'string', description: 'Workspace directory name.' },
         mode: {
           type: 'string',
           enum: ['worktrees', 'all'],

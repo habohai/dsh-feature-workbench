@@ -129,7 +129,7 @@ test('the panel renders and opens the create form', async () => {
   try {
     rootReact.render(React.createElement(Body))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
-    assert.match(container.textContent, /Worktrees/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    assert.match(container.textContent, /本会话/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
     // Two remembered worktrees of the same requirement collapse into one row.
     assert.match(container.textContent, /已绑定 · 1/u)
     assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
@@ -176,7 +176,7 @@ test('the panel renders and opens the create form', async () => {
     if (!/新建工作区/u.test(container.textContent ?? '')) {
       console.log('REACT ERRORS:\n' + errors.join('\n---\n'))
     }
-    assert.match(container.textContent, /新建 worktrees/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
+    assert.match(container.textContent, /新建 Workspace/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
     assert.match(container.textContent, /选择仓库|已选/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
     await new Promise(resolveNext => setTimeout(resolveNext, 60))

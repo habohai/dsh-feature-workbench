@@ -9,10 +9,10 @@
 
 ## Session 绑定规则
 
-一个 Session 只有一个 cwd，因此只能绑定一组 Worktrees。再次点击「绑定」会替换旧绑定，不会叠加多个绑定。
+一个 Session 只有一个 cwd，因此只能绑定一组 Workspace。再次点击「绑定」会替换旧绑定，不会叠加多个绑定。
 点击卡片右上「解绑」只把 cwd 切回项目根目录，不删除工作树、分支或文档。
 
-## 删除 worktrees
+## 删除 Workspace
 
 面板卡片右上「删除」→ 两个选项：
 
@@ -49,11 +49,11 @@
 - URL clone 仅在本地没有 `<项目>/<仓库>` 时发生；
 - 只有 `adopt` / `migrate` 会移动已有目录。
 
-## 会话 worktrees
+## 会话 Workspace
 
-你属于哪组 worktrees = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
+你属于哪组 Workspace = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
 
-- 面板顶部就是「本会话 worktrees」，其它需求折叠；
+- 面板顶部就是「本会话 Workspace」，其它需求折叠；
 - `feature_docs_write` 不传 `feature` 自动写到本需求；
 - `feature_worktree_list` 传 `{ "scope": "session" }` 只看自己的。
 

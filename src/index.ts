@@ -18,10 +18,10 @@ export const name = 'feature-workbench'
 export const inject = ['tools', 'workingDirectory', 'systemPrompt'] as const
 
 /** Deployment-wide convention paragraph added to every agent's system prompt. */
-const PROMPT_SECTION = `Feature worktrees: give each requirement one directory under the session project, \
+const PROMPT_SECTION = `Feature Workspace: give each requirement one workspace directory under the session project, \
 <feature>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
 such as <repository>-<feature> or a new folder per branch. Create one with feature_worktree_create, find an \
-existing worktrees directory or a legacy worktree with feature_worktree_list, and fold a scattered checkout into a feature \
+existing Workspace directory or a legacy git worktree with feature_worktree_list, and fold a scattered checkout into a feature \
 with feature_worktree_adopt.
 Feature documents live in <feature>/docs: prd.md and design.md at the top, per-PR review findings in \
 pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \

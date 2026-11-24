@@ -508,7 +508,7 @@ function FeatureCard(props: {
             {badge === undefined && onBind !== undefined && (
               <button
                 type="button"
-                title="把本会话绑定到这组 Worktrees"
+                title="把本会话绑定到这个 Workspace"
                 onClick={() => onBind(feature.dir)}
                 style={ghostButton()}
               >
@@ -518,7 +518,7 @@ function FeatureCard(props: {
             {onAdd !== undefined && (
               <button
                 type="button"
-                title="给这组 worktrees 添加仓库或契约仓 slot"
+                title="给这个 Workspace 添加仓库或契约仓 slot"
                 onClick={() => onAdd()}
                 style={ghostButton()}
               >
@@ -528,7 +528,7 @@ function FeatureCard(props: {
             {onDelete !== undefined && (
               <button
                 type="button"
-                title="删除这组 worktrees"
+                title="删除这个 Workspace"
                 onClick={() => setConfirming(current => !current)}
                 style={ghostButton()}
               >
@@ -1192,18 +1192,18 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div style={HEADER}>
         <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {adding ? `添加仓库 · ${initialFeature}` : '新建 worktrees'}
+          {adding ? `添加仓库 · ${initialFeature}` : '新建 Workspace'}
         </strong>
         <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
       </div>
       <div style={CONTENT}>
         <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 10 }}>
           {adding
-            ? '勾选要加进来的仓库 → 在「已选」里选分支 → 添加。只往这组 worktrees 里加工作树，已有仓库、分支和文档都不动。'
+            ? '勾选要加进来的仓库 → 在「已选」里选分支 → 添加。只往这个 Workspace 里加工作树，已有仓库、分支和文档都不动。'
             : '勾选仓库 → 在「已选」里选分支 → 创建。一个需求一个目录，每个仓库进去后各自建工作树。'}
         </div>
 
-        <FormLabel text="需求名" hint={adding ? '这组 worktrees 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
+        <FormLabel text="需求名" hint={adding ? '这个 Workspace 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
           <input
             type="text"
             value={feature}
@@ -1644,7 +1644,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.danger, fontSize: 12, lineHeight: 1.8, marginBottom: 10 }}>
-            这组 worktrees 正被 {claiming.sessions.length} 个会话使用：
+            这个 Workspace 正被 {claiming.sessions.length} 个会话使用：
             {claiming.sessions.map(row => row.sessionId).join('、')}。
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
@@ -1667,7 +1667,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     return (
       <div style={PANEL}>
         <div style={HEADER}>
-          <strong style={{ flex: '1 1 auto' }}>绑定已有 worktrees</strong>
+          <strong style={{ flex: '1 1 auto' }}>绑定已有 Workspace</strong>
           <button type="button" style={buttonStyle()} onClick={() => setPicking(false)}>取消</button>
         </div>
         <div style={CONTENT}>
@@ -1817,7 +1817,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 
         {pulls !== undefined && !pulls.tokenConfigured && (
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
-            Gitee PR 列未启用：打开 设置 → Worktrees 填入 token 后刷新。
+            PR 列未启用：打开 设置 → Workspace 填入 token 后刷新。
           </div>
         )}
         {pulls !== undefined && pulls.notes.length > 0 && (
@@ -1863,7 +1863,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 /** The Session tab: only the worktrees this Session is bound to. */
 export function PanelBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="Worktrees">
+    <ErrorBoundary label="Workspace">
       <WorkbenchSurface ctx={props.ctx} mode="session" />
     </ErrorBoundary>
   )
@@ -1872,7 +1872,7 @@ export function PanelBody(props: { ctx: ClientContext }) {
 /** The management tab: every other requirement plus the legacy worktrees. */
 export function AdminBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="Worktrees 管理">
+    <ErrorBoundary label="Workspace 管理">
       <WorkbenchSurface ctx={props.ctx} mode="admin" />
     </ErrorBoundary>
   )

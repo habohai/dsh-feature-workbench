@@ -2,7 +2,7 @@
   <img src="docs/icon.png" width="88" height="88" alt="Feature workbench icon">
 </p>
 
-<p align="center"><sub>DeepSeek Harness 插件 · 一个需求一个目录 · 会话级 worktrees · Gitee PR</sub></p>
+<p align="center"><sub>DeepSeek Harness 插件 · 一个需求一个 Workspace · 会话级绑定 · Gitee / GitHub PR</sub></p>
 
 # 特性工作台（Feature workbench）
 
@@ -18,15 +18,15 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 | `gitee.com` / 企业版 Gitee | `https://<host>/api/v5` | `GITEE_TOKEN`（多实例派生子名） |
 | `github.com` / GitHub Enterprise | `https://api.github.com` 或 `https://<host>/api/v3` | `GITHUB_TOKEN`（多实例派生子名） |
 
-在「设置 → Worktrees」里各填一个 host 列表，再为每个 host 填 token；GitHub 用 Personal Access Token（只读 `repo` 即可）。
+在「设置 → Workspace」里各填一个 host 列表，再为每个 host 填 token；GitHub 用 Personal Access Token（只读 `repo` 即可）。
 `github.com 不在 PR 实例列表里` 这类提示表示该 host 没有出现在两个列表中。
 
 ## 界面
 
 右侧栏有两个页签，职责分开：
 
-- **本会话**：只显示当前 Session 绑定的那组 worktrees，仓库、分支、PR、文档都在这里看；
-- **管理**：项目里其它需求的 worktrees、以及还躺在项目根目录的遗留工作树，迁移/删除/绑定都在这个页签操作。
+- **本会话**：只显示当前 Session 绑定的那组 Workspace，仓库、分支、PR、文档都在这里看；
+- **管理**：项目里其它需求的 Workspace、以及还躺在项目根目录的遗留 git worktree，迁移/删除/绑定都在这个页签操作。
 
 本会话：
 
@@ -69,6 +69,16 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 单独移除时，`feature_worktree_remove` 的 `repo` 传 **slot 目录名**，不会删除其它 slot。Session 仍只绑定一组需求。
 PR 按各 slot 的 origin 与分支查询。合并主干、打 tag 仍是显式的仓库发布操作，本插件不自动合并或打 tag，也尚未提供 tag 状态追踪。
 
+## 名词
+
+| 词 | 指什么 |
+| --- | --- |
+| **Workspace** | 本插件的抽象：`<项目>/<需求>/` 这个目录，一个需求一个；里面放各仓库的 git worktree 和 `docs/` |
+| **git worktree** | 单个仓库的一个检出，即 `Workspace/<仓库>/`，有自己的分支 |
+
+所以：**一个 Session 绑定一个 Workspace**；一个 Workspace 下面有多个 git worktree。
+工具名仍然是 `feature_worktree_*`（历史原因，保持兼容），它们操作的是 Workspace 里的 git worktree。
+
 ## 目录布局
 
 ```
@@ -103,17 +113,17 @@ ai-platform/                        # Session 打开的项目目录
 | `feature_docs_write` | 按 kind 写到固定位置：`prd`、`design`、`pr-review`、`qa`、`bug`、`note`，默认追加并刷新索引 |
 | `feature_worktree_adopt` | 把已有的旧工作树 `git worktree move` 进 `<需求>/<仓库>` |
 | `feature_worktree_remove` | 移除需求里的某个工作树；默认保留分支，有未提交改动需要 `force` |
-| `feature_worktree_migrate` | 批量迁移项目根目录下的遗留工作树：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部 |
+| `feature_worktree_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部 |
 
 此外插件会向所有 Agent 注入一段约定，说明上述布局与文档目录，新会话无需重复交代。
 
-## 会话 worktrees（一个会话一组 worktrees）
+## 会话 Workspace（一个会话一个 Workspace）
 
-会话属于哪组 worktrees，完全**跟着 Session 的工作目录走**，不额外存状态：
+会话属于哪组 Workspace，完全**跟着 Session 的工作目录走**，不额外存状态：
 
 - 会话进入 `<项目>/<需求>/<仓库>`（或 `<项目>/<需求>`）就绑定到该需求；
-- 面板把它显示成「本会话 worktrees」并置顶，其它需求折叠进「项目其他 worktrees」；
-- `feature_docs_write` 可以省略 `feature`（默认写到本会话 worktrees），`feature_worktree_list({ scope: 'session' })` 只看自己的；
+- 面板把它显示成「本会话 Workspace」并置顶，其它需求折叠进「项目其他 Workspace」；
+- `feature_docs_write` 可以省略 `feature`（默认写到本会话 Workspace），`feature_worktree_list({ scope: 'session' })` 只看自己的；
 - `feature_worktree_create` 传 `enter`（或开 `autoEnter`）即完成绑定。
 
 ## 仓库地址：本地路径或 Git URL
@@ -125,19 +135,19 @@ ai-platform/                        # Session 打开的项目目录
 - **本地没有检出时自动 clone 到 `<项目>/<仓库>`**，再在需求目录里建工作树；`name` 可省略，从 URL 尾部取；
 - clone 用 git 自己的凭据（SSH key / credential helper），插件**不会**把面板 token 塞进 URL——否则 token 会写进新仓库的 `.git/config`。
 
-## 管理已有 Worktrees
+## 管理已有 Workspace
 
-- **绑定已有**：本会话页签顶部「绑定已有」列出项目里其它 Worktrees，选一组即可绑定；
-- **谁在用**：列表和「管理」页签都会标出这组 worktrees / 每个工作树当前被哪些会话使用（会话名做了截短，悬停看完整 id）；
+- **绑定已有**：本会话页签顶部「绑定已有」列出项目里其它 Workspace，选一组即可绑定；
+- **谁在用**：列表和「管理」页签都会标出这个 Workspace / 每个工作树当前被哪些会话使用（会话名做了截短，悬停看完整 id）；
 - **接管**：如果目标正被别的会话使用，会先列出那些会话，确认后把它们解绑回项目根目录，再绑定到当前会话（一键接管）；
-- **解绑**：在「本会话 worktrees」卡片点击「解绑」，回到项目根目录，不动文件或分支。
-- **重新绑定**：在项目其它 worktrees 展开目标卡片，在具体仓库/slot 行点击「绑定」，替换当前 Session 的唯一绑定。
+- **解绑**：在「本会话 Workspace」卡片点击「解绑」，回到项目根目录，不动文件或分支。
+- **重新绑定**：在项目其它 Workspace 展开目标卡片，在具体仓库/slot 行点击「绑定」，替换当前 Session 的唯一绑定。
 - **添加仓库**：卡片右上「添加仓库」打开预填并锁定需求名的表单，选择仓库、分支、可选 slot；默认不改变当前 Session 的目录。
 - **移除某个仓库**：仓库/slot 行点击「移除」，再次确认；只移除这一工作树，保留分支、docs 和其它仓库。有未提交改动会拒绝。当前 Session 若正在被移除的目录内，成功后回到项目根目录。
 
-## 一个 Session 可以记住多组 Worktrees，同时只生效一组
+## 一个 Session 可以记住多个 Workspace，同时只生效一个
 
-- **绑定单位是一组 Worktrees**（`<项目>/<需求>/` 这个目录），不是其中某个仓库的工作树；切换时 cwd 落在需求目录；
+- **绑定单位是一个 Workspace**（`<项目>/<需求>/` 这个目录），不是其中某个仓库的工作树；切换时 cwd 落在需求目录；
 - **生效的那组**永远以 Session 的 cwd 为准，物理上只有一个；
 - **记住的那组**是插件缓存（`~/.dsh/dsh-feature-workbench/sessions.json`，最多 10 条），用于快速切换；
 - 仓库行只展示（分支、PR、谁在用），不再提供“绑定/切到此”，绑定只发生在需求层；
@@ -146,10 +156,10 @@ ai-platform/                        # Session 打开的项目目录
 - 解绑（cwd 回项目根）**保留**记住的列表，方便再切回来；
 - 删掉缓存文件只会丢快捷入口，active 绑定仍然正确。
 
-多个 Session 可以同时绑定同一个工作树：管理页会显示每组 worktrees 正被几个会话使用。
+多个 Session 可以同时绑定同一个工作树：管理页会显示每个 Workspace 正被几个会话使用。
 删除/迁移一个正被别的会话使用的工作树时会被拒绝，除非显式 `force: true`（随后那些会话的 cwd 会切回项目根目录）。
 
-## 一个 Session 只能绑定一组 Worktrees
+## 一个 Session 绑定一个 Workspace
 
 绑定关系不是插件额外维护的多选列表，而是 Session 的一个工作目录（cwd）：
 
@@ -163,7 +173,7 @@ ai-platform/                        # Session 打开的项目目录
 
 | 操作 | 删什么 | 保留什么 |
 | --- | --- | --- |
-| `feature_worktrees_remove`（默认 `mode: worktrees`，面板「删除 → 移除工作树」） | 每个仓库的工作树（`git worktree remove`） | `docs/`、`FEATURE.md`、分支 |
+| `feature_Workspace_remove`（默认 `mode: Workspace`，面板「删除 → 移除工作树」） | 每个仓库的工作树（`git worktree remove`） | `docs/`、`FEATURE.md`、分支 |
 | `mode: all`（面板「删除 → 全部删除」） | 上面这些 + 需求目录本身 | 分支（除非 `deleteBranch: true`） |
 | `feature_worktree_remove`（单个仓库） | 一个 `<需求>/<仓库>` | 同目录其它工作树、docs、分支 |
 | 解绑（面板「解绑」，或把会话 cwd 切回项目根） | 不删任何文件 | 全部 |
@@ -180,7 +190,7 @@ docs 还要留着查；或者只是要换开发目标。解绑只改会话工作
 
 ## 多个仓库分支不同怎么办
 
-一个 Worktrees 目录本来就允许各仓库工作在不同的分支上——分支是按仓库存的，不是按需求存的：
+一个 Workspace 目录本来就允许各仓库工作在不同的分支上——分支是按仓库存的，不是按需求存的：
 
 - **新建**：面板「＋ 新建」里每个已选仓库都有独立的「分支」输入（留空 = 自动 `feat/<需求>`，填已有分支 = 直接挂上去）；
   工具调用同样按仓库传：`repos: [{ name: 'a', branch: 'feat/old' }, { name: 'b' }]`。
@@ -214,7 +224,7 @@ docs 还要留着查；或者只是要换开发目标。解绑只改会话工作
 
 ## 右侧面板
 
-插件在右侧栏注册一个「Worktrees」页签（也出现在右侧栏引导页的入口列表里）：
+插件在右侧栏注册一个「Workspace」页签（也出现在右侧栏引导页的入口列表里）：
 
 - 只把**本插件创建的目录**（含 `FEATURE.md`）当需求；`frontend-workspaces` 这类普通文件夹不会被误判，但里面的仓库会出现在新建表单的仓库列表里（按父目录分组）；
 - 树形展示：需求 → 仓库 → 分支 / PR / 文档（需求节点可折叠），不再平铺；
@@ -223,7 +233,7 @@ docs 还要留着查；或者只是要换开发目标。解绑只改会话工作
 - 创建失败会**逐仓显示原因**（例如分支已被别的工作树占用，会带上占用它的路径），不会静默什么都没建；
 - 文档按用途分组（PRD / 设计 / PR <号> 的 review、QA / Bug / 笔记），点开即在面板内读正文，可复制相对路径；
 - 面板和设置页外面包了错误边界：组件抛错时显示「渲染失败：<原因> + 重试」，不再整块空白；
-- 单独一栏列出仍直接躺在项目根目录的 **遗留工作树**，提示用 `feature_worktree_migrate` 批量迁移（或 `feature_worktree_adopt` 单个收编）；
+- 单独一栏列出仍直接躺在项目根目录的 **遗留 git worktree**，提示用 `feature_worktree_migrate` 批量迁移（或 `feature_worktree_adopt` 单个收编）；
 - 右上角「刷新」重新扫描（Host 侧默认缓存 10 秒，工具改动后自动失效）。
 
 面板只读：不改分支、不写文档，写操作仍走工具。安装或更新本插件后需要重启 DeepSeek Harness 才会加载新的 Host 与前端产物。
@@ -241,7 +251,7 @@ pnpm install && pnpm build
 
 ## 设置页
 
-「设置」→「Worktrees」里可以直接改插件配置，保存后写进当前 profile 的 patch 并立即生效：
+「设置」→「Workspace」里可以直接改插件配置，保存后写进当前 profile 的 patch 并立即生效：
 
 | 字段 | 说明 |
 | --- | --- |

@@ -334,7 +334,7 @@ async function ensureRepoWorktree(request: {
     if (occupied === undefined) throw new Error(attached.detail)
     if (canonical(occupied) !== canonical(repository)) {
       throw new Error(
-        `分支 ${branch} 正被另一个工作树占用：${occupied}；可以把它移到这组 worktrees 里`
+        `分支 ${branch} 正被另一个工作树占用：${occupied}；可以把它移到这个 Workspace 里`
         + '（分支不变、改动一起带走），或先移除那个工作树',
       )
     }
@@ -403,7 +403,7 @@ export async function createFeature(
     // worktrees layout is meant to prevent.
     if (!managed && entries.length > 0) {
       throw new Error(
-        `目录已存在且不是本插件管理的 worktrees 目录：${featureDir}；换一个需求名，`
+        `目录已存在且不是本插件管理的 Workspace 目录：${featureDir}；换一个需求名，`
         + '或先用 feature_worktree_adopt / feature_worktree_migrate 收编',
       )
     }
@@ -449,7 +449,7 @@ export async function createFeature(
     ? requireRepositoryName(requested)
     : (settings.autoEnter ? repos.find(row => row.status !== 'failed')?.name : undefined)
   if (enterName === undefined && settings.autoEnter === false && repos.some(row => row.status !== 'failed')) {
-    warnings.push('本会话 worktrees 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
+    warnings.push('本会话 Workspace 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
   }
   if (enterName !== undefined) {
     const row = repos.find(candidate => candidate.name === enterName || candidate.slot === enterName)
@@ -751,15 +751,15 @@ export async function removeFeatureWorktrees(
   const feature = requireFeatureName(args.feature)
   const featureDir = featurePath(root, feature)
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
-  if (!(await isDirectory(featureDir))) throw new Error(`Worktrees 目录不存在：${featureDir}`)
+  if (!(await isDirectory(featureDir))) throw new Error(`Workspace 目录不存在：${featureDir}`)
   if (!(await pathExists(join(featureDir, 'FEATURE.md')))) {
-    throw new Error(`目标目录不是本插件管理的 Worktrees 目录（缺 FEATURE.md）：${featureDir}`)
+    throw new Error(`目标目录不是本插件管理的 Workspace 目录（缺 FEATURE.md）：${featureDir}`)
   }
   const others = (await sessionsUsing(ctx, root, featureDir))
     .filter(row => row.sessionId !== (exec.agent?.session.id ?? ''))
   if (others.length > 0 && args.force !== true) {
     throw new Error(
-      `还有 ${others.length} 个会话在这组 worktrees 里：${others.map(row => row.sessionId).join('、')}；`
+      `还有 ${others.length} 个会话在这个 Workspace 里：${others.map(row => row.sessionId).join('、')}；`
       + '确认要删除请传 force: true，它们会被切回项目根目录',
     )
   }
