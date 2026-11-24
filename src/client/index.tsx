@@ -8,6 +8,7 @@
 
 import type { ReactNode } from 'react'
 import { PanelBody } from './panel.js'
+import { WORKBENCH_LOGO_DATA_URL } from './logo.js'
 import { SettingsCard } from './settings.js'
 import type { ClientContext } from './types.js'
 
@@ -37,27 +38,22 @@ function optional<T>(read: () => T): T | undefined {
 }
 
 /**
- * Glyph shared by the guide entry and the tab chip: the workspace-with-branch mark.
+ * Icon shared by the guide entry and the tab chip.
  *
- * The viewBox is cropped to the artwork, so the mark fills the chip instead of
- * floating in the icon's original 36-unit canvas, and the brand blue is fixed
- * rather than inherited: a tab chip otherwise paints it in the label colour and
- * the mark reads as a grey smudge.
+ * Rendered as an image so its own colours survive the chip's label styling, and
+ * so the visible size is exactly the requested one.
  */
-function WorkbenchIcon(props: { size?: number; color?: string }): ReactNode {
+function WorkbenchIcon(props: { size?: number }): ReactNode {
   const size = props.size ?? 16
-  const color = props.color ?? '#2F55E8'
   return (
-    <svg width={size} height={size} viewBox="4 4 28 28" aria-hidden="true" style={{ display: 'block' }}>
-      <rect x="5.8" y="5.8" width="24.4" height="24.4" rx="7" fill="none" stroke={color} strokeWidth="2.5" />
-      <g fill="none" stroke={color} strokeWidth="2.3" strokeLinecap="round">
-        <path d="M13.6 13.2v9.6" />
-        <path d="M13.6 18.4c3.2 0 3.9-3.6 7.3-3.6" />
-      </g>
-      <circle cx="13.6" cy="12.6" r="2.1" fill={color} />
-      <circle cx="13.6" cy="23.4" r="2.1" fill={color} />
-      <circle cx="22.4" cy="14.4" r="2.1" fill={color} />
-    </svg>
+    <img
+      src={WORKBENCH_LOGO_DATA_URL}
+      alt=""
+      width={size}
+      height={size}
+      draggable={false}
+      style={{ display: 'block', flex: 'none', objectFit: 'contain', borderRadius: 3 }}
+    />
   )
 }
 
@@ -65,7 +61,7 @@ function WorkbenchIcon(props: { size?: number; color?: string }): ReactNode {
 function TabTitle(): ReactNode {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-      <WorkbenchIcon size={15} />
+      <WorkbenchIcon size={16} />
       <span>需求工作台</span>
     </span>
   )
@@ -82,7 +78,9 @@ export function registerPanel(ctx: ClientContext): () => void {
     console.warn('[dsh-feature-workbench] 宿主未提供 sidebarRightTabs：面板注册降级为无')
     return () => {}
   }
-  const disposeType = tabs.register({
+  let disposeType: () => void
+  try {
+    disposeType = tabs.register({
     id: TAB_ID,
     kind: TAB_KIND,
     priority: 'extension',
@@ -94,7 +92,11 @@ export function registerPanel(ctx: ClientContext): () => void {
       description: () => '需求工作区、仓库分支与 PR 文档',
       icon: WorkbenchIcon,
     }],
-  })
+    })
+  } catch (error) {
+    console.warn(`[dsh-feature-workbench] 页签类型注册失败：${error instanceof Error ? error.message : String(error)}`)
+    return () => {}
+  }
   function PanelBridge(): ReactNode {
     return <PanelBody ctx={ctx} />
   }
