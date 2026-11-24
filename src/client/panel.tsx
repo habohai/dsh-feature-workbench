@@ -1193,10 +1193,11 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 </div>
                 <FormLabel
                   text="开发分支"
-                  hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '复用已有分支' : '新建分支'}
+                  hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '使用已有本地分支' : '新建分支'}
                 >
                   <input
                     type="text"
+                    list={`wb-branches-${key}`}
                     value={branch === '' ? autoBranch : branch}
                     onChange={event => {
                       const next = event.target.value.trim()
@@ -1204,7 +1205,22 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     }}
                     style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO }}
                   />
+                  <datalist id={`wb-branches-${key}`}>
+                    {(repo.branches ?? [])
+                      .filter(name => !name.startsWith('origin/'))
+                      .map(name => <option key={name} value={name} />)}
+                  </datalist>
                 </FormLabel>
+                {branch !== '' && branch === repo.currentBranch && (
+                  <div style={{ color: TOKEN.warning, fontSize: 10.5, lineHeight: 1.6 }}>
+                    这条分支正被主检出使用，不能同时挂到新工作树；请先在主检出切到别的分支，或选择其它分支。
+                  </div>
+                )}
+                {branch !== '' && (repo.branches ?? []).includes(branch) && (
+                  <div style={{ color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>
+                    直接使用这条已有分支，不会新建、也不会移动它。
+                  </div>
+                )}
                 {!((repo.branches ?? []).includes(branch) && branch !== '') && (
                   <FormLabel text="起始分支" hint="新分支从这拉；支持搜索">
                     <SearchSelect
