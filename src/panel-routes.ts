@@ -11,6 +11,29 @@ import type { WorkbenchSettings } from './config.js'
 import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** Version of the installed Host half, read once from package.json. */
+let cachedVersion: string | undefined
+
+/**
+ * Version of the installed plugin, for the panel's diagnostics line.
+ * @returns the version string, or an empty string when it cannot be read.
+ */
+async function pluginVersion(): Promise<string> {
+  if (cachedVersion !== undefined) return cachedVersion
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const raw = await readFile(join(here, '..', 'package.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { version?: unknown }
+    cachedVersion = typeof parsed.version === 'string' ? parsed.version : ''
+  } catch {
+    cachedVersion = ''
+  }
+  return cachedVersion
+}
 import { boundWorkspaceOf } from './bound.js'
 
 /** Prefix of every route this bundle serves. */
@@ -180,14 +203,22 @@ export async function handlePanelRequest(
         : undefined
       let label = [record?.title, header?.title, record?.name]
         .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
+      let titleSource: 'sessionQuery' | 'sessionTitle' | 'record' | 'none' =
+        label === undefined ? 'none' : 'record'
       const titles = await readSessionTitles(ctx, [sessionId])
-      if (titles[sessionId] !== undefined) label = titles[sessionId]
+      if (titles[sessionId] !== undefined) {
+        label = titles[sessionId]
+        titleSource = 'sessionQuery'
+      }
       if (label === undefined) {
         try {
           const seam = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
           const live = typeof ctx.agents?.get === 'function' ? ctx.agents.get(sessionId)?.session : undefined
           const fromService = seam?.get(live ?? session)
-          if (typeof fromService === 'string' && fromService.trim() !== '') label = fromService.trim()
+          if (typeof fromService === 'string' && fromService.trim() !== '') {
+            label = fromService.trim()
+            titleSource = 'sessionTitle'
+          }
         } catch {
           // The title seam is optional; a failure must not break the panel.
         }
@@ -232,6 +263,8 @@ export async function handlePanelRequest(
           ...snapshot,
           features,
           ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
+          titleSource,
+          pluginVersion: await pluginVersion(),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
           boundFeature: bound?.feature ?? '',
           boundRepo: bound?.repo ?? '',

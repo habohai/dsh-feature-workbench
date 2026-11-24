@@ -1748,7 +1748,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             shows the Session title (never the raw id — that stays in the tooltip). */}
         <span style={{ fontSize: 12.5, fontWeight: 600, flex: 'none' }}>会话</span>
         <span
-          title={sessionId === undefined ? '侧栏没有正在显示的会话' : `会话 id：${sessionId}`}
+          title={sessionId === undefined
+            ? '侧栏没有正在显示的会话'
+            : snapshot?.sessionLabel === undefined || snapshot.sessionLabel === ''
+              ? `会话 id：${sessionId}（Host 未提供标题，检查 sessionQuery 是否挂载）`
+              : `会话 id：${sessionId}`}
           style={{
             color: snapshot?.sessionLabel === undefined ? TOKEN.muted : TOKEN.text,
             fontSize: 11.5,
@@ -1892,6 +1896,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {snapshot !== undefined && snapshot.scannedAt !== '' && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}
+            {snapshot.pluginVersion === undefined || snapshot.pluginVersion === '' ? '' : ` · Host ${snapshot.pluginVersion}`}
             {snapshot.truncated ? ' · 结果已截断' : ''}
           </div>
         )}

@@ -58,6 +58,10 @@ export interface PanelSnapshot {
   sessionLabel?: string
   /** id → title for the Sessions shown on the panel, when the Host exposes titles. */
   sessionTitles?: Record<string, string>
+  /** Where the Session title came from, for troubleshooting. */
+  titleSource?: 'sessionQuery' | 'sessionTitle' | 'record' | 'none'
+  /** Version of the Host half that produced this payload. */
+  pluginVersion?: string
   features: PanelFeature[]
   legacy: PanelLegacy[]
   warnings: string[]

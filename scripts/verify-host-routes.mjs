@@ -202,6 +202,8 @@ assert.ok(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'
 // A route fiber that forgets to inject `agents` silently reports no usage.
 assert.ok(snapshot.value.features[0].sessions?.includes('s1'), 'panel reports which Sessions use the feature')
 assert.equal(snapshot.value.sessionLabel, '示例会话标题', 'panel reads the Session title through sessionQuery')
+assert.equal(snapshot.value.titleSource, 'sessionQuery')
+assert.ok(typeof snapshot.value.pluginVersion === 'string' && snapshot.value.pluginVersion !== '', 'panel reports the Host version')
 assert.equal(snapshot.value.sessionTitles?.s1, '示例会话标题')
 
 response.body = ''
