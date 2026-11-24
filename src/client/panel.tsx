@@ -19,6 +19,7 @@ import type {
   PanelSnapshot,
 } from '../panel-types.js'
 import { bindWorkspace, createWorkspace, deleteWorktrees, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, unbindWorkspace } from './api.js'
+import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
 import type { ClientContext } from './types.js'
@@ -477,6 +478,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
   const [enter, setEnter] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [result, setResult] = useState<CreatedWorkspace>()
 
   useEffect(() => {
     let alive = true
@@ -512,7 +514,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
     setBusy(true)
     setError(undefined)
     try {
-      await createWorkspace(sessionId, {
+      const outcome = await createWorkspace(sessionId, {
         feature: feature.trim(),
         repos: entries.map(entry => {
           const branch = (branches[entry.key] ?? '').trim()
@@ -524,12 +526,56 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
         }),
         enter,
       })
-      onCreated()
+      if (outcome.ok) {
+        onCreated()
+        return
+      }
+      // Per-repository failures are the norm (a branch already checked out
+      // elsewhere, a locked worktree); showing them beats an apparently
+      // successful create that produced nothing.
+      setResult(outcome)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setBusy(false)
     }
+  }
+
+  if (result !== undefined) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>创建结果</strong>
+          <button type="button" style={buttonStyle()} onClick={onCreated}>关闭</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
+            目录与文档已建好，但有些仓库没建成工作树：
+          </div>
+          {result.repos.map(row => (
+            <div key={row.name} style={{ marginBottom: 8 }}>
+              <div style={{ fontSize: 12 }}>
+                <span style={{ fontFamily: MONO }}>{row.name}</span>
+                <span style={{ marginLeft: 6, color: row.status === 'failed' ? TOKEN.warning : TOKEN.muted, fontSize: 11 }}>
+                  {row.status}
+                </span>
+                <span style={{ marginLeft: 6, fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>[{row.branch}]</span>
+              </div>
+              {row.error !== undefined && row.error !== '' && (
+                <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6 }}>{row.error}</div>
+              )}
+            </div>
+          ))}
+          {result.warnings.map(warning => (
+            <div key={warning} style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>{warning}</div>
+          ))}
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <button type="button" style={buttonStyle()} onClick={() => setResult(undefined)}>改分支后重试</button>
+            <button type="button" style={buttonStyle()} onClick={onCreated}>关闭</button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (

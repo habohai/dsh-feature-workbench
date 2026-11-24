@@ -327,6 +327,23 @@ describe('feature workspace', () => {
     assert.equal((await stat(join(root, 'feat-x', 'taichu-info-api'))).isDirectory(), true)
   })
 
+  test('explains a branch that another worktree already holds', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['worktree', 'add', '-b', 'feat/taken', join(root, 'taichu-info-taken'), 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-other',
+      repos: [{ name: 'taichu-info', branch: 'feat/taken' }],
+    }, root)
+    assert.equal(created.ok, false)
+    assert.equal(created.repos[0].status, 'failed')
+    assert.match(created.repos[0].error, /占用/u)
+    assert.match(created.repos[0].error, /taichu-info-taken/u)
+    assert.equal((await stat(join(root, 'feat-other', 'FEATURE.md'))).isFile(), true)
+  })
+
   test('puts several repositories on different branches into one directory', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))

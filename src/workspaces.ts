@@ -344,16 +344,18 @@ export async function createFeature(
   }
   const repos: RepoOutcome[] = []
   for (const spec of specs) {
+    const branch = spec.branch ?? branchForFeature(feature, settings.branchPrefix)
     try {
       repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec }))
     } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error)
       repos.push({
         name: spec.name,
         status: 'failed',
         path: join(featureDir, spec.name),
-        branch: spec.branch ?? branchForFeature(feature, settings.branchPrefix),
+        branch,
         source: spec.source ?? join(root, spec.name),
-        error: error instanceof Error ? error.message : String(error),
+        error: explainWorktreeFailure(raw, branch),
       })
     }
   }
@@ -741,4 +743,27 @@ export async function unbindSession(
   signal?: AbortSignal,
 ): Promise<string> {
   return ctx.workingDirectory.set(agent, root, signal)
+}
+
+
+/**
+ * Turn the common `git worktree add` refusals into an explanation the user can act on.
+ *
+ * The most frequent one is a branch already attached to another worktree: Git
+ * only prints "is already checked out at '<path>'" and the path is the useful
+ * part, because it names the worktree that has to move first.
+ * @param message - error text from Git.
+ * @param branch - branch that was requested.
+ * @returns the friendly explanation.
+ */
+export function explainWorktreeFailure(message: string, branch: string): string {
+  const occupied = /is already (?:checked out|used by worktree) at '([^']+)'/u.exec(message)
+  if (occupied !== null) {
+    return `分支 ${branch} 已被另一个工作树占用：${occupied[1]}。`
+      + '换一个分支名，或先移除/解绑那个工作树。'
+  }
+  if (/already (?:checked out|used by worktree)/u.test(message)) {
+    return `分支 ${branch} 已被另一个工作树占用：${message}`
+  }
+  return message
 }
