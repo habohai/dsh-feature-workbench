@@ -36,14 +36,19 @@ function optional<T>(read: () => T): T | undefined {
   }
 }
 
-/** Glyph shared by the guide entry and the tab chip: the layering mark of the package icon. */
+/** Glyph shared by the guide entry and the tab chip: the workspace-with-branch mark. */
 function WorkbenchIcon(props: { size?: number }): ReactNode {
   const size = props.size ?? 16
   return (
     <svg width={size} height={size} viewBox="0 0 36 36" aria-hidden="true" style={{ display: 'block' }}>
-      <rect x="6.5" y="7.4" width="23" height="5.2" rx="2.6" fill="currentColor" />
-      <rect x="9.75" y="15.4" width="16.5" height="5.2" rx="2.6" fill="currentColor" opacity="0.72" />
-      <rect x="13" y="23.4" width="10" height="5.2" rx="2.6" fill="currentColor" opacity="0.46" />
+      <rect x="5.8" y="5.8" width="24.4" height="24.4" rx="7" fill="none" stroke="currentColor" strokeWidth="2.6" />
+      <g fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+        <path d="M13.6 13.2v9.6" />
+        <path d="M13.6 18.4c3.2 0 3.9-3.6 7.3-3.6" />
+      </g>
+      <circle cx="13.6" cy="12.6" r="2.1" fill="currentColor" />
+      <circle cx="13.6" cy="23.4" r="2.1" fill="currentColor" />
+      <circle cx="22.4" cy="14.4" r="2.1" fill="currentColor" />
     </svg>
   )
 }
