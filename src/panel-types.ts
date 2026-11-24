@@ -29,7 +29,7 @@ export interface PanelRepo {
   dirty: boolean
 }
 
-/** One feature workspace. */
+/** One worktrees directory (a feature). */
 export interface PanelFeature {
   name: string
   dir: string
@@ -152,4 +152,6 @@ export interface LocalRepository {
   path: string
   /** `origin` URL, or an empty string when the checkout has none. */
   origin: string
+  /** Parent folder under the project root, or an empty string for a root checkout. */
+  group: string
 }

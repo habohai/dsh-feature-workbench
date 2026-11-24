@@ -347,7 +347,7 @@ export async function createFeature(
     ? requireRepositoryName(requested)
     : (settings.autoEnter ? repos.find(row => row.status !== 'failed')?.name : undefined)
   if (enterName === undefined && settings.autoEnter === false && repos.some(row => row.status !== 'failed')) {
-    warnings.push('本会话工作区尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
+    warnings.push('本会话 worktrees 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
   }
   if (enterName !== undefined) {
     const row = repos.find(candidate => candidate.name === enterName)
@@ -421,9 +421,11 @@ export async function scanProject(
   const features: ListedFeature[] = []
   for (const name of names.slice(0, 100)) {
     const dir = join(root, name)
+    // Only directories this bundle manages are features: `FEATURE.md` is the
+    // marker. A plain folder that happens to contain clones (frontend-workspaces,
+    // a monorepo, a scratch dir) must stay a folder, not become a feature.
+    if (!(await pathExists(join(dir, 'FEATURE.md')))) continue
     const repos = await describeFeatureRepos(dir, settings, describe)
-    const marked = await pathExists(join(dir, 'FEATURE.md'))
-    if (!marked && repos.length === 0) continue
     const docs = await listDocs(dir, settings)
     features.push({
       name,
@@ -479,7 +481,7 @@ export async function listFeatures(
   if (args.scope === 'session') {
     const bound = await boundFeatureOf(ctx, root, exec.agent)
     if (bound === undefined) {
-      return { root, features: [], legacy: [], warnings: ['本会话未绑定工作区：当前目录不在任何需求目录内'] }
+      return { root, features: [], legacy: [], warnings: ['本会话未绑定 worktrees：当前目录不在任何需求目录内'] }
     }
     const feature = scan.features.find(candidate => candidate.name === bound)
     return {
@@ -492,7 +494,7 @@ export async function listFeatures(
   if (args.feature === undefined || args.feature === null) return { root, ...scan }
   const filter = requireFeatureName(args.feature)
   const feature = scan.features.find(candidate => candidate.name === filter)
-  if (feature === undefined) throw new Error(`no feature workspace at ${join(root, filter)}`)
+  if (feature === undefined) throw new Error(`no worktrees directory at ${join(root, filter)}`)
   return { root, features: [feature], legacy: [], warnings: scan.warnings }
 }
 

@@ -111,7 +111,7 @@ test('the panel renders and opens the create form', async () => {
   try {
     rootReact.render(React.createElement(Body))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
-    assert.match(container.textContent, /需求工作台/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    assert.match(container.textContent, /Worktrees/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
 
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.
@@ -136,7 +136,7 @@ test('the panel renders and opens the create form', async () => {
     if (!/新建工作区/u.test(container.textContent ?? '')) {
       console.log('REACT ERRORS:\n' + errors.join('\n---\n'))
     }
-    assert.match(container.textContent, /新建工作区/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
+    assert.match(container.textContent, /新建 worktrees/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
     assert.match(container.textContent, /读取中|本地仓库/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
   } finally {

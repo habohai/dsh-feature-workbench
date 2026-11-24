@@ -7,11 +7,11 @@
 - 任意仓库行右侧的「绑定」：把这个会话的工作目录切到该工作树（等价于 `working_directory` 到该目录）。
 - 两个动作都走 Host 路由（`/create`、`/bind`），校验和工具完全一致，失败信息直接显示在面板里。
 
-## 会话工作区
+## 会话 worktrees
 
-工作区 = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
+你属于哪组 worktrees = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
 
-- 面板顶部就是「本会话工作区」，其它需求折叠；
+- 面板顶部就是「本会话 worktrees」，其它需求折叠；
 - `feature_docs_write` 不传 `feature` 自动写到本需求；
 - `feature_worktree_list` 传 `{ "scope": "session" }` 只看自己的。
 

@@ -64,7 +64,7 @@ test('the client artifact registers a factory that applies against the host serv
     sidebarRightTabs: {
       register(definition: { kind: string; guide?: Array<{ title: () => string }> }) {
         calls.push(`tab:${definition.kind}`)
-        assert.equal(definition.guide?.[0]?.title(), '需求工作台')
+        assert.equal(definition.guide?.[0]?.title(), 'Worktrees')
         return () => {}
       },
     },

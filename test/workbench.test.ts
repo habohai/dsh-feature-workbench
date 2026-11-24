@@ -837,9 +837,10 @@ describe('session workspace', () => {
       fakeRequest('GET', '/feature-workbench/settings-api/repos?sessionId=s1'),
       repos.res,
     )
-    const list = JSON.parse(repos.read()) as { ok: boolean; value: Array<{ name: string }> }
+    const list = JSON.parse(repos.read()) as { ok: boolean; value: Array<{ name: string; group: string }> }
     assert.equal(list.ok, true)
     assert.deepEqual(list.value.map(repo => repo.name), ['taichu-info', 'taichu-info-api'])
+    assert.deepEqual(list.value.map(repo => repo.group), ['', ''])
 
     const created = fakeResponse()
     await handleSettingsRequest(
@@ -876,6 +877,34 @@ describe('session workspace', () => {
     assert.equal(boundPayload.ok, true, bound.read().slice(0, 200))
     assert.equal(boundPayload.value.boundFeature, 'feat-ui')
     assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-ui')))
+  })
+
+  test('a plain folder of checkouts is not a feature, but its repositories are offered', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const container = join(root, 'frontend-workspaces')
+    await mkdir(container, { recursive: true })
+    const web = await initRepo(join(container, 'taichu-web'))
+    await run('git', ['worktree', 'add', '-b', 'feature/v2', join(container, 'taichu-web-v2'), 'HEAD'], { cwd: web })
+    const built = install(root, {})
+
+    const listed = await call(built, 'feature_worktree_list', {}, root)
+    assert.equal(listed.features.some((feature: { name: string }) => feature.name === 'frontend-workspaces'), false)
+    assert.deepEqual(listed.features, [])
+
+    const repos = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('GET', '/feature-workbench/settings-api/repos?sessionId=s1'),
+      repos.res,
+    )
+    const list = JSON.parse(repos.read()) as { ok: boolean; value: Array<{ name: string; group: string }> }
+    assert.equal(list.ok, true)
+    // The linked worktree resolves to its main checkout, so it is offered once.
+    assert.deepEqual(list.value.map(repo => repo.name), ['taichu-info', 'taichu-web'])
+    assert.deepEqual(list.value.map(repo => repo.group), ['', 'frontend-workspaces'])
   })
 
   test('recognizes Gitee and local remotes when deriving names', () => {

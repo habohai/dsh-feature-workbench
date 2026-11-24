@@ -73,7 +73,7 @@ function TokenHostRow(props: {
 /** The settings card registered into the `settings.section` slot. */
 export function SettingsCard(): ReactNode {
   return (
-    <ErrorBoundary label="需求工作台设置">
+    <ErrorBoundary label="Worktrees 设置">
       <SettingsCardInner />
     </ErrorBoundary>
   )
@@ -168,7 +168,7 @@ function SettingsCardInner(): ReactNode {
   return (
     <div style={{ color: TOKEN.text, fontSize: 13, maxWidth: 720 }}>
       <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-        一个需求一个目录：<code style={{ fontFamily: MONO }}>&lt;项目&gt;/&lt;需求&gt;/&lt;仓库&gt;</code> 放各仓库工作树，
+        一组 worktrees 一个需求目录：<code style={{ fontFamily: MONO }}>&lt;项目&gt;/&lt;需求&gt;/&lt;仓库&gt;</code> 放各仓库工作树，
         文档统一进 <code style={{ fontFamily: MONO }}>&lt;需求&gt;/docs</code>。下面改动写入当前 profile 的
         patch，<code style={{ fontFamily: MONO }}>feature-workbench</code> 行。
       </div>

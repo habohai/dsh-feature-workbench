@@ -128,7 +128,7 @@ function renderCreate(value: CreateResult): string {
  */
 function renderList(value: ListResult): string {
   if (value.features.length === 0 && value.legacy.length === 0) {
-    return `no feature workspaces under ${value.root}`
+    return `no worktrees directories under ${value.root}`
   }
   const lines = [`project: ${value.root}`]
   for (const feature of value.features) {
@@ -185,13 +185,13 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<CreateArgs, CreateResult>({
     name: 'feature_worktree_create',
     description:
-      'Create one feature workspace for a requirement that needs its own branch or spans several repositories, '
+      'Create one worktrees directory for a requirement that needs its own branch or spans several repositories, '
       + 'then put each repository\'s worktree inside it as <feature>/<repo>, keeping the repository name. '
       + 'Use it instead of creating sibling checkouts such as <repo>-<feature> or scattering worktrees in the project root. '
       + 'It also scaffolds <feature>/docs (prd.md, pr/, bugs/) and the FEATURE.md index. '
       + 'An existing worktree or branch is reused, and failures are reported per repository so the rest still proceed. '
       + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL without a local '
-      + 'checkout is cloned to <project>/<repo> first. Entering a worktree binds this Session to that feature workspace. '
+      + 'checkout is cloned to <project>/<repo> first. Entering a worktree binds this Session to those worktrees. '
       + 'Returns each worktree path and branch.',
     parameters: {
       type: 'object',
@@ -256,9 +256,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<ListArgs, ListResult>({
     name: 'feature_worktree_list',
     description:
-      'List feature workspaces under the session project: each feature, its repository worktrees with branch and path, '
+      'List worktrees directories under the session project: each feature, its repository worktrees with branch and path, '
       + 'and its documents. It also lists legacy worktrees that still sit directly in the project so they can be adopted. '
-      + 'Call it before creating a feature to reuse an existing one, or when locating the workspace and docs for a bug.',
+      + 'Call it before creating a feature to reuse an existing one, or when locating the worktrees and docs for a bug.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -268,7 +268,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         scope: {
           type: 'string',
           enum: ['project', 'session'],
-          description: 'project lists every feature under the project root; session lists only the workspace this Session is working in. Defaults to project.',
+          description: 'project lists every feature under the project root; session lists only the worktrees this Session is working in. Defaults to project.',
         },
       },
       required: [],
@@ -386,7 +386,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         : undefined
       const feature = explicit ?? await boundFeatureOf(ctx, root, exec.agent)
       if (feature === undefined) {
-        throw new Error('无法确定本会话工作区：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
+        throw new Error('无法确定本会话 worktrees：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
       }
       const featureDir = join(root, feature)
       const written = await writeDoc(featureDir, settings, {
@@ -419,7 +419,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<{ feature: string; repo: string; force?: boolean; deleteBranch?: boolean }, RemoveResult>({
     name: 'feature_worktree_remove',
     description:
-      'Remove one worktree from a feature workspace after its branch is merged or abandoned. '
+      'Remove one worktree from a worktrees directory after its branch is merged or abandoned. '
       + 'The branch is kept unless deleteBranch is true, and a worktree with uncommitted changes is refused unless force is true. '
       + 'It never touches the main checkout and refreshes the FEATURE.md index.',
     parameters: {
@@ -463,7 +463,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<{ feature: string; path: string; repo?: string }, AdoptResult>({
     name: 'feature_worktree_adopt',
     description:
-      'Move an existing Git worktree into a feature workspace, so scattered checkouts end up under <feature>/<repo>. '
+      'Move an existing Git worktree into a worktrees directory, so scattered checkouts end up under <feature>/<repo>. '
       + 'The branch and uncommitted changes move with it. Use feature_worktree_list to discover legacy worktrees sitting in the project root.',
     parameters: {
       type: 'object',

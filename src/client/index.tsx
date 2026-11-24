@@ -62,7 +62,7 @@ function TabTitle(): ReactNode {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
       <WorkbenchIcon size={16} />
-      <span>需求工作台</span>
+      <span>Worktrees</span>
     </span>
   )
 }
@@ -84,12 +84,12 @@ export function registerPanel(ctx: ClientContext): () => void {
     id: TAB_ID,
     kind: TAB_KIND,
     priority: 'extension',
-    title: () => '需求工作台',
+    title: () => 'Worktrees',
     guide: [{
       id: TAB_ID,
       order: 45,
-      title: () => '需求工作台',
-      description: () => '需求工作区、仓库分支与 PR 文档',
+      title: () => 'Worktrees',
+      description: () => '需求 worktrees、仓库分支与 PR 文档',
       icon: WorkbenchIcon,
     }],
     })
@@ -137,7 +137,7 @@ export function registerSettingsSection(ctx: ClientContext): () => void {
           name: 'settings.section',
           id: 'dsh-feature-workbench',
           order: 210,
-          label: () => '需求工作台',
+          label: () => 'Worktrees',
         },
         SettingsCard,
       ))

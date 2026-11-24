@@ -466,7 +466,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div style={{ ...HEADER }}>
-        <strong style={{ flex: '1 1 auto' }}>新建工作区</strong>
+        <strong style={{ flex: '1 1 auto' }}>新建 worktrees</strong>
         <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
       </div>
       <div style={CONTENT}>
@@ -489,21 +489,30 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
           {repos !== undefined && repos.length === 0 && (
             <div style={{ color: TOKEN.muted, fontSize: 11 }}>项目根目录下没有可用的主检出，直接粘贴地址吧。</div>
           )}
-          {(repos ?? []).map(repo => (
-            <label key={repo.path} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, padding: '1px 0' }}>
-              <input
-                type="checkbox"
-                checked={picked[repo.name] === true}
-                onChange={event => setPicked(current => ({ ...current, [repo.name]: event.target.checked }))}
-              />
-              <span style={{ fontFamily: MONO }}>{repo.name}</span>
-              {repo.origin !== '' && (
-                <span style={{ color: TOKEN.muted, fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {repo.origin}
-                </span>
-              )}
-            </label>
-          ))}
+          {(repos ?? []).map((repo, index) => {
+            const previous = (repos ?? [])[index - 1]
+            const showGroup = repo.group !== '' && (previous === undefined || previous.group !== repo.group)
+            return (
+              <div key={repo.path}>
+                {showGroup && (
+                  <div style={{ color: TOKEN.muted, fontSize: 10.5, margin: '4px 0 1px' }}>{repo.group}/</div>
+                )}
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, padding: '1px 0', paddingLeft: repo.group === '' ? 0 : 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={picked[repo.name] === true}
+                    onChange={event => setPicked(current => ({ ...current, [repo.name]: event.target.checked }))}
+                  />
+                  <span style={{ fontFamily: MONO }}>{repo.name}</span>
+                  {repo.origin !== '' && (
+                    <span style={{ color: TOKEN.muted, fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {repo.origin}
+                    </span>
+                  )}
+                </label>
+              </div>
+            )
+          })}
         </div>
         <div style={{ color: TOKEN.muted, fontSize: 11, margin: '8px 0 4px' }}>或粘贴地址 / 路径（一行一个，缺本地时自动 clone）</div>
         <textarea
@@ -524,7 +533,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
         ))}
         <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5, margin: '4px 0 8px' }}>
           <input type="checkbox" checked={enter} onChange={event => setEnter(event.target.checked)} />
-          创建后进入第一个工作树（绑定到本会话）
+          创建后进入第一个 worktree（绑定到本会话）
         </label>
         {error === undefined ? null : (
           <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6, marginBottom: 6 }}>{error}</div>
@@ -540,7 +549,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
 /** The panel body registered into `sidebar.right.pane.tab`. */
 export function PanelBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="需求工作台">
+    <ErrorBoundary label="Worktrees">
       <PanelBodyInner {...props} />
     </ErrorBoundary>
   )
@@ -644,7 +653,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ flex: 'none' }}>需求工作台</strong>
+        <strong style={{ flex: 'none' }}>Worktrees</strong>
         <span
           style={{ color: TOKEN.muted, fontSize: 11, fontFamily: MONO, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           title={snapshot?.root}
@@ -675,13 +684,13 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
         )}
         {snapshot !== undefined && features.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
-            还没有需求工作区。让 Agent 调用 <code style={{ fontFamily: MONO }}>feature_worktree_create</code> 建一个，
+            还没有 worktrees。让 Agent 调用 <code style={{ fontFamily: MONO }}>feature_worktree_create</code> 建一个，
             它会在项目目录下创建 <code style={{ fontFamily: MONO }}>&lt;需求&gt;/&lt;仓库&gt;</code> 工作树并初始化 docs。
           </div>
         )}
         {bound !== undefined && (
           <div style={{ marginBottom: 10 }}>
-            <div style={{ color: TOKEN.muted, fontSize: 11, marginBottom: 4 }}>本会话工作区</div>
+            <div style={{ color: TOKEN.muted, fontSize: 11, marginBottom: 4 }}>本会话 worktrees</div>
             <FeatureCard
               feature={bound}
               pulls={pullsOf(bound)}
@@ -693,7 +702,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
         )}
         {snapshot !== undefined && boundName === '' && features.length > 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-            当前会话未绑定工作区：用上面的「＋ 新建」建一个，或在下面任一仓库点「绑定」把本会话切进去；
+            当前会话未绑定 worktrees：用上面的「＋ 新建」建一个，或在下面任一仓库点「绑定」把本会话切进去；
             也可以让 Agent 调 <code style={{ fontFamily: MONO }}>feature_worktree_create</code>。
           </div>
         )}
@@ -704,7 +713,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
               onClick={() => setOthersOpen(current => !current)}
               style={{ ...buttonStyle(), border: 'none', padding: '2px 0', background: 'transparent', color: TOKEN.muted, fontSize: 11 }}
             >
-              {othersOpen ? '▾' : '▸'} {boundName === '' ? '项目需求' : '项目其他需求'} · {others.length}
+              {othersOpen ? '▾' : '▸'} {boundName === '' ? '项目 worktrees' : '项目其他 worktrees'} · {others.length}
             </button>
             {othersOpen && (
               <div style={{ marginTop: 6 }}>
@@ -723,7 +732,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
         )}
         {pulls !== undefined && !pulls.tokenConfigured && (
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginBottom: 8 }}>
-            Gitee PR 列未启用：打开 设置 → 需求工作台 填入 token 后刷新。
+            Gitee PR 列未启用：打开 设置 → Worktrees 填入 token 后刷新。
           </div>
         )}
         {pulls !== undefined && pulls.notes.length > 0 && (

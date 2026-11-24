@@ -6,9 +6,9 @@
  */
 
 import { readFile, readdir, stat } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { basename, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { canonicalPath, git, isDirectory, repositoryRoot } from './git.js'
+import { canonicalPath, git, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { requireFeatureName } from './layout.js'
 import type { DocKind } from './layout.js'
 import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
@@ -161,43 +161,69 @@ export async function readPanelDocument(
 }
 
 /**
- * List the main checkouts directly under the project root.
+ * List the checkouts the create form can offer.
  *
- * These are what the create form offers; feature directories are excluded
- * because they hold worktrees, not primary checkouts.
+ * The project root's own checkouts come first. A plain folder that groups
+ * several checkouts — `frontend-workspaces`, for example — is not a feature
+ * (it has no `FEATURE.md`) but its checkouts are still selectable. Nested
+ * checkouts are resolved to the main checkout behind them, so creating a
+ * worktree never starts from a linked worktree.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
  * @param options - cancellation and timeout.
- * @returns repositories sorted by name.
+ * @returns repositories sorted by group, then name.
  */
 export async function listLocalRepositories(
   root: string,
   settings: WorkbenchSettings,
   options: { signal?: AbortSignal } = {},
 ): Promise<LocalRepository[]> {
+  const gitOptions = { signal: options.signal, timeoutMs: settings.gitTimeoutMs }
+  const found = new Map<string, LocalRepository>()
+  const add = async (directory: string, group: string): Promise<void> => {
+    if (await repositoryRoot(directory, gitOptions) !== await canonicalPath(directory)) return
+    const worktrees = await worktreeEntries(directory, gitOptions)
+    const main = worktrees[0]
+    const source = main === undefined ? await canonicalPath(directory) : await canonicalPath(main.path)
+    if (found.has(source)) return
+    const remote = await git(['-C', source, 'remote', 'get-url', 'origin'], { ...gitOptions, allowFailure: true })
+    found.set(source, {
+      name: basename(source),
+      path: source,
+      origin: remote.ok ? remote.stdout.trim() : '',
+      group,
+    })
+  }
   let entries
   try {
     entries = await readdir(root, { withFileTypes: true })
   } catch {
     return []
   }
-  const repositories: LocalRepository[] = []
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const directory = join(root, entry.name)
-    if (await repositoryRoot(directory, { signal: options.signal, timeoutMs: settings.gitTimeoutMs }) !== await canonicalPath(directory)) {
+    if (await pathExists(join(directory, 'FEATURE.md'))) continue
+    const isRootCheckout = await repositoryRoot(directory, gitOptions) === await canonicalPath(directory)
+    if (isRootCheckout) {
+      await add(directory, '')
       continue
     }
-    const remote = await git(['-C', directory, 'remote', 'get-url', 'origin'], {
-      signal: options.signal,
-      timeoutMs: settings.gitTimeoutMs,
-      allowFailure: true,
-    })
-    repositories.push({
-      name: entry.name,
-      path: directory,
-      origin: remote.ok ? remote.stdout.trim() : '',
-    })
+    // A plain folder of checkouts: offer its children, one level deep.
+    let children
+    try {
+      children = await readdir(directory, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const child of children) {
+      if (!child.isDirectory() || child.name.startsWith('.')) continue
+      await add(join(directory, child.name), entry.name)
+    }
   }
-  return repositories.sort((left, right) => left.name.localeCompare(right.name))
+  return [...found.values()].sort((left, right) => (
+    left.group === right.group
+      ? left.name.localeCompare(right.name)
+      : left.group.localeCompare(right.group)
+  ))
 }

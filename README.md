@@ -2,7 +2,7 @@
   <img src="docs/icon.png" width="88" height="88" alt="Feature workbench icon">
 </p>
 
-<p align="center"><sub>DeepSeek Harness 插件 · 一个需求一个目录 · 会话级工作区 · Gitee PR</sub></p>
+<p align="center"><sub>DeepSeek Harness 插件 · 一个需求一个目录 · 会话级 worktrees · Gitee PR</sub></p>
 
 # 特性工作台（Feature workbench）
 
@@ -47,13 +47,13 @@ ai-platform/                        # Session 打开的项目目录
 
 此外插件会向所有 Agent 注入一段约定，说明上述布局与文档目录，新会话无需重复交代。
 
-## 会话工作区（一个会话一个工作区）
+## 会话 worktrees（一个会话一组 worktrees）
 
-工作区是**跟着 Session 的工作目录走**的，不额外存状态：
+会话属于哪组 worktrees，完全**跟着 Session 的工作目录走**，不额外存状态：
 
 - 会话进入 `<项目>/<需求>/<仓库>`（或 `<项目>/<需求>`）就绑定到该需求；
-- 面板把它显示成「本会话工作区」并置顶，其它需求折叠进「项目其他需求」；
-- `feature_docs_write` 可以省略 `feature`（默认写到本会话工作区），`feature_worktree_list({ scope: 'session' })` 只看自己的；
+- 面板把它显示成「本会话 worktrees」并置顶，其它需求折叠进「项目其他 worktrees」；
+- `feature_docs_write` 可以省略 `feature`（默认写到本会话 worktrees），`feature_worktree_list({ scope: 'session' })` 只看自己的；
 - `feature_worktree_create` 传 `enter`（或开 `autoEnter`）即完成绑定。
 
 ## 仓库地址：本地路径或 Git URL
@@ -67,8 +67,9 @@ ai-platform/                        # Session 打开的项目目录
 
 ## 右侧面板
 
-插件在右侧栏注册一个「需求工作台」页签（也出现在右侧栏引导页的入口列表里）：
+插件在右侧栏注册一个「Worktrees」页签（也出现在右侧栏引导页的入口列表里）：
 
+- 只把**本插件创建的目录**（含 `FEATURE.md`）当需求；`frontend-workspaces` 这类普通文件夹不会被误判，但里面的仓库会出现在新建表单的仓库列表里（按父目录分组）；
 - 树形展示：需求 → 仓库 → 分支 / PR / 文档（需求节点可折叠），不再平铺；
 - **右上「＋ 新建」**：勾选本地仓库或粘贴 git URL / 路径，填需求名与分支（留空自动 `feat/<需求>`），可选「创建后进入」——不经过 Agent 就能建工作区；
 - 每个仓库行右侧的 **「绑定」**：把本会话工作目录切到该工作树，面板即切到「本会话工作区」；
@@ -92,7 +93,7 @@ pnpm install && pnpm build
 
 ## 设置页
 
-「设置」→「需求工作台」里可以直接改插件配置，保存后写进当前 profile 的 patch 并立即生效：
+「设置」→「Worktrees」里可以直接改插件配置，保存后写进当前 profile 的 patch 并立即生效：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -148,7 +149,7 @@ token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到
 ```bash
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 27 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加在 jsdom 里真实渲染面板（点文档、点新建、故意崩溃看错误边界）的两个用例
+pnpm test             # 28 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加在 jsdom 里真实渲染面板（点文档、点新建、故意崩溃看错误边界）的两个用例
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由（需在 DSH shell 内运行）
 ```
 
