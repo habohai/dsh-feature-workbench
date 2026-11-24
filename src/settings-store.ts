@@ -74,7 +74,7 @@ export async function readTokenStatus(
   const credentials = credentialsOf(ctx)
   if (credentials === undefined) return { host, configured: false, writable: false }
   try {
-    const info = await credentials.describe(tokenRefForHost(host))
+    const info = await credentials.describe(ref)
     const status: GiteeTokenStatus = {
       host,
       configured: info.configured === true,
@@ -127,6 +127,10 @@ export async function storeToken(
   if (value === '') throw new Error('token 不能为空')
   const ref = refFor(host, githubHosts)
   await credentials.set(ref, value)
+  if (githubHosts.includes(host)) {
+    // Older builds mis-saved GitHub tokens under the Gitee-derived name.
+    await credentials.unset(tokenRefForHost(host)).catch(() => undefined)
+  }
   return readTokenStatus(ctx, host, ref)
 }
 

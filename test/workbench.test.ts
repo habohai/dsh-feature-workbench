@@ -20,7 +20,7 @@ import type { ConfigEditorServiceLike, CredentialsServiceLike } from '../src/dsh
 import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
 import { githubApiBase, githubTokenRef, listGithubPulls, summarizeGithubPull } from '../src/github.js'
 import { collectPulls } from '../src/pulls.js'
-import { storeToken } from '../src/settings-store.js'
+import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
@@ -1300,6 +1300,29 @@ describe('github pull requests', () => {
     assert.equal(row.host, 'github.com')
     assert.deepEqual(row.pulls.map(pull => pull.number), [9])
     assert.equal(pulls.tokenConfigured, true)
+  })
+})
+
+describe('pr tokens', () => {
+  test('stores a GitHub token under GITHUB_TOKEN and reports it configured', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const status = await storeToken(built.ctx, 'github.com', 'ghp_saved', ['gitee.com'], ['github.com'])
+    assert.equal(status.configured, true, JSON.stringify(status))
+    assert.equal(built.token('GITHUB_TOKEN'), 'ghp_saved')
+    assert.equal(built.token('GITEE_TOKEN_GITHUB_COM'), undefined)
+
+    const listed = await readConfigSnapshot(built.ctx)
+    const row = listed.tokens.find(token => token.host === 'github.com')
+    assert.equal(row?.configured, true)
+  })
+
+  test('stores a Gitee token under its derived reference', async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const status = await storeToken(built.ctx, 'gitee.com', 'gitee_saved', ['gitee.com'], ['github.com'])
+    assert.equal(status.configured, true)
+    assert.equal(built.token('GITEE_TOKEN'), 'gitee_saved')
   })
 })
 

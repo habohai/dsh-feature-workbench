@@ -379,14 +379,6 @@ function RepoRow(props: {
         >
           {repo.branch === '' ? '(detached)' : repo.branch}
         </span>
-        {repo.sessions !== undefined && repo.sessions.length > 0 && (
-          <span
-            title={`正在这个工作树里：${repo.sessions.join('、')}`}
-            style={{ color: TOKEN.danger, fontSize: 10, flex: 'none' }}
-          >
-            {repo.sessions.length} 会话在用
-          </span>
-        )}
         {(pulls?.pulls.length ?? 0) > 0 && (
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{pulls?.pulls.length} PR</span>
         )}
@@ -496,7 +488,7 @@ function FeatureCard(props: {
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}>
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
             {feature.sessions !== undefined && feature.sessions.length > 0
-              ? ` · ${feature.sessions.length} 会话（${feature.sessions.map(shortSession).join('、')}）`
+              ? ` · ${feature.sessions.length} 个会话绑定`
               : ''}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
