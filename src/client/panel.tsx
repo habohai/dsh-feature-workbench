@@ -291,7 +291,7 @@ function BindingSwitcher(props: {
             </span>
             <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>
               {active === undefined
-                ? `${group.entries.length} 个工作树`
+                ? `${group.entries.length} 个`
                 : `当前${active.slot === '' ? '' : ` · ${active.slot}`}`}
             </span>
             {active !== undefined ? null : (
@@ -1672,8 +1672,8 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             {claiming.sessions.map(row => row.sessionId).join('、')}。
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
-            一个会话同时只绑定一个工作树。继续会先把这些会话**解绑回项目根目录**，再把本会话绑定过来；
-            它们记得的工作树列表不会丢。
+            一个会话同时只绑定一个 Workspace。继续会先把这些会话**解绑回项目根目录**，再把本会话绑定过来；
+            它们记得的 Workspace 列表不会丢。
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" style={primaryButton()} onClick={() => void doBind(claiming.path, true)}>
@@ -1773,7 +1773,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       )}
       <div style={CONTENT}>
         {snapshot === undefined && loading && (
-          <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目的工作树…</div>
+          <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目…</div>
         )}
 
         {session && snapshot !== undefined && bound === undefined && (
