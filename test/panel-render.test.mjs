@@ -81,6 +81,15 @@ test('the panel renders and opens the create form', async () => {
       }])
     }
     if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, features: [], notes: [], scannedAt: '' })
+    if (String(url).includes('/bindings')) {
+      return envelope({
+        active: { feature: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
+        entries: [
+          { path: '/tmp/project/feat-demo/taichu-info', feature: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
+          { path: '/tmp/project/feat-other/taichu-api', feature: 'feat-other', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
+        ],
+      })
+    }
     if (String(url).includes('/doc')) return envelope({ path: 'docs/prd.md', text: '# PRD\n正文内容', bytes: 12, truncated: false })
     return envelope(features)
   }

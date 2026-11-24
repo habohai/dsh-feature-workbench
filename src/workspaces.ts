@@ -12,6 +12,7 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { AgentLike, WorkbenchContext, ToolRunContext } from './dsh.js'
 import { ensureDocsTree, describeFeatureRepos, listDocs, syncFeatureIndex } from './docs.js'
+import { dropRemembered, moveSessionsOut, sessionsUsing } from './bindings.js'
 import { boundFeatureOf } from './bound.js'
 import {
   branchExists,
@@ -585,6 +586,16 @@ export async function removeWorktree(
   }
   const branch = entries.find(entry => entry.path === target)?.branch ?? await currentBranch(target, options)
   const slot = basename(target)
+  // Another Session may be developing in this very worktree; removing it would
+  // leave that Session pointing at a directory that no longer exists.
+  const others = (await sessionsUsing(ctx, root, target))
+    .filter(row => row.sessionId !== (exec.agent?.session.id ?? ''))
+  if (others.length > 0 && args.force !== true) {
+    throw new Error(
+      `还有 ${others.length} 个会话在这个工作树里：${others.map(row => row.sessionId).join('、')}；`
+      + '确认要移除请传 force: true，它们会被切回项目根目录',
+    )
+  }
   const command = ['-C', main.path, 'worktree', 'remove']
   if (args.force === true) command.push('--force')
   command.push(target)
@@ -600,6 +611,8 @@ export async function removeWorktree(
     if (!deletion.ok) message = deletion.detail
   }
   await syncFeatureIndex(featureDir, settings, feature, options)
+  await dropRemembered(entry => entry.path === target)
+  await moveSessionsOut(ctx, root, target, options.signal)
   return { ok: true, feature, repo: slot, path: target, branch, removed: true, branchDeleted, message }
 }
 
@@ -696,6 +709,14 @@ export async function removeFeatureWorktrees(
   if (!(await pathExists(join(featureDir, 'FEATURE.md')))) {
     throw new Error(`目标目录不是本插件管理的 Worktrees 目录（缺 FEATURE.md）：${featureDir}`)
   }
+  const others = (await sessionsUsing(ctx, root, featureDir))
+    .filter(row => row.sessionId !== (exec.agent?.session.id ?? ''))
+  if (others.length > 0 && args.force !== true) {
+    throw new Error(
+      `还有 ${others.length} 个会话在这组 worktrees 里：${others.map(row => row.sessionId).join('、')}；`
+      + '确认要删除请传 force: true，它们会被切回项目根目录',
+    )
+  }
   const repos = await describeFeatureRepos(featureDir, settings, { ...options, includeStatus: true })
   const dirty = repos.filter(repo => repo.dirty === true).map(repo => repo.name)
   if (dirty.length > 0 && args.force !== true) {
@@ -741,10 +762,16 @@ export async function removeFeatureWorktrees(
     }
     removed.push({ repo: repo.name, path: repo.path, branch: repo.branch })
   }
+  for (const row of removed) {
+    await dropRemembered(entry => entry.path === row.path)
+    await moveSessionsOut(ctx, root, row.path, options.signal)
+  }
   if (mode === 'all') {
     if (failures > 0) {
       throw new Error(`有 ${failures} 个工作树未能移除，已保留目录以免留下失效的 Git 登记；请先处理：${warnings.join('；')}`)
     }
+    await dropRemembered(entry => entry.feature === feature)
+    await moveSessionsOut(ctx, root, featureDir, options.signal)
     await rm(featureDir, { recursive: true, force: true })
   } else {
     await syncFeatureIndex(featureDir, settings, feature, options)

@@ -146,10 +146,31 @@ export async function handlePanelRequest(
         session = undefined
       }
       const bound = await boundWorkspaceOf(ctx, root, session)
+      // Which Sessions are working inside each feature, for the management view.
+      const live = optionalService(() => ctx.agents)?.list() ?? []
+      const features = await Promise.all(snapshot.features.map(async (feature) => {
+        const canonicalFeature = await canonicalPath(feature.dir)
+        const sessions: string[] = []
+        for (const agent of live) {
+          let cwd = ''
+          try {
+            cwd = ctx.workingDirectory.get(agent.session)
+          } catch {
+            continue
+          }
+          if (cwd === '') continue
+          const canonicalCwd = await canonicalPath(cwd)
+          if (canonicalCwd === canonicalFeature || canonicalCwd.startsWith(`${canonicalFeature}/`)) {
+            sessions.push(agent.session.id ?? '')
+          }
+        }
+        return sessions.length === 0 ? feature : { ...feature, sessions }
+      }))
       writeJson(res, {
         ok: true,
         value: {
           ...snapshot,
+          features,
           boundFeature: bound?.feature ?? '',
           boundRepo: bound?.repo ?? '',
         },

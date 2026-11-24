@@ -25,6 +25,7 @@ import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/pa
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath } from '../src/git.js'
+import { forgetWorktree, listRemembered, MAX_REMEMBERED, rememberWorktree } from '../src/bindings.js'
 import { branchForFeature, docRelativePath, requireFeatureName, slugify } from '../src/layout.js'
 
 const run = promisify(execFile)
@@ -72,6 +73,8 @@ interface Harness {
   token: (ref: string) => string | undefined
   cwd: () => string
   setCwd: (path: string) => void
+  sessionCwd: (id: string) => string | undefined
+  addSession: (id: string, cwd: string) => void
 }
 
 /**
@@ -125,24 +128,26 @@ function fakeCredentials(): { service: CredentialsServiceLike; read: (ref: strin
  * @param root - project directory reported as the Session's original cwd.
  * @returns the harness with captured tools and prompt sections.
  */
-function harness(root: string): Harness {
+function harness(root: string, extraSessions: Array<{ id: string, cwd: string }> = []): Harness {
   const tools = new Map<string, ToolDefinitionLike>()
   const sections: string[] = []
   const routes: PanelRoute[] = []
   const agent: AgentLike = { session: { header: { cwd: root } } }
   const editor = fakeEditor()
   const credentials = fakeCredentials()
+  const sessions = new Map<string, string>([['session-under-test', root]])
+  for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
+  const liveOf = (id: string): AgentLike => ({ session: { id, header: { cwd: sessions.get(id) ?? root } } })
   let current = root
-  const liveAgent: AgentLike = { session: { id: 'session-under-test', header: { cwd: root } } }
   const ctx: WorkbenchContext = {
     configEditor: editor.service,
     credentials: credentials.service,
     agents: {
-      list: () => [{ session: { id: 'session-under-test', header: { cwd: current } } }],
-      get: () => ({ session: { id: 'session-under-test', header: { cwd: current } } }),
+      list: () => [...sessions.keys()].map(liveOf),
+      get: (id: string) => (sessions.has(id) ? liveOf(id) : liveOf('session-under-test')),
     },
     sessions: {
-      get: () => ({ header: { cwd: root } }),
+      get: (id: string) => ({ id, header: { cwd: root } }),
     },
     webServer: {
       register(route) {
@@ -157,14 +162,23 @@ function harness(root: string): Harness {
       },
     },
     workingDirectory: {
-      get() {
-        return current
+      get(session: { id?: string, header?: { cwd?: string } }) {
+        const id = session?.id
+        if (id !== undefined) {
+          if (sessions.has(id)) return sessions.get(id) ?? current
+          // Tests address the primary Session by an arbitrary id.
+          return sessions.get('session-under-test') ?? current
+        }
+        return session?.header?.cwd ?? current
       },
       async ensure() {
         return current
       },
-      async set(_agent, path) {
-        current = path
+      async set(target: { session: { id?: string } }, path: string) {
+        const id = target.session.id
+        if (id !== undefined) sessions.set(id, path)
+        else current = path
+        if (id === 'session-under-test') current = path
         return path
       },
     },
@@ -182,8 +196,10 @@ function harness(root: string): Harness {
     routes,
     storedConfig: editor.read,
     token: credentials.read,
-    cwd: () => current,
-    setCwd: path => { current = path },
+    cwd: () => sessions.get('session-under-test') ?? current,
+    setCwd: path => { sessions.set('session-under-test', path); current = path },
+    sessionCwd: (id: string) => sessions.get(id),
+    addSession: (id: string, cwd: string) => { sessions.set(id, cwd) },
   }
 }
 
@@ -193,7 +209,7 @@ function harness(root: string): Harness {
  * @returns the tool run context.
  */
 function execution(root: string): ToolRunContext {
-  return { signal: new AbortController().signal, agent: { session: { header: { cwd: root } } } }
+  return { signal: new AbortController().signal, agent: { session: { id: 'session-under-test', header: { cwd: root } } } }
 }
 
 /**
@@ -202,8 +218,8 @@ function execution(root: string): ToolRunContext {
  * @param config - loader row configuration.
  * @returns captured tools and sections.
  */
-function install(root: string, config: Record<string, unknown> = {}): Harness {
-  const built = harness(root)
+function install(root: string, config: Record<string, unknown> = {}, extraSessions: Array<{ id: string, cwd: string }> = []): Harness {
+  const built = harness(root, extraSessions)
   apply(built.ctx, config)
   return built
 }
@@ -1026,6 +1042,164 @@ describe('removing worktrees directories', () => {
     }, root)
     assert.equal(forced.deleted, true)
     await assert.rejects(stat(join(root, 'feat-drop')))
+  })
+})
+
+describe('session bindings cache', () => {
+  test('remembers once, lists, forgets, and drops vanished worktrees', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'feature_worktree_create', { feature: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+      const worktree = join(root, 'feat-a', 'taichu-info')
+      await rememberWorktree('s1', root, { path: worktree, feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
+      await rememberWorktree('s1', root, { path: worktree, feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
+      const list = await listRemembered('s1', root)
+      assert.equal(list.length, 1)
+      assert.equal(list[0].valid, true)
+      assert.equal(list[0].path, await canonicalPath(worktree))
+
+      await rm(worktree, { recursive: true, force: true })
+      assert.deepEqual(await listRemembered('s1', root), [])
+
+      await forgetWorktree('s1', worktree)
+    } finally {
+      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+    }
+  })
+
+  test('caps the remembered list', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      for (let index = 0; index < MAX_REMEMBERED + 3; index += 1) {
+        await call(built, 'feature_worktree_create', {
+          feature: `feat-${index}`,
+          repos: [{ name: 'taichu-info', branch: `feat/x${index}` }],
+        }, root)
+        await rememberWorktree('s1', root, {
+          path: join(root, `feat-${index}`, 'taichu-info'),
+          feature: `feat-${index}`,
+          slot: 'taichu-info',
+          branch: `feat/x${index}`,
+        })
+      }
+      const list = await listRemembered('s1', root)
+      assert.equal(list.length, MAX_REMEMBERED)
+      assert.equal(list[0].feature, `feat-${MAX_REMEMBERED + 2}`)
+    } finally {
+      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+    }
+  })
+
+  test('switches between remembered worktrees and keeps them through unbind', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      for (const feature of ['feat-a', 'feat-b']) {
+        await call(built, 'feature_worktree_create', {
+          feature,
+          repos: [{ name: 'taichu-info', branch: `feat/${feature.slice(5)}` }],
+        }, root)
+      }
+      const first = await canonicalPath(join(root, 'feat-a', 'taichu-info'))
+      const second = await canonicalPath(join(root, 'feat-b', 'taichu-info'))
+      const settings = normalizeConfig({})
+
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', { path: first }), fakeResponse().res)
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/switch?sessionId=s1', { path: second }), fakeResponse().res)
+      assert.equal(built.cwd(), second)
+
+      const listed = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/feature-workbench/settings-api/bindings?sessionId=s1'), listed.res)
+      const snapshot = JSON.parse(listed.read()) as { ok: boolean, value: { active?: { path: string }, entries: Array<{ path: string }> } }
+      assert.equal(snapshot.ok, true, listed.read().slice(0, 200))
+      assert.equal(snapshot.value.active?.path, second)
+      assert.deepEqual(snapshot.value.entries.map(entry => entry.path).sort(), [first, second].sort())
+
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/unbind?sessionId=s1'), fakeResponse().res)
+      const afterUnbind = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/feature-workbench/settings-api/bindings?sessionId=s1'), afterUnbind.res)
+      const kept = JSON.parse(afterUnbind.read()) as { value: { active?: unknown, entries: Array<{ path: string }> } }
+      assert.equal(kept.value.active, undefined)
+      assert.equal(kept.value.entries.length, 2)
+
+      const forgotten = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/forget?sessionId=s1', { path: first }), forgotten.res)
+      const afterForget = JSON.parse(forgotten.read()) as { value: { entries: Array<{ path: string }> } }
+      assert.deepEqual(afterForget.value.entries.map(entry => entry.path), [second])
+    } finally {
+      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+    }
+  })
+
+  test('refuses to remove a worktree another Session is using', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'feature_worktree_create', { feature: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
+      const worktree = await canonicalPath(join(root, 'feat-x', 'taichu-info'))
+      built.addSession('session-other', worktree)
+
+      await assert.rejects(
+        call(built, 'feature_worktree_remove', { feature: 'feat-x', repo: 'taichu-info' }, root),
+        /还有 1 个会话/u,
+      )
+      assert.equal((await stat(worktree)).isDirectory(), true)
+
+      const forced = await call(built, 'feature_worktree_remove', {
+        feature: 'feat-x',
+        repo: 'taichu-info',
+        force: true,
+      }, root)
+      assert.equal(forced.removed, true)
+      await assert.rejects(stat(worktree))
+      assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+    } finally {
+      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+    }
+  })
+
+  test('rewrites remembered paths when a worktree migrates', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-infra'))
+    await run('git', ['worktree', 'add', '-b', 'feat/monitor', join(root, 'taichu-infra-monitor'), 'HEAD'], { cwd: repo })
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      const legacy = await canonicalPath(join(root, 'taichu-infra-monitor'))
+      await rememberWorktree('s1', root, { path: legacy, feature: 'feat-old', slot: 'taichu-infra', branch: 'feat/monitor' })
+      await call(built, 'feature_worktree_migrate', {
+        dryRun: false,
+        feature: 'feat-monitor',
+        paths: ['taichu-infra-monitor'],
+      }, root)
+      const list = await listRemembered('s1', root)
+      assert.equal(list.length, 1)
+      assert.equal(list[0].path, await canonicalPath(join(root, 'feat-monitor', 'taichu-infra')))
+      assert.equal(list[0].feature, 'feat-monitor')
+      assert.equal(list[0].slot, 'taichu-infra')
+    } finally {
+      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+    }
   })
 })
 

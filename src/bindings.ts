@@ -1,0 +1,297 @@
+/**
+ * Remembered worktrees per Session.
+ *
+ * The Session's working directory stays the only authority for the *active*
+ * worktree: this file is a cache of the worktrees a Session has switched
+ * between, so the panel can offer one-click switching. Deleting the cache only
+ * loses those shortcuts — the active binding is still derived from `cwd`.
+ *
+ * Nothing here writes session events; a stale entry is detected and pruned when
+ * the list is read.
+ */
+
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join, sep } from 'node:path'
+import type { AgentLiveLike, WorkbenchContext } from './dsh.js'
+import { canonicalPath, isDirectory, pathExists } from './git.js'
+
+/** How many worktrees one Session remembers (most recent first). */
+export const MAX_REMEMBERED = 10
+
+/** One remembered worktree. */
+export interface RememberedWorktree {
+  /** Absolute, canonical worktree path. */
+  path: string
+  /** Feature directory name the worktree lives under. */
+  feature: string
+  /** Worktree directory name inside the feature. */
+  slot: string
+  /** Branch checked out when it was remembered. */
+  branch: string
+  /** ISO timestamp of the last switch to it. */
+  lastUsedAt: string
+  /** Whether the path still resolves to a worktree (filled when listed). */
+  valid?: boolean
+}
+
+/** What a Session remembers. */
+export interface SessionBindings {
+  projectRoot: string
+  updatedAt: string
+  entries: RememberedWorktree[]
+}
+
+/** On-disk shape. */
+interface StoreFile {
+  version: 1
+  sessions: Record<string, SessionBindings>
+}
+
+/**
+ * Location of the cache file.
+ *
+ * `DSH_FEATURE_WORKBENCH_HOME` overrides it, which the tests use to stay out of
+ * the real profile.
+ * @returns absolute path of the JSON file.
+ */
+export function bindingsFile(): string {
+  const override = process.env.DSH_FEATURE_WORKBENCH_HOME
+  const base = override !== undefined && override !== '' ? override : join(homedir(), '.dsh', 'dsh-feature-workbench')
+  return join(base, 'sessions.json')
+}
+
+/**
+ * Read the cache, tolerating a missing or corrupt file.
+ * @returns the parsed store, or an empty one.
+ */
+async function readStore(): Promise<StoreFile> {
+  let raw: string
+  try {
+    raw = await readFile(bindingsFile(), 'utf8')
+  } catch {
+    return { version: 1, sessions: {} }
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoreFile>
+    if (parsed.version !== 1 || parsed.sessions === null || typeof parsed.sessions !== 'object') {
+      return { version: 1, sessions: {} }
+    }
+    const sessions: Record<string, SessionBindings> = {}
+    for (const [id, value] of Object.entries(parsed.sessions ?? {})) {
+      if (value === null || typeof value !== 'object') continue
+      const entries = Array.isArray((value as SessionBindings).entries) ? (value as SessionBindings).entries : []
+      sessions[id] = {
+        projectRoot: typeof value.projectRoot === 'string' ? value.projectRoot : '',
+        updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
+        entries: entries
+          .filter(entry => entry !== null && typeof entry === 'object' && typeof entry.path === 'string')
+          .map(entry => ({
+            path: entry.path,
+            feature: typeof entry.feature === 'string' ? entry.feature : '',
+            slot: typeof entry.slot === 'string' ? entry.slot : '',
+            branch: typeof entry.branch === 'string' ? entry.branch : '',
+            lastUsedAt: typeof entry.lastUsedAt === 'string' ? entry.lastUsedAt : '',
+          })),
+      }
+    }
+    return { version: 1, sessions }
+  } catch {
+    return { version: 1, sessions: {} }
+  }
+}
+
+/**
+ * Write the cache atomically.
+ * @param store - value to persist.
+ */
+async function writeStore(store: StoreFile): Promise<void> {
+  const target = bindingsFile()
+  await mkdir(dirname(target), { recursive: true })
+  const temporary = `${target}.${process.pid}.tmp`
+  await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
+  await rename(temporary, target)
+}
+
+/**
+ * Remember one worktree for a Session, moving it to the front.
+ * @param sessionId - owning Session.
+ * @param projectRoot - canonical project root.
+ * @param entry - path, feature, slot, and branch.
+ */
+export async function rememberWorktree(
+  sessionId: string,
+  projectRoot: string,
+  entry: { path: string, feature: string, slot: string, branch: string },
+): Promise<void> {
+  if (sessionId === '') return
+  const store = await readStore()
+  const current = store.sessions[sessionId] ?? { projectRoot, updatedAt: '', entries: [] }
+  const canonical = await canonicalPath(entry.path)
+  const entries = current.entries.filter(item => item.path !== canonical)
+  entries.unshift({
+    path: canonical,
+    feature: entry.feature,
+    slot: entry.slot,
+    branch: entry.branch,
+    lastUsedAt: new Date().toISOString(),
+  })
+  store.sessions[sessionId] = {
+    projectRoot,
+    updatedAt: new Date().toISOString(),
+    entries: entries.slice(0, MAX_REMEMBERED),
+  }
+  await writeStore(store)
+}
+
+/**
+ * Drop one remembered worktree.
+ * @param sessionId - owning Session.
+ * @param path - worktree path.
+ */
+export async function forgetWorktree(sessionId: string, path: string): Promise<void> {
+  if (sessionId === '') return
+  const store = await readStore()
+  const current = store.sessions[sessionId]
+  if (current === undefined) return
+  const canonical = await canonicalPath(path)
+  current.entries = current.entries.filter(entry => entry.path !== canonical)
+  current.updatedAt = new Date().toISOString()
+  await writeStore(store)
+}
+
+/**
+ * Read a Session's remembered worktrees, validating and pruning stale paths.
+ * @param sessionId - owning Session.
+ * @param root - canonical project root; entries outside it are dropped.
+ * @returns remembered entries, newest first, with `valid` filled in.
+ */
+export async function listRemembered(sessionId: string, root: string): Promise<RememberedWorktree[]> {
+  if (sessionId === '') return []
+  const store = await readStore()
+  const current = store.sessions[sessionId]
+  if (current === undefined) return []
+  const canonicalRoot = await canonicalPath(root)
+  const kept: RememberedWorktree[] = []
+  for (const entry of current.entries) {
+    const inside = entry.path === canonicalRoot || entry.path.startsWith(canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`)
+    const exists = inside && await isDirectory(entry.path)
+    if (!exists) continue
+    const featureValid = entry.feature !== '' && await pathExists(join(canonicalRoot, entry.feature, 'FEATURE.md'))
+    if (!featureValid) continue
+    kept.push({ ...entry, valid: true })
+  }
+  if (kept.length !== current.entries.length) {
+    current.entries = kept
+    await writeStore(store)
+  }
+  return kept
+}
+
+/**
+ * Rewrite remembered paths after a worktree moved.
+ * @param from - old absolute path.
+ * @param to - new absolute path.
+ * @param patch - feature and slot of the destination, when they changed.
+ * @returns how many entries changed.
+ */
+export async function rewriteRemembered(
+  from: string,
+  to: string,
+  patch: { feature?: string, slot?: string } = {},
+): Promise<number> {
+  const store = await readStore()
+  let changed = 0
+  for (const record of Object.values(store.sessions)) {
+    for (const entry of record.entries) {
+      if (entry.path !== from && !entry.path.startsWith(`${from}${sep}`)) continue
+      entry.path = `${to}${entry.path.slice(from.length)}`
+      if (patch.feature !== undefined) entry.feature = patch.feature
+      if (patch.slot !== undefined) entry.slot = patch.slot
+      changed += 1
+    }
+  }
+  if (changed > 0) await writeStore(store)
+  return changed
+}
+
+/**
+ * Drop every remembered entry that lives under a path (or inside a feature).
+ * @param match - predicate over the entry and its Session record.
+ * @returns how many entries were removed.
+ */
+export async function dropRemembered(
+  match: (entry: RememberedWorktree, record: SessionBindings) => boolean,
+): Promise<number> {
+  const store = await readStore()
+  let changed = 0
+  for (const record of Object.values(store.sessions)) {
+    const kept = record.entries.filter((entry) => {
+      const drop = match(entry, record)
+      if (drop) changed += 1
+      return !drop
+    })
+    record.entries = kept
+  }
+  if (changed > 0) await writeStore(store)
+  return changed
+}
+
+/**
+ * Live Sessions whose working directory is inside a path.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param path - worktree or feature directory.
+ * @returns one row per Session, excluding none.
+ */
+export async function sessionsUsing(
+  ctx: WorkbenchContext,
+  root: string,
+  path: string,
+): Promise<Array<{ sessionId: string, cwd: string }>> {
+  const canonical = await canonicalPath(path)
+  const found: Array<{ sessionId: string, cwd: string }> = []
+  const agents = ctx.agents
+  if (agents === undefined) return found
+  for (const agent of agents.list()) {
+    let cwd = ''
+    try {
+      cwd = ctx.workingDirectory.get(agent.session)
+    } catch {
+      continue
+    }
+    if (cwd === '') continue
+    const canonicalCwd = await canonicalPath(cwd)
+    if (canonicalCwd !== canonical && !canonicalCwd.startsWith(`${canonical}${sep}`)) continue
+    found.push({ sessionId: agent.session.id ?? '', cwd: canonicalCwd })
+  }
+  return found
+}
+
+/**
+ * Move every live Session whose cwd is inside a path back to the project root.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param path - directory that is about to disappear.
+ * @param signal - cancellation for the directory switch.
+ * @returns the Session ids that were moved.
+ */
+export async function moveSessionsOut(
+  ctx: WorkbenchContext,
+  root: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const agents = ctx.agents
+  if (agents === undefined) return []
+  const affected = await sessionsUsing(ctx, root, path)
+  const moved: string[] = []
+  for (const row of affected) {
+    if (row.sessionId === '') continue
+    const agent: AgentLiveLike | undefined = agents.get(row.sessionId)
+    if (agent === undefined) continue
+    await ctx.workingDirectory.set(agent, root, signal)
+    moved.push(row.sessionId)
+  }
+  return moved
+}

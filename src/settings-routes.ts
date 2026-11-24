@@ -15,6 +15,8 @@ import { canonicalPath, isDirectory } from './git.js'
 import { isInside } from './git.js'
 import { listLocalRepositories } from './panel-data.js'
 import { createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
+import { forgetWorktree, listRemembered, rememberWorktree } from './bindings.js'
+import { currentBranch } from './git.js'
 import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
 import {
   readConfigSnapshot,
@@ -41,6 +43,26 @@ export interface SettingsRouteOptions {
  * @param res - HTTP response.
  * @returns whether the request belonged to this module.
  */
+/**
+ * Remember a worktree for a Session, deriving its feature, slot, and branch.
+ * @param ctx - plugin context.
+ * @param sessionId - owning Session.
+ * @param root - canonical project root.
+ * @param target - canonical worktree path.
+ */
+async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: string, target: string): Promise<void> {
+  if (sessionId === '') return
+  const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
+  if (bound === undefined) return
+  const branch = await currentBranch(target, { timeoutMs: 10_000 }).catch(() => '')
+  await rememberWorktree(sessionId, root, {
+    path: target,
+    feature: bound.feature,
+    slot: bound.repo,
+    branch,
+  })
+}
+
 export async function handleSettingsRequest(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
@@ -60,6 +82,9 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/delete`
     || pathname === `${SETTINGS_API_PATH}/remove`
     || pathname === `${SETTINGS_API_PATH}/unbind`
+    || pathname === `${SETTINGS_API_PATH}/bindings`
+    || pathname === `${SETTINGS_API_PATH}/switch`
+    || pathname === `${SETTINGS_API_PATH}/forget`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -134,7 +159,10 @@ export async function handleSettingsRequest(
       })
       if (body.enter === true && agent !== undefined) {
         const row = result.repos.find(item => item.status !== 'failed')
-        if (row !== undefined) result.entered = await ctx.workingDirectory.set(agent, row.path, exec.signal)
+        if (row !== undefined) {
+          result.entered = await ctx.workingDirectory.set(agent, row.path, exec.signal)
+          await rememberPath(ctx, sessionId, root, await canonicalPath(row.path))
+        }
       }
       writeJson(res, { ok: true, value: result })
       return true
@@ -159,6 +187,7 @@ export async function handleSettingsRequest(
       const before = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
+      await rememberPath(ctx, sessionId, canonicalRoot, await canonicalPath(cwd))
       writeJson(res, {
         ok: true,
         value: {
@@ -217,6 +246,71 @@ export async function handleSettingsRequest(
         ...(body.deleteBranch === true ? { deleteBranch: true } : {}),
       })
       writeJson(res, { ok: true, value: result })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/bindings`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const entries = await listRemembered(sessionId, root)
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      const active = agent === undefined ? undefined : await boundWorkspaceOf(ctx, root, agent.session)
+      writeJson(res, {
+        ok: true,
+        value: {
+          active: active === undefined ? undefined : { feature: active.feature, slot: active.repo, path: active.cwd },
+          entries,
+        },
+      })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/switch`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作树')
+      const raw = typeof body.path === 'string' ? body.path : ''
+      if (raw === '') throw new Error('path 不能为空')
+      const target = await canonicalPath(raw)
+      if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
+      if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      const previous = await boundWorkspaceOf(ctx, root, agent.session)
+      const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
+      await rememberPath(ctx, sessionId, root, await canonicalPath(cwd))
+      const active = await boundWorkspaceOf(ctx, root, agent.session)
+      writeJson(res, {
+        ok: true,
+        value: {
+          cwd,
+          active: active === undefined ? undefined : { feature: active.feature, slot: active.repo, path: active.cwd },
+          previous: previous === undefined ? undefined : { feature: previous.feature, slot: previous.repo, path: previous.cwd },
+          entries: await listRemembered(sessionId, root),
+        },
+      })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/forget`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const raw = typeof body.path === 'string' ? body.path : ''
+      if (raw === '') throw new Error('path 不能为空')
+      await forgetWorktree(sessionId, raw)
+      writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/unbind`) {

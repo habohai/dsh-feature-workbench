@@ -38,6 +38,8 @@ export interface PanelFeature {
   dir: string
   repos: PanelRepo[]
   docs: PanelDoc[]
+  /** Live Sessions whose working directory is inside this feature (filled by the Host). */
+  sessions?: string[]
 }
 
 /** A worktree that still sits directly in the project root. */

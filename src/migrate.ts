@@ -20,6 +20,7 @@ import type { AgentsServiceLike, WorkbenchContext, ToolRunContext } from './dsh.
 import { canonicalPath, git, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { featurePath, requireFeatureName } from './layout.js'
 import { ensureDocsTree, syncFeatureIndex } from './docs.js'
+import { rewriteRemembered } from './bindings.js'
 import { scanProject } from './workspaces.js'
 import { invalidatePanel } from './panel-data.js'
 import { invalidatePulls } from './pulls.js'
@@ -189,6 +190,7 @@ async function moveOne(request: {
     allowFailure: true,
   })
   if (!moved.ok) return { ...row, error: moved.detail }
+  await rewriteRemembered(from, to, { feature, slot: repo })
   for (const item of affected) {
     const suffix = relative(from, item.cwd)
     const next = suffix === '' ? to : join(to, suffix)

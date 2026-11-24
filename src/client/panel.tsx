@@ -19,7 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, unbindWorkspace } from './api.js'
+import { bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -220,6 +221,56 @@ function TreeGlyph(props: { last: boolean }): ReactNode {
   )
 }
 
+/** Compact list of the worktrees a Session has bound, with one active. */
+function BindingSwitcher(props: {
+  entries: BindingEntry[]
+  activePath: string
+  onSwitch: (path: string) => void
+  onForget: (path: string) => void
+}): ReactNode {
+  const { entries, activePath, onSwitch, onForget } = props
+  return (
+    <div style={{ display: 'grid', gap: 4 }}>
+      {entries.map((entry) => {
+        const active = entry.path === activePath
+        return (
+          <div
+            key={entry.path}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              minWidth: 0,
+              border: `1px solid ${active ? ACCENT : TOKEN.border}`,
+              borderRadius: 7,
+              padding: '4px 8px',
+              background: active ? TOKEN.surface : 'transparent',
+            }}
+          >
+            <span style={{ fontFamily: MONO, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
+              {entry.feature}
+              {entry.slot === '' ? '' : ` / ${entry.slot}`}
+            </span>
+            {entry.branch !== '' && (
+              <span style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 10, flex: 'none', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {entry.branch}
+              </span>
+            )}
+            {active ? (
+              <span style={{ color: ACCENT, fontSize: 10, flex: 'none' }}>当前</span>
+            ) : (
+              <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
+                <button type="button" style={ghostButton()} onClick={() => onSwitch(entry.path)}>切换</button>
+                <button type="button" style={ghostButton()} onClick={() => onForget(entry.path)}>移除记录</button>
+              </span>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /** One repository row: label, branch chip, actions, then its PRs. */
 function RepoRow(props: {
   repo: PanelRepo
@@ -396,6 +447,7 @@ function FeatureCard(props: {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}>
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
+            {feature.sessions !== undefined && feature.sessions.length > 0 ? ` · ${feature.sessions.length} 会话` : ''}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
@@ -1268,6 +1320,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const [view, setView] = useState<{ feature: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
+  const [bindings, setBindings] = useState<BindingsSnapshot>()
   const boundName = snapshot?.boundFeature ?? ''
 
   const load = useCallback(async (refresh: boolean) => {
@@ -1280,6 +1333,14 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setLoading(false)
+    }
+  }, [sessionId])
+
+  const loadBindings = useCallback(async () => {
+    try {
+      setBindings(await fetchBindings(sessionId))
+    } catch {
+      // The switcher is a convenience; the active view never depends on it.
     }
   }, [sessionId])
 
@@ -1296,7 +1357,8 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     setView(undefined)
     void load(false)
     void loadPulls(false)
-  }, [load, loadPulls])
+    void loadBindings()
+  }, [load, loadPulls, loadBindings])
 
   const bind = useCallback(async (path: string): Promise<void> => {
     setError(undefined)
@@ -1304,6 +1366,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       await bindWorkspace(sessionId, path)
       setCreating(false)
       await load(true)
+      await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -1324,6 +1387,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       }
       await load(true)
       await loadPulls(true)
+      await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -1334,10 +1398,33 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     try {
       await unbindWorkspace(sessionId)
       await load(true)
+      await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [sessionId, load])
+
+  const switchTo = useCallback(async (path: string): Promise<void> => {
+    setError(undefined)
+    try {
+      await switchWorktree(sessionId, path)
+      await load(true)
+      await loadPulls(true)
+      await loadBindings()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, load, loadPulls, loadBindings])
+
+  const forget = useCallback(async (path: string): Promise<void> => {
+    setError(undefined)
+    try {
+      await forgetWorktreeRecord(sessionId, path)
+      await loadBindings()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, loadBindings])
 
   const openDoc = useCallback(async (feature: PanelFeature, doc: PanelDoc) => {
     setError(undefined)
@@ -1411,6 +1498,17 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             当前会话没有绑定 worktrees。
             <br />
             用上面的「＋ 新建」建一组，或切到「管理」页签，在已有的一组上点「绑定」。
+          </div>
+        )}
+        {session && (bindings?.entries?.length ?? 0) > 0 && (
+          <div style={{ marginBottom: 10 }}>
+            {sectionLabel(`已绑定 · ${bindings?.entries?.length ?? 0}`)}
+            <BindingSwitcher
+              entries={bindings?.entries ?? []}
+              activePath={bindings?.active?.path ?? ''}
+              onSwitch={path => void switchTo(path)}
+              onForget={path => void forget(path)}
+            />
           </div>
         )}
         {session && bound !== undefined && (

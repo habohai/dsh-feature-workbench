@@ -249,3 +249,63 @@ export function deleteWorktrees(
 export function unbindWorkspace(sessionId: string | undefined): Promise<{ cwd: string }> {
   return callSettings<{ cwd: string }>('POST', `unbind?sessionId=${encodeURIComponent(sessionId ?? '')}`, {})
 }
+
+
+/** One remembered worktree of a Session. */
+export interface BindingEntry {
+  path: string
+  feature: string
+  slot: string
+  branch: string
+  lastUsedAt: string
+  valid?: boolean
+}
+
+/** Remembered worktrees plus the one currently active. */
+export interface BindingsSnapshot {
+  active?: { feature: string; slot: string; path: string }
+  entries: BindingEntry[]
+}
+
+/**
+ * Read the worktrees a Session remembers.
+ * @param sessionId - owning Session.
+ * @returns remembered entries and the active one.
+ */
+export function fetchBindings(sessionId: string | undefined): Promise<BindingsSnapshot> {
+  return callSettings<BindingsSnapshot>('GET', `bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+}
+
+/**
+ * Switch a Session to a remembered worktree.
+ * @param sessionId - owning Session.
+ * @param path - worktree path.
+ * @returns the new active binding and the refreshed list.
+ */
+export function switchWorktree(
+  sessionId: string | undefined,
+  path: string,
+): Promise<BindingsSnapshot & { cwd: string }> {
+  return callSettings<BindingsSnapshot & { cwd: string }>(
+    'POST',
+    `switch?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    { path },
+  )
+}
+
+/**
+ * Forget a remembered worktree (does not touch files).
+ * @param sessionId - owning Session.
+ * @param path - worktree path.
+ * @returns the refreshed list.
+ */
+export function forgetWorktreeRecord(
+  sessionId: string | undefined,
+  path: string,
+): Promise<{ entries: BindingEntry[] }> {
+  return callSettings<{ entries: BindingEntry[] }>(
+    'POST',
+    `forget?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    { path },
+  )
+}
