@@ -1,0 +1,164 @@
+# 使用说明
+
+## 会话工作区
+
+工作区 = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
+
+- 面板顶部就是「本会话工作区」，其它需求折叠；
+- `feature_docs_write` 不传 `feature` 自动写到本需求；
+- `feature_worktree_list` 传 `{ "scope": "session" }` 只看自己的。
+
+创建时传 `enter` 即完成绑定，例如：
+
+```json
+{ "feature": "feat-dcu-mlu", "repos": [{ "source": "https://gitee.com/acme/taichu-info.git" }], "enter": "taichu-info" }
+```
+
+`source` 也可以是本地路径；是 URL 且本地没有检出时，先 clone 到 `<项目>/<仓库>` 再建工作树。
+私有仓的 URL clone 走 git 自身凭据（SSH key / credential helper），插件不会把面板 token 写进 clone URL。
+
+## 典型流程
+
+1. **开需求**：让 Agent 调用 `feature_worktree_create`：
+
+   ```json
+   {
+     "feature": "feat-dcu-mlu",
+     "repos": [{ "name": "taichu-info" }, { "name": "taichu-info-api" }]
+   }
+   ```
+
+   得到 `ai-platform/feat-dcu-mlu/taichu-info` 与 `.../taichu-info-api`，分支都是 `feat/dcu-mlu`。
+   仓库主检出不改变，各自在对应工作树里开发、提交、提 PR。
+
+2. **写 PRD**：
+
+   ```json
+   {
+     "feature": "feat-dcu-mlu",
+     "kind": "prd",
+     "title": "DCU MLU 多池监控",
+     "content": "## 背景\n...\n## 验收标准\n- [ ] ..."
+   }
+   ```
+
+   写入 `feat-dcu-mlu/docs/prd.md`。
+
+3. **PR 评审提问**：每个评审 Agent 用自己的 `author`：
+
+   ```json
+   {
+     "feature": "feat-dcu-mlu",
+     "kind": "pr-review",
+     "pr": "128",
+     "author": "code-review",
+     "title": "Standards",
+     "content": "Handler 吞掉了 repo.Save 的错误。"
+   }
+   ```
+
+   写入 `docs/pr/128/review-code-review.md`；再次调用会追加一节，历史提问保留。
+
+4. **修 Bug 时**：先 `feature_worktree_list` 找到对应需求与工作树，再读
+   `docs/pr/<pr>/review-*.md` 与 `docs/bugs/*.md`，必要时把结论写回：
+
+   ```json
+   {
+     "feature": "feat-dcu-mlu",
+     "kind": "bug",
+     "title": "DCU 监控指标抖动",
+     "content": "## 现象\n...\n## 根因\n...\n## 验证\n..."
+   }
+   ```
+
+5. **收尾**：合并后 `feature_worktree_remove`（`deleteBranch: true` 才会删本地分支）。
+   需求目录与 `docs/` 建议保留，作为后续排查依据。
+
+## 批量迁移存量目录
+
+```json
+{ "dryRun": true }
+```
+
+先出计划：每条给出 仓库 / 推断出的需求名 / 目标路径 / 会被切目录的 Session。确认后：
+
+```json
+{ "dryRun": false }
+```
+
+执行时对每个遗留工作树做 `git worktree move`，分支与未提交改动一起搬，然后把 cwd 在旧目录里的 Session 切到新路径
+（`ctx.workingDirectory.set`），最后补齐 `docs/` 与 `FEATURE.md`。
+
+- 需求名推断：分支有 `feat/`、`fix/` 等前缀时用分支；否则用「目录名去掉仓库名前缀」并标 `inferred=directory`；
+  都不行就跳过，用 `groups` 指定：
+
+```json
+{ "dryRun": true, "groups": [{ "feature": "feat-monitor", "paths": ["taichu-infra-monitor"] }] }
+```
+
+只迁其中几个（不写 = 全部）：
+
+```json
+{ "dryRun": false, "paths": ["taichu-infra-monitor", "/abs/path/taichu-studio-quant"] }
+```
+
+`paths` 接受目录名或绝对路径；`[]` 表示一个都不迁；写错的路径会在结果里以 skip 行说明。
+注意 `groups` 只覆盖需求名，**不缩小迁移集合**，缩范围请用 `paths`。
+
+- 主检出、已锁定的工作树、目标目录已存在的条目会跳过并在结果里说明原因。
+- 已在运行的 shell 进程 cwd 不会跟随移动；迁移后新命令请用新路径。
+
+## 单个收编
+
+```json
+{ "feature": "feat-dcu-mlu", "path": "/Users/me/code/ai-platform/taichu-infra-dcu-mlu" }
+```
+
+`feature_worktree_adopt` 会把该工作树移动到 `feat-dcu-mlu/taichu-infra`（`repo` 默认取目录名），
+分支与未提交改动一起移动。目标已存在时拒绝执行。
+
+## 命名规则
+
+| 需求目录 | 默认分支 |
+| --- | --- |
+| `feat-dcu-mlu` | `feat/dcu-mlu` |
+| `fix-login-timeout` | `fix/login-timeout` |
+| `dcu-mlu` | `feat/dcu-mlu` |
+
+仓库目录名始终等于仓库名，便于对照主检出与 PR。
+
+## 右侧面板
+
+右侧栏 → 引导页里的「需求工作台」，或之前打开过该页签时直接切换过去。
+
+- **需求卡片**：需求名、仓库数、文档数；每个仓库一行（仓库名 / 分支 / 脏标记）；目录绝对路径。
+- **文档分组**：PRD、设计、`PR <号>`（review 与 qa）、Bug、笔记。点一行在面板内读正文，`复制路径` 复制 `<需求>/docs/...`。
+- **遗留工作树**：项目根目录下仍散落的工作树，附 `feature_worktree_adopt` 提示。
+- **刷新**：重新扫描；Host 侧 10 秒缓存，任一写工具调用后自动失效，所以创建/收编后马上刷新就能看到。
+
+面板只读，且不依赖其他插件：文档正文由本插件自己的 Host 路由读取（`/feature-workbench/api/doc`），只允许读 `<需求>/docs/**.md`，单文件最多 512 KB。
+
+## 设置页与 Gitee PR
+
+「设置」→「需求工作台」：
+
+- **项目根目录**：留空时用会话打开目录；填了就固定用它。
+- **分支前缀 / 文档目录 / Git 超时**：与 `cordis.patch.yml` 同名配置。
+- **Agent 约定 / 创建后进入**：两个开关。
+- **Gitee 实例**：一行一个域名，默认 `gitee.com`；企业版/私有化填部署域名即可，API 依次走 `https://<host>/api/v5`。
+- **Gitee token**：每个实例一份，存在凭据存储（`gitee.com` → `GITEE_TOKEN`，其它 → `GITEE_TOKEN_<HOST>`），可单独清除；页面只显示「已配置 / 来源 / 可否修改」。
+
+保存配置会写进 profile patch 并让插件立即用新配置重载；token 只影响 PR 列，不触发重载。
+
+面板的 PR 列按工作树的 `origin` 找仓库，只处理「Gitee 实例」列表里的域名；只显示 head 分支等于该工作树分支的 PR；点 `#号` 在浏览器打开 PR。
+私有化部署若用自签证书，设置 `NODE_EXTRA_CA_CERTS=/path/ca.pem` 后重启应用。
+每个 PR 旁会标出已经写了多少篇 review/qa 记录，方便从 PR 直接跳到 `docs/pr/<pr>/`。
+
+## 排查命令
+
+```bash
+git -C feat-dcu-mlu/taichu-info worktree list   # 该仓库登记的全部工作树
+git -C feat-dcu-mlu/taichu-info status          # 该工作树是否有未提交改动
+```
+
+`feature_worktree_list` 的 `legacy` 段列出仍直接躺在项目根目录的工作树，可直接 `adopt` 收编。

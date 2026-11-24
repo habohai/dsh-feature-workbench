@@ -1,0 +1,146 @@
+/**
+ * Data contract shared by the Host route and the Web panel.
+ *
+ * Types only: both sides import this module with `import type`, so neither the
+ * browser bundle nor the Host plugin gains a runtime dependency on it.
+ */
+
+/** Document kinds the panel groups by. */
+export type PanelDocKind = 'prd' | 'design' | 'review' | 'qa' | 'bug' | 'note'
+
+/** One document inside a feature's docs directory. */
+export interface PanelDoc {
+  /** Path relative to the feature directory, always with `/` separators. */
+  path: string
+  kind: PanelDocKind
+  /** Short display label, such as the PR number for a review. */
+  label: string
+  /** PR identifier for review and QA documents. */
+  pr?: string
+  /** Reviewer or verifier label. */
+  author?: string
+}
+
+/** One repository worktree of a feature. */
+export interface PanelRepo {
+  name: string
+  path: string
+  branch: string
+  dirty: boolean
+}
+
+/** One feature workspace. */
+export interface PanelFeature {
+  name: string
+  dir: string
+  repos: PanelRepo[]
+  docs: PanelDoc[]
+}
+
+/** A worktree that still sits directly in the project root. */
+export interface PanelLegacy {
+  repo: string
+  path: string
+  branch: string
+}
+
+/** One scan of a project root. */
+export interface PanelSnapshot {
+  root: string
+  features: PanelFeature[]
+  legacy: PanelLegacy[]
+  warnings: string[]
+  /** Feature the requesting Session is working in, or an empty string when unbound. */
+  boundFeature: string
+  /** Repository inside that feature, or an empty string at the feature level. */
+  boundRepo: string
+  /** ISO timestamp of the scan that produced this value. */
+  scannedAt: string
+  /** Whether the scan stopped at one of its limits. */
+  truncated: boolean
+}
+
+/** One document's content, bounded by the route. */
+export interface PanelDocument {
+  /** Path relative to the feature directory. */
+  path: string
+  text: string
+  bytes: number
+  truncated: boolean
+}
+
+/** Route envelope: HTTP is always 200 and the client reads this shape. */
+export interface ApiEnvelope<T> {
+  ok: boolean
+  value?: T
+  error?: string
+}
+/** One pull request offered by the panel's Gitee column. */
+export interface PanelPull {
+  number: number
+  title: string
+  /** Gitee state: `open`, `merged`, `closed`, and other API values as-is. */
+  state: string
+  branch: string
+  url: string
+  updatedAt: string
+}
+
+/** Pull requests of one repository worktree of a feature. */
+export interface PanelRepoPulls {
+  repo: string
+  /** Gitee instance host, or an empty string when the remote could not be parsed. */
+  host: string
+  /** `owner/repo`, or an empty string when the remote is not a Gitee repository. */
+  ownerRepo: string
+  branch: string
+  pulls: PanelPull[]
+  /** Why this repository has no pull list. */
+  error?: string
+}
+
+/** Pull requests of one feature. */
+export interface PanelFeaturePulls {
+  feature: string
+  repos: PanelRepoPulls[]
+}
+
+/** One Gitee scan across the project. */
+export interface PanelPulls {
+  tokenConfigured: boolean
+  features: PanelFeaturePulls[]
+  notes: string[]
+  scannedAt: string
+}
+
+/** Editable plugin configuration exposed by the settings page. */
+export interface WorkbenchConfigValues {
+  root: string
+  branchPrefix: string
+  docsDir: string
+  promptSection: boolean
+  autoEnter: boolean
+  gitTimeoutMs: number
+  /** Gitee instances (host names) whose remotes get a PR column. */
+  giteeHosts: string[]
+}
+
+/** Credential status the settings page can show without the value. */
+export interface GiteeTokenStatus {
+  /** Gitee instance this token belongs to. */
+  host: string
+  configured: boolean
+  source?: string
+  writable: boolean
+  masked?: string
+}
+
+/** Settings page payload. */
+export interface SettingsSnapshot {
+  config: WorkbenchConfigValues
+  defaults: WorkbenchConfigValues
+  /** Whether the profile patch currently overrides any field. */
+  overridden: boolean
+  /** One status per configured Gitee instance. */
+  tokens: GiteeTokenStatus[]
+}

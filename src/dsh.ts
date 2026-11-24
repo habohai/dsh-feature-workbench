@@ -1,0 +1,178 @@
+/**
+ * Narrow structural contracts for the Cordis seams this bundle uses.
+ *
+ * The bundle is installed as a linked local package, so it must not import
+ * `@deepseek-ai/*` packages: Node resolves those imports from this checkout,
+ * not from the running installation. These interfaces model only the members
+ * used here; the installed Host remains the authority for their behaviour.
+ */
+
+/** One textual content block returned to the transcript. */
+export interface TextBlock {
+  readonly type: 'text'
+  readonly text: string
+}
+
+/** Raw JSON Schema node from the enforced subset accepted by the tool registry. */
+export interface JsonSchemaNode {
+  type?: 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean' | 'null'
+  oneOf?: JsonSchemaNode[]
+  properties?: Record<string, JsonSchemaNode>
+  required?: string[]
+  additionalProperties?: boolean
+  items?: JsonSchemaNode
+  enum?: (string | number | boolean | null)[]
+  const?: string | number | boolean | null
+  description?: string
+  title?: string
+}
+
+/** Session facts the workbench reads: the directory the Session was opened in. */
+export interface SessionLike {
+  readonly id?: string
+  readonly header: { readonly cwd?: string }
+}
+
+/** A live agent as the registry exposes it. */
+export interface AgentLiveLike {
+  readonly session: SessionLike
+}
+
+/** Live agent registry, used to re-point working directories during migration. */
+export interface AgentsServiceLike {
+  list(): readonly AgentLiveLike[]
+  get(id: string): AgentLiveLike | undefined
+}
+
+/** The agent whose Session owns the work. */
+export interface AgentLike {
+  readonly session: SessionLike
+}
+
+/** Execution identity handed to one tool body. */
+export interface ToolRunContext {
+  readonly signal: AbortSignal
+  readonly agent?: AgentLike
+}
+
+/** Tool definition shape the registry accepts. */
+export interface ToolDefinitionLike {
+  readonly name: string
+  readonly description: string
+  readonly parameters: JsonSchemaNode
+  readonly output: {
+    readonly schema: JsonSchemaNode
+    render(args: unknown, value: unknown): TextBlock[]
+  }
+  execute(args: unknown, exec: ToolRunContext): Promise<unknown>
+}
+
+/** Tool registry contribution point. */
+export interface ToolsServiceLike {
+  register(definition: ToolDefinitionLike): () => void
+}
+
+/** Session working directory seam. */
+export interface WorkingDirectoryServiceLike {
+  /** Committed directory of a Session, without filesystem I/O. */
+  get(session: SessionLike): string
+  ensure(agent: AgentLike, signal?: AbortSignal): Promise<string>
+  set(agent: AgentLike, path: string, signal?: AbortSignal): Promise<string>
+}
+
+/** System prompt contribution point. */
+export interface SystemPromptServiceLike {
+  section(section: { name: string; order: number; text: string }): unknown
+}
+
+/** Session record facts the panel route reads. */
+export interface SessionRecordLike {
+  readonly header?: { readonly cwd?: string }
+  readonly cwd?: string
+}
+
+/** Session registry used to resolve the project directory of a browser panel. */
+export interface SessionsServiceLike {
+  get(id: string): SessionRecordLike | undefined
+}
+
+/** One prefix route the Host web server accepts. */
+export interface WebRouteLike {
+  readonly kind: 'prefix'
+  readonly path: string
+  handler(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse): void | Promise<void>
+}
+
+/** Host web server contribution point. */
+export interface WebServerServiceLike {
+  register(route: WebRouteLike): () => void
+}
+
+/** One row of the profile's plugin configuration. */
+export interface ConfigEditorEntryLike {
+  readonly options?: { readonly id?: string }
+}
+
+/** One inherited/override pair from the configuration editor. */
+export interface ConfigEditorRowLike {
+  readonly entry: ConfigEditorEntryLike
+  readonly inherited: Record<string, unknown>
+  readonly override: Record<string, unknown>
+}
+
+/** Profile configuration editor: reads effective config and writes the patch. */
+export interface ConfigEditorServiceLike {
+  entries(): readonly ConfigEditorEntryLike[]
+  configuration(): readonly ConfigEditorRowLike[]
+  edit(
+    entry: unknown,
+    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<void>
+}
+
+/** Credential status, never the value. */
+export interface CredentialStatusLike {
+  configured: boolean
+  source?: string
+  writable: boolean
+  masked?: string
+}
+
+/** Resolved credential value and its source. */
+export interface ResolvedCredentialLike {
+  value: string
+  source?: string
+}
+
+/** Credential seam: resolve, describe, store, and remove one reference. */
+export interface CredentialsServiceLike {
+  resolve(ref: string): Promise<ResolvedCredentialLike | undefined>
+  describe(ref: string): Promise<CredentialStatusLike>
+  set(ref: string, value: string): Promise<void>
+  unset(ref: string): Promise<void>
+}
+
+/** Plugin context: the services declared in `inject`, plus optional Host services. */
+export interface WorkbenchContext {
+  readonly tools: ToolsServiceLike
+  readonly workingDirectory: WorkingDirectoryServiceLike
+  readonly systemPrompt: SystemPromptServiceLike
+  /** Present in Web and Desktop profiles; absent in headless ones. */
+  readonly webServer?: WebServerServiceLike
+  /** Present wherever Sessions exist; used only by the panel routes. */
+  readonly sessions?: SessionsServiceLike
+  /** Present in profile applications; the settings page writes through it. */
+  readonly configEditor?: ConfigEditorServiceLike
+  /** Present in the product composition; Gitee token storage goes through it. */
+  readonly credentials?: CredentialsServiceLike
+  /** Live agents; the migration tool re-points their working directories. */
+  readonly agents?: AgentsServiceLike
+  /** Cordis effect scope; registrations are removed with the plugin. */
+  effect?(callback: () => (() => void) | void, label?: string): void
+  /**
+   * Start a child plugin whose dependencies are declared here, so an optional
+   * Host service can be used without deactivating the whole bundle where it is
+   * absent (headless profiles have no web server).
+   */
+  inject?(dependencies: readonly string[], callback: (scoped: WorkbenchContext) => void): unknown
+}

@@ -1,0 +1,285 @@
+/**
+ * Feature documents: scaffolding, writes, and the generated `FEATURE.md` index.
+ *
+ * Every review or QA note belongs to exactly one PR directory and one author
+ * file, so the next person debugging a bug can jump from the PR to the finding
+ * without reading a whole conversation.
+ */
+
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
+import type { WorkbenchSettings } from './config.js'
+import { canonicalPath, currentBranch, isDirty, pathExists, repositoryRoot } from './git.js'
+import { authorLabel, docRelativePath } from './layout.js'
+import type { DocKind } from './layout.js'
+
+/** Options for reads that touch Git. */
+export interface DescribeOptions {
+  includeStatus?: boolean
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+/** One repository worktree inside a feature directory. */
+export interface FeatureRepo {
+  name: string
+  path: string
+  branch: string
+  dirty?: boolean
+}
+
+/** One document write request. */
+export interface WriteDocRequest {
+  kind: DocKind
+  title: string
+  content: string
+  author?: unknown
+  pr?: unknown
+  mode?: unknown
+}
+
+/** Outcome of one document write. */
+export interface WrittenDoc {
+  path: string
+  relativePath: string
+  created: boolean
+  appended: boolean
+}
+
+/** Convention document placed in every feature's docs directory. */
+const DOCS_GUIDE = `# 文档目录规范
+
+本目录记录一个需求（feature）的全部文字材料。目录结构由 dsh-feature-workbench 维护，
+用 \`feature_docs_write\` 写入可以自动落到正确位置并刷新 \`../FEATURE.md\` 索引。
+
+| 目录 / 文件 | 内容 | 写入方式 |
+| --- | --- | --- |
+| \`prd.md\` | 需求背景、目标、范围、验收标准 | kind=\`prd\` |
+| \`design.md\` | 技术方案、接口与数据变更、风险 | kind=\`design\` |
+| \`pr/<pr>/review-<agent>.md\` | 每个评审 Agent 对某个 PR 的提问与结论 | kind=\`pr-review\`, pr, author |
+| \`pr/<pr>/qa-<agent>.md\` | 某个 PR 的验证记录、复现步骤、结论 | kind=\`qa\`, pr, author |
+| \`bugs/<日期>-<标题>.md\` | Bug 现象、根因、修复、验证 | kind=\`bug\` |
+| \`notes/<标题>.md\` | 临时笔记、调研 | kind=\`note\` |
+
+约定：
+
+- 一个评审 Agent 一份文件，不要多人写同一个 \`review-*.md\`。
+- 追加内容用默认的 append 模式，保留历史提问；改写整份文档才用 overwrite。
+- PR 一旦关闭，\`pr/<pr>/\` 目录保留，作为后续排查的依据。
+`
+
+/**
+ * Render the PRD scaffold for a feature.
+ * @param feature - feature name.
+ * @returns Markdown template.
+ */
+function prdTemplate(feature: string): string {
+  return `# ${feature} 需求说明（PRD）
+
+> 需求来源与原始链接（Gitee issue / PRD 文档）写在下面，验收标准必须可验证。
+
+## 背景
+
+## 目标
+
+## 范围
+
+- 涉及仓库：
+- 涉及接口 / 页面：
+
+## 验收标准
+
+- [ ] 
+`
+}
+
+/**
+ * Render the generated feature index.
+ * @param feature - feature name.
+ * @param repos - repository table rows.
+ * @param docs - document paths relative to the feature directory.
+ * @param docsDir - configured docs directory name.
+ * @returns Markdown document.
+ */
+function featureIndex(feature: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
+  const repoRows = repos.length === 0
+    ? '| — | — | — |'
+    : repos.map(repo => `| \`${repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
+  const docLines = docs.length === 0
+    ? '- （尚未写入文档）'
+    : docs.map(path => `- [\`${path}\`](${path.split(sep).join('/')})`).join('\n')
+  return `# ${feature}
+
+<!-- 本文件由 dsh-feature-workbench 生成：写入文档或创建/移除工作树时会刷新，手改会被覆盖。 -->
+
+> 一个需求一个目录：\`${feature}/<仓库名>\` 是各仓库的工作树，分支与仓库名保持不变；
+> 文档统一放在 \`${docsDir}/\`，评审与提问、Bug 详情都能从这里查到。
+
+## 仓库工作树
+
+| 仓库 | 分支 | 目录 |
+| --- | --- | --- |
+${repoRows}
+
+## 文档
+
+${docLines}
+
+## 目录约定
+
+- PR 评审与提问：\`${docsDir}/pr/<pr>/review-<agent>.md\`（一个 Agent 一份）
+- PR 验证记录：\`${docsDir}/pr/<pr>/qa-<agent>.md\`
+- Bug 详情：\`${docsDir}/bugs/<日期>-<标题>.md\`
+- 写文档用 \`feature_docs_write\`，查找已存在的需求用 \`feature_worktree_list\`。
+`
+}
+
+/**
+ * Write a file only when it is missing.
+ * @param target - absolute path.
+ * @param content - file content.
+ * @returns whether the file was created.
+ */
+async function writeIfMissing(target: string, content: string): Promise<boolean> {
+  if (await pathExists(target)) return false
+  await mkdir(dirname(target), { recursive: true })
+  await writeFile(target, content, 'utf8')
+  return true
+}
+
+/**
+ * Scaffold the docs tree of a feature without touching existing files.
+ * @param featureDir - feature directory.
+ * @param settings - normalized plugin settings.
+ * @param feature - feature name.
+ * @returns relative document paths.
+ */
+export async function ensureDocsTree(
+  featureDir: string,
+  settings: WorkbenchSettings,
+  feature: string,
+): Promise<string[]> {
+  const docsDir = join(featureDir, settings.docsDir)
+  await mkdir(join(docsDir, 'pr'), { recursive: true })
+  await mkdir(join(docsDir, 'bugs'), { recursive: true })
+  await mkdir(join(docsDir, 'notes'), { recursive: true })
+  await writeIfMissing(join(docsDir, 'README.md'), DOCS_GUIDE)
+  await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(feature))
+  return listDocs(featureDir, settings)
+}
+
+/**
+ * List every Markdown document inside a feature, sorted by path.
+ * @param featureDir - feature directory.
+ * @param settings - normalized plugin settings.
+ * @returns paths relative to the feature directory, using the platform separator.
+ */
+export async function listDocs(featureDir: string, settings: WorkbenchSettings): Promise<string[]> {
+  const docsDir = join(featureDir, settings.docsDir)
+  const found: string[] = []
+  const walk = async (directory: string): Promise<void> => {
+    let entries
+    try {
+      entries = await readdir(directory, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const target = join(directory, entry.name)
+      if (entry.isDirectory()) await walk(target)
+      else if (entry.isFile() && entry.name.endsWith('.md')) found.push(relative(featureDir, target))
+    }
+  }
+  await walk(docsDir)
+  return found.sort((left, right) => left.localeCompare(right))
+}
+
+/**
+ * Append or replace one document.
+ * @param featureDir - feature directory.
+ * @param settings - normalized plugin settings.
+ * @param request - kind, title, body, author, PR, and write mode.
+ * @returns the written path and whether it was created or appended.
+ */
+export async function writeDoc(
+  featureDir: string,
+  settings: WorkbenchSettings,
+  request: WriteDocRequest,
+): Promise<WrittenDoc> {
+  const relativePath = docRelativePath(settings, request.kind, request)
+  const target = join(featureDir, relativePath)
+  const exists = await pathExists(target)
+  const stamp = new Date().toISOString()
+  const author = authorLabel(request.author)
+  const body = request.content.endsWith('\n') ? request.content : `${request.content}\n`
+  const section = `_${stamp} · ${author}_\n\n${body}`
+  const mode = request.mode === 'overwrite' ? 'overwrite' : 'append'
+  let next: string
+  if (!exists || mode === 'overwrite') {
+    next = `# ${request.title}\n\n${section}`
+  } else {
+    const previous = await readFile(target, 'utf8')
+    next = `${previous.replace(/\s+$/u, '')}\n\n## ${request.title}\n\n${section}`
+  }
+  await mkdir(dirname(target), { recursive: true })
+  await writeFile(target, next, 'utf8')
+  return { path: target, relativePath, created: !exists, appended: exists && mode === 'append' }
+}
+
+/**
+ * Describe the worktrees currently sitting in a feature directory.
+ * @param featureDir - feature directory.
+ * @param settings - normalized plugin settings.
+ * @param options - cancellation, timeout, and whether to include dirty state.
+ * @returns repository rows sorted by name.
+ */
+export async function describeFeatureRepos(
+  featureDir: string,
+  settings: WorkbenchSettings,
+  options: DescribeOptions = {},
+): Promise<FeatureRepo[]> {
+  const { includeStatus = false, signal, timeoutMs } = options
+  let entries
+  try {
+    entries = await readdir(featureDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const rows: FeatureRepo[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === settings.docsDir) continue
+    const directory = join(featureDir, entry.name)
+    const top = await repositoryRoot(directory, { signal, timeoutMs })
+    if (top === undefined) continue
+    if (top !== await canonicalPath(directory)) continue
+    const repo: FeatureRepo = {
+      name: entry.name,
+      path: directory,
+      branch: await currentBranch(directory, { signal, timeoutMs }),
+    }
+    if (includeStatus) repo.dirty = await isDirty(directory, { signal, timeoutMs })
+    rows.push(repo)
+  }
+  return rows.sort((left, right) => left.name.localeCompare(right.name))
+}
+
+/**
+ * Regenerate `FEATURE.md` from the directory's current contents.
+ * @param featureDir - feature directory.
+ * @param settings - normalized plugin settings.
+ * @param feature - feature name.
+ * @param options - cancellation and timeout.
+ * @returns the index path and the documents it links.
+ */
+export async function syncFeatureIndex(
+  featureDir: string,
+  settings: WorkbenchSettings,
+  feature: string,
+  options: DescribeOptions = {},
+): Promise<{ path: string; docs: string[] }> {
+  const repos = await describeFeatureRepos(featureDir, settings, options)
+  const docs = await listDocs(featureDir, settings)
+  const target = join(featureDir, 'FEATURE.md')
+  await writeFile(target, featureIndex(feature, repos, docs, settings.docsDir), 'utf8')
+  return { path: target, docs }
+}

@@ -1,0 +1,166 @@
+/**
+ * Host routes serving the Web panel: `/feature-workbench/api/{features,doc}`.
+ *
+ * A panel is a browser view of Git state, so it asks the Host. Responses use one
+ * envelope shape (`{ ok, value, error }`); HTTP is always 200 and the client
+ * reads the envelope.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { WorkbenchSettings } from './config.js'
+import type { WorkbenchContext } from './dsh.js'
+import { canonicalPath, isDirectory } from './git.js'
+import { readPanelDocument, scanPanel } from './panel-data.js'
+import { boundWorkspaceOf } from './bound.js'
+
+/** Prefix of every route this bundle serves. */
+export const PANEL_API_PATH = '/feature-workbench/api'
+
+/** One route registration the Host web server accepts. */
+export interface PanelRoute {
+  kind: 'prefix'
+  path: string
+  handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>
+}
+
+/**
+ * Whether the context exposes a service, without letting a missing one throw.
+ * @param read - service accessor on the plugin context.
+ * @returns the service, or undefined when the profile does not provide it.
+ */
+export function optionalService<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Write one JSON envelope.
+ * @param res - HTTP response.
+ * @param payload - envelope body.
+ */
+export function writeJson(res: ServerResponse, payload: unknown): void {
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(payload))
+}
+
+/** Largest JSON body accepted by the settings routes. */
+const MAX_BODY_BYTES = 64 * 1024
+
+/**
+ * Read a bounded JSON request body.
+ * @param req - HTTP request.
+ * @returns the parsed object; an empty body reads as `{}`.
+ * @throws when the body is too large or not a JSON object.
+ */
+export async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+    size += buffer.length
+    if (size > MAX_BODY_BYTES) throw new Error('请求体过大')
+    chunks.push(buffer)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (raw === '') return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error('请求体不是合法 JSON')
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('请求体必须是 JSON 对象')
+  return parsed as Record<string, unknown>
+}
+
+/**
+ * Resolve the project directory for one panel request.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param sessionId - Session the browser panel belongs to.
+ * @returns the canonical project root.
+ * @throws when neither the configuration nor the Session supplies one.
+ */
+export async function resolveRouteRoot(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  sessionId: string,
+): Promise<string> {
+  if (settings.root !== '') {
+    const configured = await canonicalPath(settings.root)
+    if (!(await isDirectory(configured))) throw new Error(`插件配置的 root 不是目录：${configured}`)
+    return configured
+  }
+  if (sessionId !== '') {
+    const sessions = optionalService(() => ctx.sessions)
+    try {
+      const session = sessions?.get(sessionId)
+      const opened = session?.header?.cwd ?? session?.cwd
+      if (typeof opened === 'string' && opened !== '' && (await isDirectory(opened))) {
+        return canonicalPath(opened)
+      }
+    } catch {
+      // fall through to the explanatory error below
+    }
+  }
+  throw new Error('无法确定 Session 项目目录：打开一个会话后重试，或在插件配置里设置 root')
+}
+
+/**
+ * Serve one panel request that this module owns.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param req - HTTP request.
+ * @param res - HTTP response.
+ * @returns whether the request belonged to this module.
+ */
+export async function handlePanelRequest(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  const pathname = url.pathname.replace(/\/+$/u, '')
+  const owned = pathname === `${PANEL_API_PATH}/features` || pathname === `${PANEL_API_PATH}/doc`
+  if (!owned) return false
+  if (req.method !== 'GET') {
+    writeJson(res, { ok: false, error: `不支持的方法 ${req.method ?? '?'}（仅 GET）` })
+    return true
+  }
+  try {
+    const sessionId = url.searchParams.get('sessionId') ?? ''
+    const root = await resolveRouteRoot(ctx, settings, sessionId)
+    if (pathname === `${PANEL_API_PATH}/features`) {
+      const refresh = url.searchParams.get('refresh') === '1'
+      const snapshot = await scanPanel(root, settings, refresh)
+      const sessions = optionalService(() => ctx.sessions)
+      let session
+      try {
+        session = sessions?.get(sessionId)
+      } catch {
+        session = undefined
+      }
+      const bound = await boundWorkspaceOf(ctx, root, session)
+      writeJson(res, {
+        ok: true,
+        value: {
+          ...snapshot,
+          boundFeature: bound?.feature ?? '',
+          boundRepo: bound?.repo ?? '',
+        },
+      })
+      return true
+    }
+    const feature = url.searchParams.get('feature') ?? ''
+    const path = url.searchParams.get('path') ?? ''
+    writeJson(res, { ok: true, value: await readPanelDocument(root, settings, feature, path) })
+  } catch (error) {
+    writeJson(res, { ok: false, error: error instanceof Error ? error.message : String(error) })
+  }
+  return true
+}

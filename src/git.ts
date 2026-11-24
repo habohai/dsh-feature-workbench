@@ -1,0 +1,228 @@
+/**
+ * Git and filesystem primitives.
+ *
+ * Every Git call runs through {@link git} so cancellation, timeouts, output
+ * bounds, and error text stay consistent. Nothing here mutates configuration or
+ * assumes a particular repository layout.
+ */
+
+import { execFile } from 'node:child_process'
+import { realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+
+/** Output cap for one Git invocation. */
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+
+/** Cancellation and timeout shared by a group of Git calls. */
+export interface GitOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  allowFailure?: boolean
+}
+
+/** Outcome of one Git invocation. */
+export interface GitResult {
+  ok: boolean
+  stdout: string
+  stderr: string
+  detail: string
+}
+
+/** One registered worktree from `git worktree list --porcelain`. */
+export interface WorktreeEntry {
+  path: string
+  head: string
+  branch: string
+  bare: boolean
+  detached: boolean
+  locked: boolean
+}
+
+/**
+ * Whether a path exists, without throwing for permission errors on the parent.
+ * @param target - absolute path.
+ * @returns whether `stat` succeeded.
+ */
+export async function pathExists(target: string): Promise<boolean> {
+  try {
+    await stat(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a path exists and is a directory.
+ * @param target - absolute path.
+ * @returns whether the path is a directory.
+ */
+export async function isDirectory(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolve a path to its canonical form, tolerating a missing last segment.
+ * Git reports canonical worktree paths, so comparisons need the same form.
+ * @param target - path to resolve.
+ * @returns the canonical absolute path.
+ */
+export async function canonicalPath(target: string): Promise<string> {
+  const absolute = resolve(target)
+  try {
+    return await realpath(absolute)
+  } catch {
+    try {
+      return join(await realpath(dirname(absolute)), basename(absolute))
+    } catch {
+      return absolute
+    }
+  }
+}
+
+/**
+ * Whether `child` is `parent` or lies beneath it.
+ * @param child - candidate path.
+ * @param parent - containing directory.
+ * @returns whether containment holds.
+ */
+export function isInside(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep)
+}
+
+/**
+ * Run one Git command.
+ * @param args - argument vector, without the leading `git`.
+ * @param options - cancellation, timeout, and failure policy.
+ * @returns the captured output and failure detail.
+ */
+export async function git(args: readonly string[], options: GitOptions = {}): Promise<GitResult> {
+  const { signal, timeoutMs = 120_000, allowFailure = false } = options
+  try {
+    const { stdout, stderr } = await run('git', args as string[], {
+      signal,
+      timeout: timeoutMs,
+      encoding: 'utf8',
+      maxBuffer: MAX_OUTPUT_BYTES,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    })
+    return { ok: true, stdout, stderr, detail: '' }
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string }
+    if (failure.name === 'AbortError' || failure.code === 'ABORT_ERR' || signal?.aborted === true) throw error
+    const stdout = typeof failure.stdout === 'string' ? failure.stdout : ''
+    const stderr = typeof failure.stderr === 'string' ? failure.stderr : ''
+    const detail = (stderr.trim() || stdout.trim() || failure.message || 'unknown git failure')
+      .split('\n')
+      .slice(0, 8)
+      .join('\n')
+    if (allowFailure) return { ok: false, stdout, stderr, detail }
+    throw new Error(`git ${args.join(' ')} failed: ${detail}`)
+  }
+}
+
+/**
+ * Parse `git worktree list --porcelain` output.
+ * @param stdout - command output.
+ * @returns one record per registered worktree.
+ */
+export function parseWorktreeList(stdout: string): WorktreeEntry[] {
+  const entries: WorktreeEntry[] = []
+  let current: WorktreeEntry | undefined
+  const flush = (): void => {
+    if (current !== undefined) entries.push(current)
+    current = undefined
+  }
+  for (const line of stdout.split('\n')) {
+    if (line === '') {
+      flush()
+      continue
+    }
+    const space = line.indexOf(' ')
+    const key = space < 0 ? line : line.slice(0, space)
+    const value = space < 0 ? '' : line.slice(space + 1)
+    if (key === 'worktree') {
+      flush()
+      current = { path: value, head: '', branch: '', bare: false, detached: false, locked: false }
+      continue
+    }
+    if (current === undefined) continue
+    if (key === 'HEAD') current.head = value
+    else if (key === 'branch') current.branch = value.replace(/^refs\/heads\//u, '')
+    else if (key === 'bare') current.bare = true
+    else if (key === 'detached') current.detached = true
+    else if (key === 'locked') current.locked = true
+  }
+  flush()
+  return entries
+}
+
+/**
+ * Resolve the top-level directory of the repository containing `path`.
+ * @param path - any directory inside a repository.
+ * @param options - cancellation and timeout.
+ * @returns the canonical top-level directory, or undefined outside a repository.
+ */
+export async function repositoryRoot(path: string, options: GitOptions = {}): Promise<string | undefined> {
+  const result = await git(['-C', path, 'rev-parse', '--show-toplevel'], { ...options, allowFailure: true })
+  if (!result.ok) return undefined
+  const top = result.stdout.trim()
+  return top === '' ? undefined : canonicalPath(top)
+}
+
+/**
+ * List the worktrees registered by the repository containing `path`.
+ * @param path - repository directory.
+ * @param options - cancellation and timeout.
+ * @returns registered worktrees, main checkout first; empty outside a repository.
+ */
+export async function worktreeEntries(path: string, options: GitOptions = {}): Promise<WorktreeEntry[]> {
+  const result = await git(['-C', path, 'worktree', 'list', '--porcelain'], { ...options, allowFailure: true })
+  return result.ok ? parseWorktreeList(result.stdout) : []
+}
+
+/**
+ * Whether a local branch exists.
+ * @param repository - repository directory.
+ * @param branch - branch name.
+ * @param options - cancellation and timeout.
+ * @returns whether `refs/heads/<branch>` resolves.
+ */
+export async function branchExists(repository: string, branch: string, options: GitOptions = {}): Promise<boolean> {
+  const result = await git(['-C', repository, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], {
+    ...options,
+    allowFailure: true,
+  })
+  return result.ok
+}
+
+/**
+ * Current branch of a checkout, or an empty string for a detached HEAD.
+ * @param path - checkout directory.
+ * @param options - cancellation and timeout.
+ * @returns the abbreviated branch name.
+ */
+export async function currentBranch(path: string, options: GitOptions = {}): Promise<string> {
+  const result = await git(['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'], { ...options, allowFailure: true })
+  if (!result.ok) return ''
+  const branch = result.stdout.trim()
+  return branch === 'HEAD' ? '' : branch
+}
+
+/**
+ * Whether a checkout has staged, unstaged, or untracked changes.
+ * @param path - checkout directory.
+ * @param options - cancellation and timeout.
+ * @returns whether `git status --porcelain` reported anything.
+ */
+export async function isDirty(path: string, options: GitOptions = {}): Promise<boolean> {
+  const result = await git(['-C', path, 'status', '--porcelain'], { ...options, allowFailure: true })
+  return result.ok && result.stdout.trim() !== ''
+}

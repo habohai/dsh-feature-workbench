@@ -1,0 +1,148 @@
+# 特性工作台（Feature workbench）
+
+给每个需求一个目录：`<项目>/<需求>/<仓库>` 放各仓库自己的 Git 工作树，分支与仓库名保持不变；
+PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，排查问题时不用再翻会话记录。
+
+## 目录布局
+
+```
+ai-platform/                        # Session 打开的项目目录
+├── taichu-info/                    # 主检出（不动）
+├── taichu-info-api/                # 主检出（不动）
+└── feat-dcu-mlu/                   # 一个需求一个目录
+    ├── FEATURE.md                  # 自动生成的索引：仓库 / 分支 / 文档
+    ├── taichu-info/                # 工作树，分支 feat/dcu-mlu
+    ├── taichu-info-api/            # 工作树，分支 feat/dcu-mlu
+    └── docs/
+        ├── README.md               # 文档目录规范
+        ├── prd.md                  # 需求说明
+        ├── design.md              # 技术方案（按需）
+        ├── pr/
+        │   └── 128/
+        │       ├── review-code-review.md
+        │       └── qa-agent.md
+        └── bugs/
+            └── 20261124-pool-leak.md
+```
+
+不再出现 `taichu-info-dcu-mlu`、`taichu-studio_test-quant-adapt` 这类同级散落目录；
+存量目录用 `feature_worktree_adopt` 移进对应的需求目录。
+
+## 工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `feature_worktree_create` | 建需求目录 + 每个仓库的工作树（默认分支 `feat/<需求>`，`fix-` 前缀自动变 `fix/`），并初始化 `docs/` 与 `FEATURE.md` |
+| `feature_worktree_list` | 列出现有需求、各仓库工作树与文档；同时列出仍散落在项目根目录的旧工作树 |
+| `feature_docs_write` | 按 kind 写到固定位置：`prd`、`design`、`pr-review`、`qa`、`bug`、`note`，默认追加并刷新索引 |
+| `feature_worktree_adopt` | 把已有的旧工作树 `git worktree move` 进 `<需求>/<仓库>` |
+| `feature_worktree_remove` | 移除需求里的某个工作树；默认保留分支，有未提交改动需要 `force` |
+| `feature_worktree_migrate` | 批量迁移项目根目录下的遗留工作树：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部 |
+
+此外插件会向所有 Agent 注入一段约定，说明上述布局与文档目录，新会话无需重复交代。
+
+## 会话工作区（一个会话一个工作区）
+
+工作区是**跟着 Session 的工作目录走**的，不额外存状态：
+
+- 会话进入 `<项目>/<需求>/<仓库>`（或 `<项目>/<需求>`）就绑定到该需求；
+- 面板把它显示成「本会话工作区」并置顶，其它需求折叠进「项目其他需求」；
+- `feature_docs_write` 可以省略 `feature`（默认写到本会话工作区），`feature_worktree_list({ scope: 'session' })` 只看自己的；
+- `feature_worktree_create` 传 `enter`（或开 `autoEnter`）即完成绑定。
+
+## 仓库地址：本地路径或 Git URL
+
+`repos[].source` 既可以是本地检出路径，也可以是 Git URL（`https://gitee.com/...`、`git@gitee.com:...`、`ssh://`、`file://`）：
+
+- 有分支 → 在该分支上建工作树（复用同分支的已有工作树）；
+- 没有分支 → 从 `base`（默认 HEAD）新建 `feat/<需求>` 分支再建工作树；
+- **本地没有检出时自动 clone 到 `<项目>/<仓库>`**，再在需求目录里建工作树；`name` 可省略，从 URL 尾部取；
+- clone 用 git 自己的凭据（SSH key / credential helper），插件**不会**把面板 token 塞进 URL——否则 token 会写进新仓库的 `.git/config`。
+
+## 右侧面板
+
+插件在右侧栏注册一个「需求工作台」页签（也出现在右侧栏引导页的入口列表里）：
+
+- 树形展示：需求 → 仓库 → 分支 / PR / 文档（需求节点可折叠），不再平铺；
+- 文档按用途分组（PRD / 设计 / PR <号> 的 review、QA / Bug / 笔记），点开即在面板内读正文，可复制相对路径；
+- 单独一栏列出仍直接躺在项目根目录的 **遗留工作树**，提示用 `feature_worktree_migrate` 批量迁移（或 `feature_worktree_adopt` 单个收编）；
+- 右上角「刷新」重新扫描（Host 侧默认缓存 10 秒，工具改动后自动失效）。
+
+面板只读：不改分支、不写文档，写操作仍走工具。安装或更新本插件后需要重启 DeepSeek Harness 才会加载新的 Host 与前端产物。
+
+排查：面板显示「接口未注册（404）」= Host 端仍是旧进程，重启应用即可；面板取不到项目目录 = 当前没有选中的会话，或在配置里显式设置 `root`；PR 列报 401/403 = token 过期或权限不足；PR 列提示「origin 不是 Gitee 仓库」= 该工作树的 origin 不是 gitee.com。
+
+## 安装
+
+```
+pnpm install && pnpm build
+```
+
+然后在 **插件** → **添加插件** 里选择本目录，或在会话中由 Agent 调用 `plugin_manager`
+`install_bundle`。安装后所有会话生效，重启保留。
+
+## 设置页
+
+「设置」→「需求工作台」里可以直接改插件配置，保存后写进当前 profile 的 patch 并立即生效：
+
+| 字段 | 说明 |
+| --- | --- |
+| 项目根目录 | 需求目录的父目录；留空 = 当前会话打开时的项目目录 |
+| 分支前缀 / 文档目录名 / Git 超时 | 同下表的配置项 |
+| Agent 约定 | 是否向所有 Agent 注入目录规范段落 |
+| 创建后进入 | `feature_worktree_create` 是否自动 cd 到第一个工作树 |
+| Gitee 实例 | 一行一个域名；`gitee.com`（SaaS）之外可填企业版 / 私有化部署域名，如 `git.corp.example` |
+| Gitee token | 每个实例一份，保存在系统凭据存储（`GITEE_TOKEN`、`GITEE_TOKEN_<HOST>`），只显示状态不回显值 |
+
+token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到 `configured / source / writable`。
+
+## Gitee PR 列
+
+面板里每个仓库会列出**当前分支**对应的 Gitee PR（`#号`、状态、标题、已写几篇 review/qa 记录）。
+仓库从工作树的 `origin` 自动识别（HTTPS / SSH 均可），**实例域名由设置页的「Gitee 实例」决定**：
+`gitee.com` 用 SaaS API，其它域名按 Gitee v5 约定使用 `https://<host>/api/v5`，因此企业版与私有化部署同样可用。
+只认 `origin` 的 head 分支等于该工作树分支的 PR；每次扫描最多查 20 个仓库、30 秒缓存、单请求 8 秒超时。
+没有 token 时 PR 列显示提示，其余功能不受影响；私有仓库必须有 token。私有化部署若用自签证书，
+设置 `NODE_EXTRA_CA_CERTS=/path/ca.pem` 后重启应用（Node 会读该变量）。
+
+## 配置
+
+`cordis.patch.yml` 的 `config`（都是可选项；用设置页修改后会由 profile patch 覆盖）：
+
+| 字段 | 默认 | 含义 |
+| --- | --- | --- |
+| `root` | `''` | 需求目录的父目录；空表示 Session 打开时的项目目录 |
+| `branchPrefix` | `feat` | 需求名没有 `feat-`/`fix-` 等前缀时使用的分支前缀 |
+| `docsDir` | `docs` | 需求内部的文档目录名 |
+| `promptSection` | `true` | 是否向所有 Agent 注入目录约定 |
+| `autoEnter` | `false` | 创建后是否自动切入第一个工作树 |
+| `gitTimeoutMs` | `120000` | 单条 git 命令超时 |
+
+## 文档目录规范
+
+- 一个评审 Agent 一份文件：`docs/pr/<pr>/review-<agent>.md`，不要把多人意见写进同一份。
+- 同一 PR 的验证记录：`docs/pr/<pr>/qa-<agent>.md`。
+- Bug 详情：`docs/bugs/<日期>-<标题>.md`，写明现象、根因、修复、验证。
+- 默认 `append`，保留历史提问；只有整篇重写才用 `overwrite`。
+- 写文档统一走 `feature_docs_write`，路径与 `FEATURE.md` 索引才会保持一致。
+
+## 限制
+
+- 只做本地工作树与文档：不合并、不推送、不删远程分支。
+- `feature_worktree_remove` 删除分支需要显式 `deleteBranch`；有未提交改动时默认拒绝。
+- `git worktree move` 不支持带子模块或已锁定的工作树，这类旧目录需要手工处理；迁移只切 Session 的工作目录，已在运行的 shell 进程 cwd 不会跟着变。
+- `groups` 只改需求名，不缩小迁移集合；要缩小范围用 `paths`。
+- 主检出目录不会被移动或删除。
+
+## 开发
+
+```bash
+pnpm install
+pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
+pnpm test             # 24 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物
+pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由（需在 DSH shell 内运行）
+```
+
+`verify:routes` 存在的原因：插件只能读取自己 `inject` 声明过的服务，未声明的服务读到 `undefined`，路由会静默消失、面板 404。脚本提供 `webServer` / `sessions` / `configEditor` / `credentials` 后加载插件，断言两条路由（面板、设置）均已注册，并实际调用 features / doc / settings / token。
+
+更详细的用法见 [docs/USAGE.md](docs/USAGE.md)。

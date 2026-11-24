@@ -1,0 +1,66 @@
+{
+  "name": "dsh-feature-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Feature workbench for DeepSeek Harness: one directory per requirement holding every repository's Git worktree, with a fixed docs layout for PRD, per-PR review findings, and bug details.",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.client.json && node scripts/build-client.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json",
+    "test": "tsc -p tsconfig.test.json && node --test .test-build/test/",
+    "build:client": "tsc -p tsconfig.client.json && node scripts/build-client.mjs",
+    "verify:routes": "ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" scripts/verify-host-routes.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session"
+      ],
+      "external": [
+        "react",
+        "react-dom",
+        "react/jsx-runtime",
+        "react-dom/client"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.0",
+    "@types/react": "^19.2.0",
+    "esbuild": "^0.28.0",
+    "typescript": "~5.8.3",
+    "react": "^19.2.0"
+  },
+  "license": "MIT"
+}

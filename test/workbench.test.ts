@@ -1,0 +1,832 @@
+/**
+ * Unit and integration coverage for the feature workbench.
+ *
+ * The integration cases build real Git repositories in a temporary project, so
+ * the layout, branch, docs, adopt, and remove behaviours are exercised exactly
+ * as the installed plugin runs them.
+ */
+
+import assert from 'node:assert/strict'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { execFile } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, test } from 'node:test'
+import { promisify } from 'node:util'
+import { normalizeConfig } from '../src/config.js'
+import type { AgentLike, ToolDefinitionLike, ToolRunContext, WorkbenchContext } from '../src/dsh.js'
+import type { ConfigEditorServiceLike, CredentialsServiceLike } from '../src/dsh.js'
+import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
+import { apply } from '../src/index.js'
+import { inferFeature } from '../src/migrate.js'
+import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
+import { classifyDoc, readPanelDocument } from '../src/panel-data.js'
+import type { PanelRoute } from '../src/panel-routes.js'
+import { handleSettingsRequest } from '../src/settings-routes.js'
+import { canonicalPath } from '../src/git.js'
+import { branchForFeature, docRelativePath, requireFeatureName, slugify } from '../src/layout.js'
+
+const run = promisify(execFile)
+
+/** Temporary project directories to delete after the run. */
+const temporary: string[] = []
+
+after(async () => {
+  await Promise.all(temporary.map(directory => rm(directory, { recursive: true, force: true })))
+})
+
+/**
+ * Create one temporary project root.
+ * @returns the absolute directory.
+ */
+async function tempProject(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'feature-workbench-'))
+  temporary.push(directory)
+  return directory
+}
+
+/**
+ * Initialize a Git repository with one commit.
+ * @param path - repository directory.
+ * @returns the repository path.
+ */
+async function initRepo(path: string): Promise<string> {
+  await mkdir(path, { recursive: true })
+  await run('git', ['init', '-q'], { cwd: path })
+  await run('git', ['config', 'user.email', 'test@example.com'], { cwd: path })
+  await run('git', ['config', 'user.name', 'test'], { cwd: path })
+  await writeFile(join(path, 'README.md'), '# repo\n', 'utf8')
+  await run('git', ['add', '.'], { cwd: path })
+  await run('git', ['commit', '-qm', 'init'], { cwd: path })
+  return path
+}
+
+/** Test double of the Host services the bundle injects. */
+interface Harness {
+  ctx: WorkbenchContext
+  tools: Map<string, ToolDefinitionLike>
+  sections: string[]
+  routes: PanelRoute[]
+  storedConfig: () => Record<string, unknown>
+  token: (ref: string) => string | undefined
+  cwd: () => string
+  setCwd: (path: string) => void
+}
+
+/**
+ * In-memory configuration editor double that records the written config.
+ * @returns the service plus a reader for the stored values.
+ */
+function fakeEditor(): { service: ConfigEditorServiceLike; read: () => Record<string, unknown> } {
+  let stored: Record<string, unknown> = {}
+  const entry = { options: { id: 'feature-workbench' } }
+  const service: ConfigEditorServiceLike = {
+    entries: () => [entry],
+    configuration: () => [{ entry, inherited: {}, override: { ...stored } }],
+    async edit(_entry, change) {
+      stored = change({ ...stored }, {})
+    },
+  }
+  return { service, read: () => ({ ...stored }) }
+}
+
+/**
+ * In-memory credential double.
+ * @returns the service plus a reader for the stored token.
+ */
+function fakeCredentials(): { service: CredentialsServiceLike; read: (ref: string) => string | undefined } {
+  const values = new Map<string, string>()
+  const service: CredentialsServiceLike = {
+    async resolve(ref) {
+      const value = values.get(ref)
+      return value === undefined ? undefined : { value, source: 'memory' }
+    },
+    async describe(ref) {
+      const status: { configured: boolean; writable: boolean; source?: string } = {
+        configured: values.has(ref),
+        writable: true,
+      }
+      if (values.has(ref)) status.source = 'memory'
+      return status
+    },
+    async set(ref, next) {
+      values.set(ref, next)
+    },
+    async unset(ref) {
+      values.delete(ref)
+    },
+  }
+  return { service, read: (ref: string) => values.get(ref) }
+}
+
+/**
+ * Build a context double backed by one project directory.
+ * @param root - project directory reported as the Session's original cwd.
+ * @returns the harness with captured tools and prompt sections.
+ */
+function harness(root: string): Harness {
+  const tools = new Map<string, ToolDefinitionLike>()
+  const sections: string[] = []
+  const routes: PanelRoute[] = []
+  const agent: AgentLike = { session: { header: { cwd: root } } }
+  const editor = fakeEditor()
+  const credentials = fakeCredentials()
+  let current = root
+  const liveAgent: AgentLike = { session: { id: 'session-under-test', header: { cwd: root } } }
+  const ctx: WorkbenchContext = {
+    configEditor: editor.service,
+    credentials: credentials.service,
+    agents: {
+      list: () => [{ session: { id: 'session-under-test', header: { cwd: current } } }],
+      get: () => ({ session: { id: 'session-under-test', header: { cwd: current } } }),
+    },
+    sessions: {
+      get: () => ({ header: { cwd: root } }),
+    },
+    webServer: {
+      register(route) {
+        routes.push(route as PanelRoute)
+        return () => {}
+      },
+    },
+    tools: {
+      register(definition) {
+        tools.set(definition.name, definition)
+        return () => tools.delete(definition.name)
+      },
+    },
+    workingDirectory: {
+      get() {
+        return current
+      },
+      async ensure() {
+        return current
+      },
+      async set(_agent, path) {
+        current = path
+        return path
+      },
+    },
+    systemPrompt: {
+      section(section) {
+        sections.push(section.name)
+        return undefined
+      },
+    },
+  }
+  return {
+    ctx,
+    tools,
+    sections,
+    routes,
+    storedConfig: editor.read,
+    token: credentials.read,
+    cwd: () => current,
+    setCwd: path => { current = path },
+  }
+}
+
+/**
+ * Execution identity for one tool call.
+ * @param root - project directory.
+ * @returns the tool run context.
+ */
+function execution(root: string): ToolRunContext {
+  return { signal: new AbortController().signal, agent: { session: { header: { cwd: root } } } }
+}
+
+/**
+ * Install the plugin into the harness and return its tools.
+ * @param root - project directory.
+ * @param config - loader row configuration.
+ * @returns captured tools and sections.
+ */
+function install(root: string, config: Record<string, unknown> = {}): Harness {
+  const built = harness(root)
+  apply(built.ctx, config)
+  return built
+}
+
+/**
+ * Call one tool through its definition.
+ * @param built - harness holding the tools.
+ * @param name - tool name.
+ * @param args - tool arguments.
+ * @param root - project directory.
+ * @returns the canonical tool value.
+ */
+async function call(built: Harness, name: string, args: unknown, root: string): Promise<any> {
+  const definition = built.tools.get(name)
+  assert.ok(definition !== undefined, `tool ${name} should be registered`)
+  return definition.execute(args, execution(root))
+}
+
+describe('conventions', () => {
+  test('derives the development branch from the feature name', () => {
+    assert.equal(branchForFeature('feat-dcu-mlu', 'feat'), 'feat/dcu-mlu')
+    assert.equal(branchForFeature('fix-login', 'feat'), 'fix/login')
+    assert.equal(branchForFeature('dcu-mlu', 'feat'), 'feat/dcu-mlu')
+  })
+
+  test('maps document kinds to fixed destinations', () => {
+    const settings = normalizeConfig({})
+    assert.equal(docRelativePath(settings, 'prd', { title: 'x' }), 'docs/prd.md')
+    assert.equal(
+      docRelativePath(settings, 'pr-review', { title: 'x', pr: '128', author: 'code review' }),
+      'docs/pr/128/review-code-review.md',
+    )
+    assert.equal(
+      docRelativePath(settings, 'qa', { title: 'x', pr: 12, author: 'qa' }),
+      'docs/pr/12/qa-qa.md',
+    )
+    assert.match(docRelativePath(settings, 'bug', { title: 'Pool leak', now: new Date(2026, 0, 2) }), /docs\/bugs\/20260102-pool-leak\.md$/u)
+  })
+
+  test('rejects a feature name that escapes the project', () => {
+    assert.throws(() => requireFeatureName('../escape'), /without separators|one directory name/u)
+    assert.equal(slugify('Review Finding #3'), 'review-finding-3')
+  })
+})
+
+describe('feature workspace', () => {
+  test('creates one directory per feature with a worktree per repository', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-info-api'))
+    const built = install(root, {})
+    assert.deepEqual([...built.tools.keys()].sort(), [
+      'feature_docs_write',
+      'feature_worktree_adopt',
+      'feature_worktree_create',
+      'feature_worktree_list',
+      'feature_worktree_migrate',
+      'feature_worktree_remove',
+    ])
+    assert.deepEqual(built.sections, ['feature-workbench:conventions'])
+    assert.deepEqual(built.routes.map(route => route.path), [
+      '/feature-workbench/api',
+      '/feature-workbench/settings-api',
+    ])
+
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-dcu-mlu',
+      repos: [{ name: 'taichu-info' }, { name: 'taichu-info-api' }],
+    }, root)
+
+    assert.equal(created.ok, true)
+    assert.equal(created.featureDir, await canonicalPath(join(root, 'feat-dcu-mlu')))
+    assert.deepEqual(created.repos.map((repo: any) => repo.status), ['created', 'created'])
+    assert.deepEqual(created.repos.map((repo: any) => repo.branch), ['feat/dcu-mlu', 'feat/dcu-mlu'])
+    assert.equal((await stat(join(root, 'feat-dcu-mlu', 'taichu-info'))).isDirectory(), true)
+    assert.equal((await stat(join(root, 'feat-dcu-mlu', 'docs', 'prd.md'))).isFile(), true)
+    const index = await readFile(join(root, 'feat-dcu-mlu', 'FEATURE.md'), 'utf8')
+    assert.match(index, /feat\/dcu-mlu/u)
+    assert.match(index, /docs\/prd\.md/u)
+
+    const again = await call(built, 'feature_worktree_create', {
+      feature: 'feat-dcu-mlu',
+      repos: [{ name: 'taichu-info' }],
+    }, root)
+    assert.equal(again.repos[0].status, 'exists')
+    assert.equal(again.repos[0].branch, 'feat/dcu-mlu')
+  })
+
+  test('writes per-PR review documents and appends to them', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+
+    const first = await call(built, 'feature_docs_write', {
+      feature: 'feat-dcu-mlu',
+      kind: 'pr-review',
+      pr: '128',
+      author: 'code-review',
+      title: 'Standards',
+      content: 'Handler swallows the error returned by `repo.Save`.',
+    }, root)
+    assert.equal(first.relativePath, 'docs/pr/128/review-code-review.md')
+    assert.equal(first.created, true)
+
+    const second = await call(built, 'feature_docs_write', {
+      feature: 'feat-dcu-mlu',
+      kind: 'pr-review',
+      pr: '128',
+      author: 'code-review',
+      title: 'Follow-up',
+      content: 'Still missing a test for the conflict path.',
+    }, root)
+    assert.equal(second.appended, true)
+    const body = await readFile(second.path, 'utf8')
+    assert.match(body, /## Follow-up/u)
+    assert.match(body, /repo\.Save/u)
+  })
+
+  test('reports legacy worktrees and adopts them into a feature', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    const legacy = join(root, 'taichu-info-dcu-mlu')
+    await run('git', ['worktree', 'add', '-b', 'feat/dcu-mlu', legacy, 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+
+    const listed = await call(built, 'feature_worktree_list', {}, root)
+    assert.deepEqual(listed.legacy.map((item: any) => item.path), [await canonicalPath(legacy)])
+
+    const adopted = await call(built, 'feature_worktree_adopt', {
+      feature: 'feat-dcu-mlu',
+      path: legacy,
+    }, root)
+    assert.equal(adopted.to, await canonicalPath(join(root, 'feat-dcu-mlu', 'taichu-info-dcu-mlu')))
+    assert.equal(adopted.branch, 'feat/dcu-mlu')
+
+    const after = await call(built, 'feature_worktree_list', {}, root)
+    assert.deepEqual(after.legacy, [])
+    assert.equal(after.features.some((feature: any) => feature.name === 'feat-dcu-mlu'), true)
+  })
+
+  test('removes a worktree but keeps the branch by default', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+
+    await writeFile(join(root, 'feat-dcu-mlu', 'taichu-info', 'dirty.txt'), 'x', 'utf8')
+    const refused = await call(built, 'feature_worktree_remove', { feature: 'feat-dcu-mlu', repo: 'taichu-info' }, root)
+    assert.equal(refused.removed, false)
+
+    const removed = await call(built, 'feature_worktree_remove', {
+      feature: 'feat-dcu-mlu',
+      repo: 'taichu-info',
+      force: true,
+    }, root)
+    assert.equal(removed.removed, true)
+    assert.equal(removed.branchDeleted, false)
+    await assert.rejects(stat(join(root, 'feat-dcu-mlu', 'taichu-info')))
+    const branches = await run('git', ['branch', '--list', 'feat/dcu-mlu'], { cwd: join(root, 'taichu-info') })
+    assert.match(branches.stdout, /feat\/dcu-mlu/u)
+  })
+})
+
+describe('panel data', () => {
+  test('classifies documents by their path', () => {
+    const settings = normalizeConfig({})
+    assert.equal(classifyDoc(settings, 'docs/prd.md')?.kind, 'prd')
+    assert.equal(classifyDoc(settings, 'docs/design.md')?.kind, 'design')
+    assert.equal(classifyDoc(settings, 'docs/pr/128/review-code-review.md')?.kind, 'review')
+    assert.equal(classifyDoc(settings, 'docs/pr/128/review-code-review.md')?.pr, '128')
+    assert.equal(classifyDoc(settings, 'docs/pr/128/qa-agent.md')?.kind, 'qa')
+    assert.equal(classifyDoc(settings, 'docs/bugs/20261124-pool-leak.md')?.kind, 'bug')
+    assert.equal(classifyDoc(settings, 'docs/notes/idea.md')?.kind, 'note')
+    assert.equal(classifyDoc(settings, 'docs/README.md'), undefined)
+  })
+
+  test('reads only Markdown documents under the feature docs directory', async () => {
+    const root = await tempProject()
+    await mkdir(join(root, 'feat-dcu-mlu', 'docs'), { recursive: true })
+    await writeFile(join(root, 'feat-dcu-mlu', 'docs', 'prd.md'), '# 需求\n正文\n', 'utf8')
+    await writeFile(join(root, 'feat-dcu-mlu', 'secret.md'), 'nope', 'utf8')
+    const settings = normalizeConfig({})
+
+    const doc = await readPanelDocument(root, settings, 'feat-dcu-mlu', 'docs/prd.md')
+    assert.match(doc.text, /正文/u)
+    assert.equal(doc.truncated, false)
+
+    await assert.rejects(readPanelDocument(root, settings, 'feat-dcu-mlu', 'secret.md'), /docs/u)
+    await assert.rejects(readPanelDocument(root, settings, 'feat-dcu-mlu', 'docs/../secret.md'), /文档路径/u)
+    await assert.rejects(readPanelDocument(root, settings, 'feat-dcu-mlu', 'docs/prd.txt'), /md/u)
+  })
+
+  test('serves the panel routes for a Session project', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', {
+      feature: 'feat-dcu-mlu',
+      repos: [{ name: 'taichu-info' }],
+    }, root)
+    await call(built, 'feature_docs_write', {
+      feature: 'feat-dcu-mlu',
+      kind: 'prd',
+      title: 'PRD',
+      content: '## 背景\n内容',
+      mode: 'overwrite',
+    }, root)
+
+    const route = built.routes.find(candidate => candidate.path === '/feature-workbench/api')
+    assert.ok(route !== undefined)
+    let body = ''
+    const res = {
+      setHeader() {},
+      end(chunk?: string | Buffer) {
+        body = String(chunk ?? '')
+      },
+    } as unknown as ServerResponse
+    await route.handler(
+      { method: 'GET', url: '/feature-workbench/api/features?sessionId=s1' } as IncomingMessage,
+      res,
+    )
+    const snapshot = JSON.parse(body) as { ok: boolean; value: { features: Array<{ name: string; repos: unknown[]; docs: Array<{ path: string }> }> } }
+    assert.equal(snapshot.ok, true)
+    assert.equal(snapshot.value.features.length, 1)
+    assert.equal(snapshot.value.features[0].name, 'feat-dcu-mlu')
+    assert.equal(snapshot.value.features[0].repos.length, 1)
+    assert.equal(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'), true)
+
+    body = ''
+    await route.handler(
+      { method: 'GET', url: '/feature-workbench/api/doc?sessionId=s1&feature=feat-dcu-mlu&path=docs%2Fprd.md' } as IncomingMessage,
+      res,
+    )
+    const document = JSON.parse(body) as { ok: boolean; value: { text: string } }
+    assert.equal(document.ok, true)
+    assert.match(document.value.text, /PRD/u)
+  })
+})
+
+/** Build a minimal HTTP request double for route handlers. */
+function fakeRequest(method: string, url: string, body?: unknown): IncomingMessage {
+  const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body), 'utf8')]
+  return {
+    method,
+    url,
+    async *[Symbol.asyncIterator]() {
+      for (const chunk of chunks) yield chunk
+    },
+  } as unknown as IncomingMessage
+}
+
+/** Build a response double that records the JSON body. */
+function fakeResponse(): { res: ServerResponse; read: () => string } {
+  let body = ''
+  return {
+    res: {
+      setHeader() {},
+      end(chunk?: string | Buffer) {
+        body = String(chunk ?? '')
+      },
+    } as unknown as ServerResponse,
+    read: () => body,
+  }
+}
+
+describe('gitee and settings', () => {
+  test('parses Gitee remotes and matches pulls by branch', () => {
+    assert.deepEqual(parseGiteeRemote('https://gitee.com/acme/taichu-info.git'), { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' })
+    assert.deepEqual(parseGiteeRemote('git@gitee.com:acme/taichu-info.git'), { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' })
+    assert.deepEqual(parseGiteeRemote('https://user@gitee.com/acme/taichu-info'), { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' })
+    assert.deepEqual(parseGiteeRemote('https://git.corp.example/team/repo.git'), { host: 'git.corp.example', owner: 'team', repo: 'repo' })
+    assert.deepEqual(parseGiteeRemote('ssh://git@git.corp.example:2222/team/repo.git'), { host: 'git.corp.example:2222', owner: 'team', repo: 'repo' })
+    assert.equal(giteeApiBase('git.corp.example'), 'https://git.corp.example/api/v5')
+    assert.equal(tokenRefForHost('gitee.com'), 'GITEE_TOKEN')
+    assert.equal(tokenRefForHost('git.corp.example'), 'GITEE_TOKEN_GIT_CORP_EXAMPLE')
+    const pull = summarizePull({ number: 12, title: 'x', state: 'open', head: { ref: 'feat/dcu-mlu' }, html_url: 'u', updated_at: 't' })
+    assert.ok(pull !== undefined)
+    assert.equal(pullMatchesBranch(pull, 'feat/dcu-mlu'), true)
+    assert.equal(pullMatchesBranch(pull, 'dev'), false)
+  })
+
+  test('serves the settings page and persists configuration', async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const settings = normalizeConfig({})
+
+    const first = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/feature-workbench/settings-api/settings'), first.res)
+    const snapshot = JSON.parse(first.read()) as { ok: boolean; value: { config: { branchPrefix: string; giteeHosts: string[] }, tokens: Array<{ host: string; configured: boolean }> } }
+    assert.equal(snapshot.ok, true)
+    assert.equal(snapshot.value.config.branchPrefix, 'feat')
+    assert.deepEqual(snapshot.value.config.giteeHosts, ['gitee.com'])
+    assert.deepEqual(snapshot.value.tokens.map(token => [token.host, token.configured]), [['gitee.com', false]])
+
+    const second = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/settings', { branchPrefix: 'feature', autoEnter: true }),
+      second.res,
+    )
+    const saved = JSON.parse(second.read()) as { ok: boolean; value: { config: { branchPrefix: string; autoEnter: boolean; overridden: boolean }, overridden: boolean } }
+    assert.equal(saved.ok, true)
+    assert.equal(saved.value.config.branchPrefix, 'feature')
+    assert.equal(saved.value.config.autoEnter, true)
+    assert.equal(saved.value.overridden, true)
+    assert.deepEqual(built.storedConfig().branchPrefix, 'feature')
+
+    const invalid = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/settings', { gitTimeoutMs: 'soon' }),
+      invalid.res,
+    )
+    const error = JSON.parse(invalid.read()) as { ok: boolean; error: string }
+    assert.equal(error.ok, false)
+    assert.match(error.error, /gitTimeoutMs/u)
+  })
+
+  test('stores and clears the Gitee token through the credential seam', async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const settings = normalizeConfig({})
+
+    const save = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/token', { host: 'gitee.com', token: '  abc123  ' }), save.res)
+    const saved = JSON.parse(save.read()) as { ok: boolean; value: { host: string; configured: boolean } }
+    assert.equal(saved.ok, true)
+    assert.equal(saved.value.host, 'gitee.com')
+    assert.equal(saved.value.configured, true)
+    assert.equal(built.token('GITEE_TOKEN'), 'abc123')
+
+    const unknownHost = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/token', { host: 'git.corp.example', token: 'x' }), unknownHost.res)
+    assert.equal((JSON.parse(unknownHost.read()) as { ok: boolean }).ok, false)
+
+    const clear = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('DELETE', '/feature-workbench/settings-api/token?host=gitee.com'), clear.res)
+    const cleared = JSON.parse(clear.read()) as { ok: boolean; value: { configured: boolean } }
+    assert.equal(cleared.ok, true)
+    assert.equal(cleared.value.configured, false)
+    assert.equal(built.token('GITEE_TOKEN'), undefined)
+  })
+
+  test('lists pull requests of the feature branch through Gitee', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await run('git', ['remote', 'add', 'origin', 'https://gitee.com/acme/taichu-info.git'], { cwd: join(root, 'taichu-info') })
+    const built = install(root, {})
+    const settings = normalizeConfig({})
+    await call(built, 'feature_worktree_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+
+    const token = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/token', { host: 'gitee.com', token: 'secret' }), token.res)
+
+    const seen: string[] = []
+    const fetchImpl = async (url: string) => {
+      seen.push(url)
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [
+            { number: 7, title: 'DCU MLU 监控', state: 'open', head: { ref: 'feat/dcu-mlu' }, html_url: 'https://gitee.com/acme/taichu-info/pulls/7', updated_at: '2026-11-20T00:00:00Z' },
+            { number: 8, title: '另一个分支', state: 'merged', head: { ref: 'dev' }, html_url: '', updated_at: '' },
+          ]
+        },
+      }
+    }
+    const pulls = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      { fetchImpl },
+      fakeRequest('GET', '/feature-workbench/settings-api/pulls?sessionId=s1'),
+      pulls.res,
+    )
+    const payload = JSON.parse(pulls.read()) as {
+      ok: boolean
+      value: {
+        tokenConfigured: boolean
+        features: Array<{ feature: string; repos: Array<{ host: string; ownerRepo: string; pulls: Array<{ number: number; state: string }> }> }>
+      }
+    }
+    assert.equal(payload.ok, true)
+    assert.equal(payload.value.tokenConfigured, true)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0], /access_token=secret/u)
+    assert.match(seen[0], /repos\/acme\/taichu-info\/pulls/u)
+    assert.equal(payload.value.features[0].repos[0].host, 'gitee.com')
+    assert.equal(payload.value.features[0].repos[0].ownerRepo, 'acme/taichu-info')
+    assert.deepEqual(payload.value.features[0].repos[0].pulls.map(pull => pull.number), [7])
+  })
+
+  test('queries a self-hosted Gitee instance with its own token', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await run('git', ['remote', 'add', 'origin', 'https://git.corp.example/team/taichu-info.git'], { cwd: join(root, 'taichu-info') })
+    const built = install(root, {})
+    const settings = normalizeConfig({})
+
+    const hosts = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/settings', { giteeHosts: ['git.corp.example'] }),
+      hosts.res,
+    )
+    assert.equal(JSON.parse(hosts.read()).ok, true)
+    // Saving the host list reloads the plugin in the product; the test passes the
+    // reloaded settings explicitly because it calls the handlers directly.
+    const corp = normalizeConfig({ giteeHosts: ['git.corp.example'] })
+    const token = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      corp,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/token', { host: 'git.corp.example', token: 'corp-token' }),
+      token.res,
+    )
+    assert.equal(JSON.parse(token.read()).ok, true)
+    assert.equal(built.token('GITEE_TOKEN_GIT_CORP_EXAMPLE'), 'corp-token')
+
+    await call(built, 'feature_worktree_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+
+    const seen: string[] = []
+    const fetchImpl = async (url: string) => {
+      seen.push(url)
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [{ number: 3, title: '私有化实例 PR', state: 'open', head: { ref: 'feat/dcu-mlu' }, html_url: 'u', updated_at: 't' }]
+        },
+      }
+    }
+    const pulls = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      corp,
+      { fetchImpl },
+      fakeRequest('GET', '/feature-workbench/settings-api/pulls?sessionId=s1'),
+      pulls.res,
+    )
+    const payload = JSON.parse(pulls.read()) as {
+      ok: boolean
+      value: { features: Array<{ repos: Array<{ host: string; pulls: Array<{ number: number }> }> }> }
+    }
+    assert.equal(payload.ok, true)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0], /^https:\/\/git\.corp\.example\/api\/v5\/repos\/team\/taichu-info\/pulls/u)
+    assert.match(seen[0], /access_token=corp-token/u)
+    assert.equal(payload.value.features[0].repos[0].host, 'git.corp.example')
+    assert.deepEqual(payload.value.features[0].repos[0].pulls.map(pull => pull.number), [3])
+  })
+})
+
+
+describe('legacy migration', () => {
+  test('infers feature names from the branch, then the directory', () => {
+    assert.deepEqual(inferFeature('feat/dcu-mlu', 'taichu-infra', 'taichu-infra-dcu-mlu'), { feature: 'feat-dcu-mlu', inferred: 'branch' })
+    assert.deepEqual(inferFeature('wt/monitor', 'taichu-infra', 'taichu-infra-monitor'), { feature: 'feat-monitor', inferred: 'directory' })
+    assert.deepEqual(inferFeature('dev', 'taichu-studio', 'taichu-studio_test-quant-adapt'), { feature: 'feat-test-quant-adapt', inferred: 'directory' })
+    assert.deepEqual(inferFeature('dev', 'taichu-studio', 'elsewhere'), { inferred: 'unknown' })
+  })
+
+  test('returns a dry-run plan before touching anything', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-infra'))
+    const legacy = join(root, 'taichu-infra-monitor')
+    await run('git', ['worktree', 'add', '-b', 'feat/monitor', legacy, 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+    built.setCwd(legacy)
+
+    const plan = await call(built, 'feature_worktree_migrate', {}, root)
+    assert.equal(plan.dryRun, true)
+    assert.equal(plan.rows.length, 1)
+    assert.equal(plan.rows[0].feature, 'feat-monitor')
+    assert.equal(plan.rows[0].to, join(await canonicalPath(root), 'feat-monitor', 'taichu-infra'))
+    assert.equal(plan.rows[0].sessions.length, 1)
+    await assert.doesNotReject(stat(legacy))
+    assert.equal(built.cwd(), legacy)
+  })
+
+  test('moves the worktree and re-points the live Session', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-infra'))
+    const legacy = join(root, 'taichu-infra-monitor')
+    await run('git', ['worktree', 'add', '-b', 'feat/monitor', legacy, 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+    built.setCwd(legacy)
+
+    const result = await call(built, 'feature_worktree_migrate', { dryRun: false }, root)
+    assert.equal(result.ok, true)
+    assert.equal(result.rows[0].skip, false)
+    const target = await canonicalPath(join(root, 'feat-monitor', 'taichu-infra'))
+    await assert.rejects(stat(legacy))
+    assert.equal((await stat(target)).isDirectory(), true)
+    assert.equal(built.cwd(), target)
+    assert.equal((await stat(join(root, 'feat-monitor', 'docs', 'prd.md'))).isFile(), true)
+    assert.match(await readFile(join(root, 'feat-monitor', 'FEATURE.md'), 'utf8'), /taichu-infra/u)
+  })
+
+  test('honours manual groups and skips an existing target', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-infra'))
+    const legacy = join(root, 'taichu-infra-wt-monitor')
+    await run('git', ['worktree', 'add', '-b', 'wt/monitor', legacy, 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+
+    const grouped = await call(built, 'feature_worktree_migrate', {
+      dryRun: true,
+      groups: [{ feature: 'feat-monitor', paths: ['taichu-infra-wt-monitor'] }],
+    }, root)
+    assert.equal(grouped.rows[0].feature, 'feat-monitor')
+    assert.equal(grouped.rows[0].inferred, 'group')
+
+    await mkdir(join(root, 'feat-monitor', 'taichu-infra'), { recursive: true })
+    const blocked = await call(built, 'feature_worktree_migrate', {
+      dryRun: true,
+      groups: [{ feature: 'feat-monitor', paths: ['taichu-infra-wt-monitor'] }],
+    }, root)
+    assert.equal(blocked.rows[0].skip, true)
+    assert.match(blocked.rows[0].reason, /已存在/u)
+  })
+
+  test('paths narrows the migration to the named worktrees', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repoA = await initRepo(join(root, 'taichu-infra'))
+    const repoB = await initRepo(join(root, 'taichu-studio'))
+    await run('git', ['worktree', 'add', '-b', 'feat/monitor', join(root, 'taichu-infra-monitor'), 'HEAD'], { cwd: repoA })
+    await run('git', ['worktree', 'add', '-b', 'feat/product', join(root, 'taichu-studio-product'), 'HEAD'], { cwd: repoB })
+    const built = install(root, {})
+
+    const selected = await call(built, 'feature_worktree_migrate', {
+      dryRun: true,
+      paths: ['taichu-infra-monitor'],
+    }, root)
+    assert.equal(selected.dryRun, true)
+    assert.equal(selected.rows.length, 1)
+    assert.equal(selected.rows[0].repo, 'taichu-infra')
+    assert.equal(selected.rows[0].skip, false)
+    assert.match(selected.warnings.join('；'), /paths 已生效/u)
+
+    const missing = await call(built, 'feature_worktree_migrate', {
+      dryRun: true,
+      paths: ['/nope/not-a-worktree'],
+    }, root)
+    assert.equal(missing.rows.length, 1)
+    assert.equal(missing.rows[0].skip, true)
+    assert.match(missing.rows[0].reason, /未找到/u)
+
+    const none = await call(built, 'feature_worktree_migrate', { dryRun: true, paths: [] }, root)
+    assert.deepEqual(none.rows, [])
+  })
+})
+
+
+describe('session workspace', () => {
+  test('binds the session to the feature its working directory is in', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-demo', repos: [{ name: 'taichu-info' }] }, root)
+    built.setCwd(join(root, 'feat-demo', 'taichu-info'))
+
+    const route = built.routes.find(candidate => candidate.path === '/feature-workbench/api')
+    assert.ok(route !== undefined)
+    const res = fakeResponse()
+    await route.handler(
+      { method: 'GET', url: '/feature-workbench/api/features?sessionId=s1' } as IncomingMessage,
+      res.res,
+    )
+    const snapshot = JSON.parse(res.read()) as {
+      ok: boolean
+      value: { boundFeature: string; boundRepo: string; features: Array<{ name: string }> }
+    }
+    assert.equal(snapshot.ok, true)
+    assert.equal(snapshot.value.boundFeature, 'feat-demo')
+    assert.equal(snapshot.value.boundRepo, 'taichu-info')
+
+    const scoped = await call(built, 'feature_worktree_list', { scope: 'session' }, root)
+    assert.deepEqual(scoped.features.map((feature: { name: string }) => feature.name), ['feat-demo'])
+
+    const doc = await call(built, 'feature_docs_write', {
+      kind: 'note',
+      title: '会话内默认需求',
+      content: '不传 feature 也能写到本会话工作区。',
+    }, root)
+    assert.equal(doc.feature, 'feat-demo')
+    assert.match(doc.relativePath, /^docs\/notes\//u)
+  })
+
+  test('creates a workspace from a git URL by cloning it first', { timeout: 60_000 }, async () => {
+    const originRoot = await tempProject()
+    const upstream = await initRepo(join(originRoot, 'taichu-info'))
+    const root = await tempProject()
+    const built = install(root, {})
+
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-cloned',
+      repos: [{ source: `file://${upstream}` }],
+    }, root)
+    assert.equal(created.ok, true)
+    assert.equal(created.repos[0].name, 'taichu-info')
+    assert.equal(created.repos[0].status, 'created')
+    assert.equal((await stat(join(root, 'taichu-info'))).isDirectory(), true)
+    const target = await canonicalPath(join(root, 'feat-cloned', 'taichu-info'))
+    assert.equal((await stat(target)).isDirectory(), true)
+    const branch = await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: target })
+    assert.equal(branch.stdout.trim(), 'feat/cloned')
+  })
+
+  test('recognizes Gitee and local remotes when deriving names', () => {
+    assert.equal(isRemoteSource('https://gitee.com/acme/taichu-info.git'), true)
+    assert.equal(isRemoteSource('git@gitee.com:acme/taichu-info.git'), true)
+    assert.equal(isRemoteSource('/Users/me/code/ai-platform/taichu-info'), false)
+    assert.equal(nameFromRemote('https://gitee.com/acme/taichu-info.git'), 'taichu-info')
+    assert.equal(nameFromRemote('git@gitee.com:acme/taichu-info-api.git'), 'taichu-info-api')
+  })
+})

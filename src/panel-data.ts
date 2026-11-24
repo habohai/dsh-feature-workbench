@@ -1,0 +1,161 @@
+/**
+ * Panel data: project scanning, document classification, and bounded reads.
+ *
+ * The Web panel never talks to Git; it asks the Host for a snapshot. The same
+ * conventions the tools use decide what appears here.
+ */
+
+import { readFile, stat } from 'node:fs/promises'
+import { join, relative, sep } from 'node:path'
+import type { WorkbenchSettings } from './config.js'
+import { canonicalPath, isDirectory } from './git.js'
+import { requireFeatureName } from './layout.js'
+import type { DocKind } from './layout.js'
+import type { PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
+import { scanProject } from './workspaces.js'
+
+/** Largest document the panel serves to the browser. */
+export const MAX_DOCUMENT_BYTES = 512 * 1024
+
+/** How long one scan is reused for repeated panel loads. */
+const CACHE_TTL_MS = 10_000
+
+/** One cached snapshot and the time it was produced. */
+interface CacheEntry {
+  at: number
+  value: PanelSnapshot
+}
+
+const cache = new Map<string, CacheEntry>()
+
+/**
+ * Classify one Markdown document by its path inside a feature.
+ *
+ * `docs/README.md` is the directory guide and is not listed.
+ * @param settings - normalized plugin settings.
+ * @param relativePath - path relative to the feature directory.
+ * @returns the document descriptor, or undefined for files the panel skips.
+ */
+export function classifyDoc(settings: WorkbenchSettings, relativePath: string): PanelDoc | undefined {
+  const normalized = relativePath.split(sep).join('/')
+  const docs = settings.docsDir
+  if (!normalized.startsWith(`${docs}/`)) return undefined
+  const rest = normalized.slice(docs.length + 1)
+  if (rest === 'README.md') return undefined
+  const kindOf = (kind: PanelDocKind, label: string, extra: { pr?: string; author?: string } = {}): PanelDoc => {
+    const doc: PanelDoc = { path: normalized, kind, label }
+    if (extra.pr !== undefined) doc.pr = extra.pr
+    if (extra.author !== undefined) doc.author = extra.author
+    return doc
+  }
+  if (rest === 'prd.md') return kindOf('prd', 'PRD')
+  if (rest === 'design.md') return kindOf('design', '设计')
+  const pr = /^pr\/([^/]+)\/(review|qa)(?:-([^/]+))?\.md$/u.exec(rest)
+  if (pr !== null) {
+    const [, id, file, author] = pr
+    return kindOf(
+      file === 'review' ? 'review' : 'qa',
+      file === 'review' ? `PR ${id}` : `PR ${id} · QA`,
+      { pr: id, author: author ?? 'agent' },
+    )
+  }
+  if (rest.startsWith('bugs/')) return kindOf('bug', 'Bug')
+  return kindOf('note', '笔记')
+}
+
+/**
+ * Ask Git for one snapshot of a project root.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param refresh - whether to bypass the short-lived cache.
+ * @param signal - cancellation of the Git calls.
+ * @returns the snapshot served to the panel.
+ */
+export async function scanPanel(
+  root: string,
+  settings: WorkbenchSettings,
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<PanelSnapshot> {
+  const cached = cache.get(root)
+  if (!refresh && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
+  const scan = await scanProject(root, settings, { includeStatus: true, signal })
+  const features: PanelFeature[] = scan.features.map(feature => {
+    const repos: PanelRepo[] = feature.repos.map(repo => ({
+      name: repo.name,
+      path: repo.path,
+      branch: repo.branch,
+      dirty: repo.dirty === true,
+    }))
+    const docs: PanelDoc[] = []
+    for (const path of feature.docs) {
+      const doc = classifyDoc(settings, path)
+      if (doc !== undefined) docs.push(doc)
+    }
+    return { name: feature.name, dir: feature.dir, repos, docs }
+  })
+  const value: PanelSnapshot = {
+    root,
+    features,
+    legacy: scan.legacy,
+    warnings: scan.warnings,
+    boundFeature: '',
+    boundRepo: '',
+    scannedAt: new Date().toISOString(),
+    truncated: scan.warnings.some(warning => warning.includes('truncated')),
+  }
+  cache.set(root, { at: Date.now(), value })
+  return value
+}
+
+/**
+ * Forget cached snapshots, so a tool that changes the tree shows up at once.
+ * @param root - project root, or every root when omitted.
+ */
+export function invalidatePanel(root?: string): void {
+  if (root === undefined) cache.clear()
+  else cache.delete(root)
+}
+
+/**
+ * Read one document the panel requested.
+ *
+ * Only Markdown files under `<root>/<feature>/<docsDir>/` are readable, the
+ * resolved path must stay under that directory, and the response is bounded.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param feature - feature directory name.
+ * @param relativePath - path relative to the feature directory.
+ * @returns the bounded document text.
+ * @throws when the path is outside the docs directory or unreadable.
+ */
+export async function readPanelDocument(
+  root: string,
+  settings: WorkbenchSettings,
+  feature: string,
+  relativePath: string,
+): Promise<PanelDocument> {
+  const name = requireFeatureName(feature)
+  const normalized = String(relativePath).split('/').join(sep)
+  if (normalized === '' || normalized.split(sep).includes('..') || !normalized.endsWith('.md')) {
+    throw new Error('文档路径必须是 docs 目录下的 .md 文件')
+  }
+  if (!normalized.startsWith(`${settings.docsDir}${sep}`)) {
+    throw new Error(`文档路径必须在 ${settings.docsDir}/ 下`)
+  }
+  const docsDir = join(root, name, settings.docsDir)
+  if (!(await isDirectory(docsDir))) throw new Error(`文档目录不存在：${docsDir}`)
+  const canonicalDocs = await canonicalPath(docsDir)
+  const target = join(canonicalDocs, normalized.slice(settings.docsDir.length + 1))
+  const canonicalTarget = await canonicalPath(target)
+  const inside = relative(canonicalDocs, canonicalTarget)
+  if (inside === '' || inside.startsWith('..') || inside.split(sep).includes('..')) {
+    throw new Error('文档路径越界')
+  }
+  const info = await stat(canonicalTarget)
+  if (!info.isFile()) throw new Error('文档路径不是普通文件')
+  const truncated = info.size > MAX_DOCUMENT_BYTES
+  const buffer = await readFile(canonicalTarget)
+  const text = buffer.subarray(0, truncated ? MAX_DOCUMENT_BYTES : buffer.length).toString('utf8')
+  return { path: normalized.split(sep).join('/'), text, bytes: info.size, truncated }
+}

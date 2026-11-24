@@ -1,0 +1,19 @@
+# 特性工作台挂载层：一个需求一个目录，目录下按仓库名放各自的工作树，文档统一进 docs/。
+# 所有字段都有默认值；也可以在「设置 → 需求工作台」里改，保存后由 profile patch 覆盖本行。
+# Gitee token 不在这里：它存在系统凭据（ref GITEE_TOKEN），由设置页写入。
+- insert:
+    - id: feature-workbench
+      name: 'dsh-feature-workbench'
+      config:
+        # 特性目录的父目录（绝对路径）。'' = 使用 Session 打开时所在的项目目录。
+        root: ''
+        # 默认分支前缀：feat-dcu-mlu -> feat/dcu-mlu，fix-xxx -> fix/xxx。
+        branchPrefix: 'feat'
+        # 每个特性内部的文档目录名。
+        docsDir: 'docs'
+        # 是否向所有 Agent 注入一段约定（工作树布局 + 文档目录规范）。
+        promptSection: true
+        # feature_worktree_create 创建后是否自动切到第一个工作树。
+        autoEnter: false
+        # 每条 git 命令的超时时间（毫秒）。
+        gitTimeoutMs: 120000

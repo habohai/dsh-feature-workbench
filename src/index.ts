@@ -1,0 +1,67 @@
+/**
+ * Feature workbench: one directory per requirement, one worktree per repository.
+ *
+ * The bundle is Host-only and imports no DSH package, so a locally linked
+ * install resolves with plain Node resolution from its own directory.
+ */
+
+import { normalizeConfig } from './config.js'
+import type { WorkbenchContext } from './dsh.js'
+import { registerWorkbenchRoutes } from './routes.js'
+import { registerSettingsRoutes } from './settings-routes.js'
+import { registerMigrationTool, registerTools } from './tools.js'
+
+/** Cordis plugin name. */
+export const name = 'feature-workbench'
+
+/** Services the plugin needs before it activates. */
+export const inject = ['tools', 'workingDirectory', 'systemPrompt'] as const
+
+/** Deployment-wide convention paragraph added to every agent's system prompt. */
+const PROMPT_SECTION = `Feature workspaces: give each requirement one directory under the session project, \
+<feature>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
+such as <repository>-<feature> or a new folder per branch. Create one with feature_worktree_create, find an \
+existing workspace or a legacy worktree with feature_worktree_list, and fold a scattered checkout into a feature \
+with feature_worktree_adopt.
+Feature documents live in <feature>/docs: prd.md and design.md at the top, per-PR review findings in \
+pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \
+Write them with feature_docs_write, giving each reviewer agent its own author label, so later bug work can read \
+the questions that were raised on the PR.`
+
+/**
+ * Register the tools and the convention paragraph.
+ * @param ctx - plugin context carrying the tool, directory, and prompt services.
+ * @param config - loader row configuration.
+ */
+export function apply(ctx: WorkbenchContext, config?: unknown): void {
+  const settings = normalizeConfig(config)
+  registerTools(ctx, settings)
+  // Both route groups need Host services that headless profiles do not provide,
+  // so each lives in a child plugin that waits for them. Declaring `inject` is
+  // mandatory: an undeclared service reads as undefined and the route would
+  // vanish silently, leaving the panel with a 404. They are separate rows
+  // because settings also needs the config editor and credentials, and a
+  // profile without those should still get the read-only panel.
+  const registerMigration = (scoped: WorkbenchContext): void => {
+    if (scoped.agents === undefined) return
+    registerMigrationTool(scoped, settings, scoped.agents)
+  }
+  const registerPanel = (scoped: WorkbenchContext): void => registerWorkbenchRoutes(scoped, settings)
+  const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
+    ctx.inject(['webServer', 'sessions', 'workingDirectory'], registerPanel)
+    ctx.inject(['webServer', 'sessions', 'configEditor', 'credentials'], registerSettings)
+  } else {
+    registerMigration(ctx)
+    registerPanel(ctx)
+    registerSettings(ctx)
+  }
+  if (settings.promptSection) {
+    ctx.systemPrompt.section({
+      name: 'feature-workbench:conventions',
+      order: 950,
+      text: PROMPT_SECTION,
+    })
+  }
+}

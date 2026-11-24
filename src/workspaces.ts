@@ -1,0 +1,586 @@
+/**
+ * Feature workspace operations: create, list, remove, and adopt worktrees.
+ *
+ * One requirement gets one directory. Inside it each repository keeps its own
+ * name, so `<project>/feat-dcu-mlu/taichu-info` is the `feat/dcu-mlu` branch of
+ * `taichu-info` and nothing is a sibling of the project root.
+ */
+
+import type { Dirent } from 'node:fs'
+import { mkdir, readdir, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, relative, sep } from 'node:path'
+import type { WorkbenchSettings } from './config.js'
+import type { WorkbenchContext, ToolRunContext } from './dsh.js'
+import { ensureDocsTree, describeFeatureRepos, listDocs, syncFeatureIndex } from './docs.js'
+import { boundFeatureOf } from './bound.js'
+import {
+  branchExists,
+  canonicalPath,
+  currentBranch,
+  git,
+  isDirectory,
+  pathExists,
+  repositoryRoot,
+  worktreeEntries,
+} from './git.js'
+import { branchForFeature, featurePath, requireFeatureName, requireRepositoryName } from './layout.js'
+
+/** Upper bound on repositories per feature request. */
+const MAX_REPOS = 20
+
+/** Timeout for a first clone: much larger than an ordinary Git call. */
+const CLONE_TIMEOUT_MS = 600_000
+
+/** Schemes a `source` may use to name a remote instead of a local checkout. */
+const REMOTE_URL_PATTERN = /^(?:https?|ssh|git|file):\/\//iu
+/** SCP-style remote, such as `git@host:owner/repo.git`. */
+const SCP_URL_PATTERN = /^[\w.-]+@[\w.-]+:/u
+
+/**
+ * Whether a source string names a remote rather than a local checkout.
+ * @param value - `repos[].source`.
+ * @returns whether it looks like a Git URL.
+ */
+export function isRemoteSource(value: string): boolean {
+  return REMOTE_URL_PATTERN.test(value) || SCP_URL_PATTERN.test(value)
+}
+
+/**
+ * Derive a repository name from a remote URL.
+ * @param url - Git URL.
+ * @returns a safe directory name, or undefined when the URL has no usable tail.
+ */
+export function nameFromRemote(url: string): string | undefined {
+  const cleaned = url.trim().replace(/\/+$/u, '').replace(/\.git$/u, '')
+  const tail = cleaned.split(/[/:]/u).pop() ?? ''
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tail) ? tail : undefined
+}
+
+/** One repository requested by `feature_worktree_create`. */
+export interface RepoSpecInput {
+  name: string
+  source?: string
+  branch?: string
+  base?: string
+}
+
+/** Normalized repository request. */
+export interface RepoSpec {
+  name: string
+  source?: string
+  branch?: string
+  base?: string
+}
+
+/** Arguments of `feature_worktree_create`. */
+export interface CreateArgs {
+  feature: string
+  repos: RepoSpecInput[]
+  enter?: string
+  docs?: boolean
+}
+
+/** Per-repository outcome of a create call. */
+export interface RepoOutcome {
+  name: string
+  status: 'created' | 'attached' | 'exists' | 'failed'
+  path: string
+  branch: string
+  source: string
+  error?: string
+}
+
+/** Result of `feature_worktree_create`. */
+export interface CreateResult {
+  ok: boolean
+  root: string
+  feature: string
+  featureDir: string
+  featureFile: string
+  repos: RepoOutcome[]
+  docs: { dir: string; files: string[] }
+  entered: string
+  warnings: string[]
+}
+
+/** One listed repository. */
+export interface ListedRepo {
+  name: string
+  path: string
+  branch: string
+  dirty?: boolean
+}
+
+/** One listed feature workspace. */
+export interface ListedFeature {
+  name: string
+  dir: string
+  repos: ListedRepo[]
+  docs: string[]
+}
+
+/** A worktree still parked directly in the project root. */
+export interface LegacyWorktree {
+  repo: string
+  path: string
+  branch: string
+}
+
+/** Result of `feature_worktree_list`. */
+export interface ListResult {
+  root: string
+  features: ListedFeature[]
+  legacy: LegacyWorktree[]
+  warnings: string[]
+}
+
+/** Result of `feature_worktree_remove`. */
+export interface RemoveResult {
+  ok: boolean
+  feature: string
+  repo: string
+  path: string
+  branch: string
+  removed: boolean
+  branchDeleted: boolean
+  message: string
+}
+
+/** Result of `feature_worktree_adopt`. */
+export interface AdoptResult {
+  ok: boolean
+  feature: string
+  repo: string
+  from: string
+  to: string
+  branch: string
+  message: string
+}
+
+/**
+ * Resolve the project directory that hosts feature directories.
+ * @param ctx - plugin context carrying the working-directory service.
+ * @param settings - normalized plugin settings.
+ * @param exec - tool execution context supplying the calling Session.
+ * @returns the canonical project root.
+ * @throws when neither the configuration nor the Session supplies a directory.
+ */
+export async function resolveRoot(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+): Promise<string> {
+  if (settings.root !== '') {
+    const configured = await canonicalPath(settings.root)
+    if (!(await isDirectory(configured))) {
+      throw new Error(`feature-workbench: config.root is not a directory: ${configured}`)
+    }
+    return configured
+  }
+  const opened = exec.agent?.session.header.cwd
+  if (typeof opened === 'string' && opened !== '' && (await isDirectory(opened))) {
+    return canonicalPath(opened)
+  }
+  if (exec.agent !== undefined) {
+    const current = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+    if (await isDirectory(current)) return canonicalPath(current)
+  }
+  throw new Error('feature-workbench: cannot resolve the session project directory; set config.root to the project path')
+}
+
+/**
+ * Validate the repository list of a create call.
+ * @param input - model-supplied array.
+ * @returns normalized repository specifications.
+ */
+function normalizeRepoSpecs(input: unknown): RepoSpec[] {
+  if (!Array.isArray(input) || input.length === 0) {
+    throw new Error('repos must be a non-empty array, for example [{ "name": "taichu-info" }]')
+  }
+  if (input.length > MAX_REPOS) {
+    throw new Error(`repos supports at most ${MAX_REPOS} repositories per call (got ${input.length})`)
+  }
+  return input.map((raw: unknown, index: number) => {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(`repos[${index}] must be an object with a name and optional source, branch, and base`)
+    }
+    const entry = raw as Record<string, unknown>
+    const optional = (field: string): string | undefined => {
+      const value = entry[field]
+      if (value === undefined || value === null) return undefined
+      if (typeof value !== 'string') throw new Error(`repos[${index}].${field} must be a string`)
+      return value.trim() === '' ? undefined : value.trim()
+    }
+    const source = optional('source')
+    // A remote URL may stand in for `name`: the checkout directory takes the
+    // repository name from the URL tail.
+    const rawName = entry.name
+    const name = typeof rawName === 'string' && rawName.trim() !== ''
+      ? requireRepositoryName(rawName)
+      : source !== undefined && isRemoteSource(source)
+        ? nameFromRemote(source)
+        : undefined
+    if (name === undefined) {
+      throw new Error(`repos[${index}] needs a name, or a remote source URL to derive it from`)
+    }
+    return { name, source, branch: optional('branch'), base: optional('base') }
+  })
+}
+
+/**
+ * Create (or reuse) one repository's worktree inside a feature directory.
+ * @param request - feature context and repository specification.
+ * @returns the per-repository result row.
+ */
+async function ensureRepoWorktree(request: {
+  feature: string
+  featureDir: string
+  root: string
+  settings: WorkbenchSettings
+  spec: RepoSpec
+  exec: ToolRunContext
+}): Promise<RepoOutcome> {
+  const { feature, featureDir, root, settings, spec, exec } = request
+  const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
+  const target = join(featureDir, spec.name)
+  let source: string
+  let repository: string | undefined
+  if (spec.source !== undefined && isRemoteSource(spec.source)) {
+    // A remote source means "this repository", not "this checkout": reuse the
+    // project-level clone when it exists, otherwise clone it there first.
+    source = await canonicalPath(join(root, spec.name))
+    if (!(await pathExists(source))) {
+      const clone = await git(['clone', spec.source, source], {
+        signal: exec.signal,
+        timeoutMs: Math.max(settings.gitTimeoutMs, CLONE_TIMEOUT_MS),
+        allowFailure: true,
+      })
+      if (!clone.ok) throw new Error(`clone failed: ${clone.detail}`)
+    }
+    repository = await repositoryRoot(source, options)
+    if (repository === undefined) throw new Error(`${source} is not a Git repository after clone`)
+  } else {
+    source = await canonicalPath(spec.source ?? join(root, spec.name))
+    if (!(await pathExists(source))) {
+      throw new Error(`main checkout not found: ${source}; pass repos[].source (a path or a Git URL)`)
+    }
+    repository = await repositoryRoot(source, options)
+    if (repository === undefined) throw new Error(`${source} is not a Git repository`)
+  }
+  const branch = spec.branch ?? branchForFeature(feature, settings.branchPrefix)
+  const registered = await worktreeEntries(repository, options)
+  const canonicalTarget = await canonicalPath(target)
+  for (const entry of registered) {
+    if (await canonicalPath(entry.path) !== canonicalTarget) continue
+    return {
+      name: spec.name,
+      status: 'exists',
+      path: entry.path,
+      branch: entry.branch === '' ? branch : entry.branch,
+      source: repository,
+    }
+  }
+  if (await pathExists(target)) {
+    throw new Error(`directory already exists but is not a registered worktree of ${repository}: ${target}`)
+  }
+  if (await branchExists(repository, branch, options)) {
+    await git(['-C', repository, 'worktree', 'add', target, branch], options)
+    return { name: spec.name, status: 'attached', path: target, branch, source: repository }
+  }
+  await git(['-C', repository, 'worktree', 'add', '-b', branch, target, spec.base ?? 'HEAD'], options)
+  return { name: spec.name, status: 'created', path: target, branch, source: repository }
+}
+
+/**
+ * Create a feature workspace and every requested worktree.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param exec - tool execution context.
+ * @param args - feature, repos, optional enter and docs flags.
+ * @returns paths, branches, per-repository status, docs, and the index path.
+ */
+export async function createFeature(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+  args: CreateArgs,
+): Promise<CreateResult> {
+  const feature = requireFeatureName(args.feature)
+  const specs = normalizeRepoSpecs(args.repos)
+  const root = await resolveRoot(ctx, settings, exec)
+  const featureDir = featurePath(root, feature)
+  const warnings: string[] = []
+  await mkdir(featureDir, { recursive: true })
+  const rootIsCheckout = await repositoryRoot(root, {
+    signal: exec.signal,
+    timeoutMs: settings.gitTimeoutMs,
+  }) === root
+  if (rootIsCheckout && !(await pathExists(join(featureDir, '.gitignore')))) {
+    // The project root is itself a checkout: keep feature worktrees out of its index.
+    await writeFile(join(featureDir, '.gitignore'), '*\n', 'utf8')
+  }
+  const repos: RepoOutcome[] = []
+  for (const spec of specs) {
+    try {
+      repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec }))
+    } catch (error) {
+      repos.push({
+        name: spec.name,
+        status: 'failed',
+        path: join(featureDir, spec.name),
+        branch: spec.branch ?? branchForFeature(feature, settings.branchPrefix),
+        source: spec.source ?? join(root, spec.name),
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+  if (args.docs !== false) await ensureDocsTree(featureDir, settings, feature)
+  const index = await syncFeatureIndex(featureDir, settings, feature, {
+    signal: exec.signal,
+    timeoutMs: settings.gitTimeoutMs,
+  })
+  let entered = ''
+  const requested = typeof args.enter === 'string' && args.enter.trim() !== '' ? args.enter.trim() : ''
+  const enterName = requested !== ''
+    ? requireRepositoryName(requested)
+    : (settings.autoEnter ? repos.find(row => row.status !== 'failed')?.name : undefined)
+  if (enterName === undefined && settings.autoEnter === false && repos.some(row => row.status !== 'failed')) {
+    warnings.push('本会话工作区尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
+  }
+  if (enterName !== undefined) {
+    const row = repos.find(candidate => candidate.name === enterName)
+    if (row === undefined || row.status === 'failed') {
+      warnings.push(`cannot enter ${enterName}: no usable worktree in this feature`)
+    } else if (exec.agent !== undefined) {
+      entered = await ctx.workingDirectory.set(exec.agent, row.path, exec.signal)
+    } else {
+      warnings.push(`cannot enter ${enterName}: this call has no agent Session`)
+    }
+  }
+  return {
+    ok: repos.every(row => row.status !== 'failed'),
+    root,
+    feature,
+    featureDir,
+    featureFile: index.path,
+    repos,
+    docs: { dir: join(featureDir, settings.docsDir), files: index.docs },
+    entered,
+    warnings,
+  }
+}
+
+/** Options for a project scan. */
+export interface ScanOptions {
+  includeStatus?: boolean
+  signal?: AbortSignal
+}
+
+/** Feature workspaces and stray worktrees found under one project root. */
+export interface ScanResult {
+  features: ListedFeature[]
+  legacy: LegacyWorktree[]
+  warnings: string[]
+}
+
+/**
+ * Scan one project root for feature workspaces and stray worktrees.
+ *
+ * A directory counts as a feature workspace when it has the `FEATURE.md` index
+ * this bundle writes or when it already groups Git worktrees. A worktree counts
+ * as legacy when it is registered by a main checkout in the root but sits
+ * directly in the root instead of inside a feature directory.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param options - cancellation, timeout, and whether to include dirty state.
+ * @returns features, legacy worktrees, and warnings.
+ */
+export async function scanProject(
+  root: string,
+  settings: WorkbenchSettings,
+  options: ScanOptions = {},
+): Promise<ScanResult> {
+  const describe = {
+    signal: options.signal,
+    timeoutMs: settings.gitTimeoutMs,
+    includeStatus: options.includeStatus === true,
+  }
+  const warnings: string[] = []
+  let entries: Dirent[]
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    entries = []
+  }
+  const names = entries
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map(entry => entry.name)
+    .sort()
+  const features: ListedFeature[] = []
+  for (const name of names.slice(0, 100)) {
+    const dir = join(root, name)
+    const repos = await describeFeatureRepos(dir, settings, describe)
+    const marked = await pathExists(join(dir, 'FEATURE.md'))
+    if (!marked && repos.length === 0) continue
+    const docs = await listDocs(dir, settings)
+    features.push({
+      name,
+      dir,
+      repos: repos.map(repo => {
+        const row: ListedRepo = { name: repo.name, path: repo.path, branch: repo.branch }
+        if (repo.dirty !== undefined) row.dirty = repo.dirty
+        return row
+      }),
+      docs,
+    })
+  }
+  const featureNames = new Set(features.map(feature => feature.name))
+  const legacy: LegacyWorktree[] = []
+  for (const entry of entries) {
+    if (legacy.length >= 100) break
+    if (!entry.isDirectory() || entry.name.startsWith('.') || featureNames.has(entry.name)) continue
+    const dir = join(root, entry.name)
+    const top = await repositoryRoot(dir, describe)
+    if (top === undefined || top !== await canonicalPath(dir)) continue
+    const worktrees = await worktreeEntries(dir, describe)
+    const main = worktrees[0]
+    if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) continue
+    for (const worktree of worktrees.slice(1)) {
+      if (legacy.length >= 100) break
+      if (dirname(await canonicalPath(worktree.path)) !== root) continue
+      legacy.push({ repo: entry.name, path: worktree.path, branch: worktree.branch })
+    }
+  }
+  if (legacy.length >= 100) warnings.push('legacy list truncated at 100 entries')
+  return { features, legacy, warnings }
+}
+
+/**
+ * List feature workspaces and any worktree still parked directly in the project.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param exec - tool execution context.
+ * @param args - optional feature filter and dirty-state flag.
+ * @returns features, legacy worktrees, and warnings.
+ */
+export async function listFeatures(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+  args: { feature?: string; status?: boolean; scope?: 'project' | 'session' },
+): Promise<ListResult> {
+  const root = await resolveRoot(ctx, settings, exec)
+  const scan = await scanProject(root, settings, {
+    signal: exec.signal,
+    includeStatus: args.status === true,
+  })
+  if (args.scope === 'session') {
+    const bound = await boundFeatureOf(ctx, root, exec.agent)
+    if (bound === undefined) {
+      return { root, features: [], legacy: [], warnings: ['本会话未绑定工作区：当前目录不在任何需求目录内'] }
+    }
+    const feature = scan.features.find(candidate => candidate.name === bound)
+    return {
+      root,
+      features: feature === undefined ? [] : [feature],
+      legacy: [],
+      warnings: feature === undefined ? [`本会话绑定在 ${bound}，但该目录没有可读取的工作树`] : scan.warnings,
+    }
+  }
+  if (args.feature === undefined || args.feature === null) return { root, ...scan }
+  const filter = requireFeatureName(args.feature)
+  const feature = scan.features.find(candidate => candidate.name === filter)
+  if (feature === undefined) throw new Error(`no feature workspace at ${join(root, filter)}`)
+  return { root, features: [feature], legacy: [], warnings: scan.warnings }
+}
+
+/**
+ * Remove one worktree from a feature workspace.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param exec - tool execution context.
+ * @param args - feature, repository, force, and deleteBranch flags.
+ * @returns whether the worktree and branch were removed.
+ */
+export async function removeWorktree(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+  args: { feature: string; repo: string; force?: boolean; deleteBranch?: boolean },
+): Promise<RemoveResult> {
+  const feature = requireFeatureName(args.feature)
+  const repo = requireRepositoryName(args.repo)
+  const root = await resolveRoot(ctx, settings, exec)
+  const featureDir = featurePath(root, feature)
+  const target = join(featureDir, repo)
+  const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
+  if (!(await pathExists(target))) throw new Error(`worktree not found: ${target}`)
+  const top = await repositoryRoot(target, options)
+  if (top === undefined || top !== await canonicalPath(target)) {
+    throw new Error(`not a Git worktree root: ${target}`)
+  }
+  const entries = await worktreeEntries(target, options)
+  const main = entries[0]
+  if (main === undefined || await canonicalPath(main.path) === await canonicalPath(target)) {
+    throw new Error(`${target} is the main checkout, not a feature worktree; refusing to remove it`)
+  }
+  const branch = entries.find(entry => entry.path === target)?.branch ?? await currentBranch(target, options)
+  const command = ['-C', main.path, 'worktree', 'remove']
+  if (args.force === true) command.push('--force')
+  command.push(target)
+  const removal = await git(command, { ...options, allowFailure: true })
+  if (!removal.ok) {
+    return { ok: false, feature, repo, path: target, branch, removed: false, branchDeleted: false, message: removal.detail }
+  }
+  let branchDeleted = false
+  let message = ''
+  if (args.deleteBranch === true && branch !== '') {
+    const deletion = await git(['-C', main.path, 'branch', '-D', branch], { ...options, allowFailure: true })
+    branchDeleted = deletion.ok
+    if (!deletion.ok) message = deletion.detail
+  }
+  await syncFeatureIndex(featureDir, settings, feature, options)
+  return { ok: true, feature, repo, path: target, branch, removed: true, branchDeleted, message }
+}
+
+/**
+ * Move an existing worktree into a feature workspace.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param exec - tool execution context.
+ * @param args - feature, existing path, and optional repository name.
+ * @returns source, destination, and branch.
+ */
+export async function adoptWorktree(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+  args: { feature: string; path: string; repo?: string },
+): Promise<AdoptResult> {
+  const feature = requireFeatureName(args.feature)
+  const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
+  if (rawPath === '') throw new Error('path is required: the existing worktree directory to move')
+  const from = await canonicalPath(rawPath)
+  if (!(await pathExists(from))) throw new Error(`worktree not found: ${from}`)
+  const repo = requireRepositoryName(
+    typeof args.repo === 'string' && args.repo.trim() !== '' ? args.repo : basename(from),
+  )
+  const root = await resolveRoot(ctx, settings, exec)
+  const featureDir = featurePath(root, feature)
+  const to = join(featureDir, repo)
+  if (await pathExists(to)) throw new Error(`destination already exists: ${to}`)
+  const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
+  const top = await repositoryRoot(from, options)
+  if (top === undefined || top !== from) throw new Error(`not a Git worktree root: ${from}`)
+  const entries = await worktreeEntries(from, options)
+  const main = entries[0]
+  if (main === undefined || await canonicalPath(main.path) === from) {
+    throw new Error(`${from} is a main checkout, not a linked worktree; refusing to move it`)
+  }
+  const branch = entries.find(entry => entry.path === from)?.branch ?? await currentBranch(from, options)
+  await mkdir(featureDir, { recursive: true })
+  await git(['-C', main.path, 'worktree', 'move', from, to], options)
+  await ensureDocsTree(featureDir, settings, feature)
+  await syncFeatureIndex(featureDir, settings, feature, options)
+  return { ok: true, feature, repo, from, to, branch, message: '' }
+}

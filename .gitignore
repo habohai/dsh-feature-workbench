@@ -1,0 +1,6 @@
+node_modules/
+.test-build/
+lib/
+*.tsbuildinfo
+.icon-review/
+.DS_Store
