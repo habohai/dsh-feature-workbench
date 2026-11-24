@@ -1896,7 +1896,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {snapshot !== undefined && snapshot.scannedAt !== '' && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}
-            {snapshot.pluginVersion === undefined || snapshot.pluginVersion === '' ? '' : ` · Host ${snapshot.pluginVersion}`}
+            {snapshot.pluginVersion === undefined || snapshot.pluginVersion === '' ? '' : ` · 插件 ${snapshot.pluginVersion}`}
             {snapshot.truncated ? ' · 结果已截断' : ''}
           </div>
         )}
