@@ -915,6 +915,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [slots, setSlots] = useState<Record<string, string>>({})
   const [bases, setBases] = useState<Record<string, string>>({})
   const [releases, setReleases] = useState<Record<string, boolean>>({})
+  const [customBranch, setCustomBranch] = useState<Record<string, boolean>>({})
   const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
@@ -946,7 +947,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     return repo.currentBranch ?? repo.defaultBranch ?? 'HEAD'
   }
   const branchOptions = (repo: LocalRepository): BranchOption[] => {
-    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}`, hint: '新分支' }]
+    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}` }]
     if (repo.currentBranch !== undefined) options.push({ value: repo.currentBranch, label: repo.currentBranch, hint: '当前' })
     if (repo.defaultBranch !== undefined && repo.defaultBranch !== repo.currentBranch) {
       options.push({ value: repo.defaultBranch, label: repo.defaultBranch, hint: '主干' })
@@ -954,6 +955,18 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     for (const branch of repo.branches ?? []) {
       if (branch === repo.currentBranch || branch === repo.defaultBranch) continue
       options.push({ value: branch, label: branch, hint: branch.startsWith('origin/') ? '远端' : '本地' })
+    }
+    return options
+  }
+  const devBranchOptions = (repo: LocalRepository): BranchOption[] => {
+    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}` }]
+    for (const branch of repo.branches ?? []) {
+      if (branch.startsWith('origin/')) continue
+      options.push({
+        value: branch,
+        label: branch,
+        hint: branch === repo.currentBranch ? '主检出' : '本地',
+      })
     }
     return options
   }
@@ -1197,21 +1210,43 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   text="开发分支"
                   hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '使用已有本地分支' : '新建分支'}
                 >
-                  <input
-                    type="text"
-                    list={`wb-branches-${key}`}
-                    value={branch === '' ? autoBranch : branch}
-                    onChange={event => {
-                      const next = event.target.value.trim()
-                      setBranches(current => ({ ...current, [key]: next === autoBranch ? '' : event.target.value }))
-                    }}
-                    style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO }}
-                  />
-                  <datalist id={`wb-branches-${key}`}>
-                    {(repo.branches ?? [])
-                      .filter(name => !name.startsWith('origin/'))
-                      .map(name => <option key={name} value={name} />)}
-                  </datalist>
+                  {customBranch[key] === true ? (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        value={branch}
+                        placeholder={autoBranch}
+                        onChange={event => setBranches(current => ({ ...current, [key]: event.target.value }))}
+                        style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO, flex: '1 1 auto' }}
+                      />
+                      <button
+                        type="button"
+                        style={ghostButton()}
+                        onClick={() => setCustomBranch(current => ({ ...current, [key]: false }))}
+                      >
+                        选已有
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+                        <SearchSelect
+                          value={branch}
+                          options={devBranchOptions(repo)}
+                          placeholder={`自动新建 ${autoBranch}`}
+                          onChange={value => setBranches(current => ({ ...current, [key]: value }))}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        style={ghostButton()}
+                        title="输入一个不存在的分支名，从起始分支新建"
+                        onClick={() => setCustomBranch(current => ({ ...current, [key]: true }))}
+                      >
+                        自定义
+                      </button>
+                    </div>
+                  )}
                 </FormLabel>
                 {branch !== '' && branch === repo.currentBranch && (
                   <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>

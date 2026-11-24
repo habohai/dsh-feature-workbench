@@ -77,7 +77,7 @@ test('the panel renders and opens the create form', async () => {
         dirty: false,
         currentBranch: 'main',
         defaultBranch: 'main',
-        branches: ['feat/some-long-feature', 'origin/main'],
+        branches: ['main', 'feat/some-long-feature', 'origin/main'],
       }])
     }
     if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, features: [], notes: [], scannedAt: '' })
@@ -176,34 +176,43 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /选择仓库|已选/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    // Selecting a repository reveals its editor in the "已选" section; the
-    // branch list there is searchable.
+    // Selecting a repository reveals its editor; the development branch is a
+    // searchable picker whose list includes the checkout's existing branches.
     const repoLabel = [...container.querySelectorAll('label')]
       .find(label => label.textContent?.includes('taichu-info'))
     assert.ok(repoLabel !== undefined, 'repository row present')
     const repoCheckbox = repoLabel.querySelector('input[type="checkbox"]')
     repoCheckbox.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    // 开发分支：预填自动分支名；起始分支是可搜索下拉，只接受列表里的值。
-    const branchInputs = [...container.querySelectorAll('input')]
-      .filter(input => input.value?.startsWith('feat/'))
-    assert.ok(branchInputs.length > 0, '开发分支已预填自动分支名')
-    const baseButton = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('主干'))
-    assert.ok(baseButton !== undefined, '起始分支下拉存在')
-    baseButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
-    await new Promise(resolveNext => setTimeout(resolveNext, 40))
+
+    const branchTrigger = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('自动新建'))
+    assert.ok(branchTrigger !== undefined, 'branch picker present')
+    branchTrigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
     const search = [...container.querySelectorAll('input')]
       .find(input => input.placeholder === '搜索分支…')
-    assert.ok(search !== undefined, '起始分支支持搜索')
-    search.value = 'long'
+    assert.ok(search !== undefined, 'branch search opened')
+    search.value = 'some-long'
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
-    await new Promise(resolveNext => setTimeout(resolveNext, 40))
-    const option = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('feat/some-long-feature'))
-    assert.ok(option !== undefined, '过滤后的分支选项存在')
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    assert.ok(option !== undefined, 'existing branch listed')
     option.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    assert.equal(search.isConnected, false, 'picker closed after choosing')
+    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    assert.ok(reassigned !== undefined, 'chosen branch shown on the trigger')
+
+    // Choosing the branch the main checkout holds offers the release option.
+    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    reopened.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    const mainOption = [...container.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('main'))
+    assert.ok(mainOption !== undefined, 'current branch listed')
+    mainOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    assert.match(container.textContent, /主检出占用/u)
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
 
