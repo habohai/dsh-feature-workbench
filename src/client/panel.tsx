@@ -412,6 +412,7 @@ function FeatureCard(props: {
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
+  const [copiedPath, setCopiedPath] = useState(false)
   const groups = useMemo(() => groupDocs(feature.docs), [feature.docs])
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
@@ -482,6 +483,29 @@ function FeatureCard(props: {
                 {badge}
               </span>
             )}
+          </button>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 18, minWidth: 0 }}>
+          <span
+            title={feature.dir}
+            style={{ fontFamily: MONO, fontSize: 10, color: TOKEN.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}
+          >
+            {feature.dir}
+          </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            title="复制 Workspace 目录"
+            onClick={() => {
+              const write = navigator.clipboard?.writeText(feature.dir)
+              if (write === undefined) return
+              write.then(() => {
+                setCopiedPath(true)
+                window.setTimeout(() => setCopiedPath(false), 1500)
+              }, () => undefined)
+            }}
+          >
+            {copiedPath ? '已复制' : '复制路径'}
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
