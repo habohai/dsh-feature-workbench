@@ -47,6 +47,8 @@ export interface MigrateArgs {
   groups?: MigrationGroup[]
   /** Restrict the migration to these legacy worktrees (directory name or absolute path). */
   paths?: string[]
+  /** Put every migrated worktree into this feature, keeping each branch as it is. */
+  feature?: string
 }
 
 /** One planned or executed migration. */
@@ -57,7 +59,7 @@ export interface MigrateRow {
   to: string
   branch: string
   /** Where the feature name came from, so a dry run can be reviewed. */
-  inferred: 'branch' | 'directory' | 'group' | 'unknown'
+  inferred: 'branch' | 'directory' | 'group' | 'argument' | 'unknown'
   /** Live Sessions whose cwd would move with the worktree. */
   sessions: string[]
   skip: boolean
@@ -252,6 +254,7 @@ export async function migrateLegacyWorktrees(
   // `paths` restricts the migration set: an omitted path keeps every legacy
   // worktree, an empty list selects none. Both the directory name and the
   // canonical absolute path are accepted.
+  const forced = args.feature === undefined || args.feature.trim() === '' ? undefined : requireFeatureName(args.feature)
   const wanted = args.paths === undefined ? undefined : new Set(args.paths.map(entry => entry.trim()).filter(entry => entry !== ''))
   const matched = new Set<string>()
   for (const item of scan.legacy) {
@@ -264,8 +267,8 @@ export async function migrateLegacyWorktrees(
       matched.add(hit)
     }
     const grouped = manual.get(item.path) ?? manual.get(from) ?? manual.get(directoryName)
-    let feature = grouped
-    let inferred: MigrateRow['inferred'] = 'group'
+    let feature = forced ?? grouped
+    let inferred: MigrateRow['inferred'] = forced === undefined ? 'group' : 'argument'
     if (feature === undefined) {
       const guess = inferFeature(item.branch, item.repo, directoryName)
       feature = guess.feature

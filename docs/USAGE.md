@@ -7,6 +7,19 @@
 - 任意仓库行右侧的「绑定」：把这个会话的工作目录切到该工作树（等价于 `working_directory` 到该目录）。
 - 两个动作都走 Host 路由（`/create`、`/bind`），校验和工具完全一致，失败信息直接显示在面板里。
 
+## 同一需求、多个仓库分支不同
+
+一个需求目录里各仓库可以分别在不同分支：
+
+- 面板新建表单：已选仓库每个都有独立分支输入；
+- 工具：`repos[].branch` 按仓库传；
+- 存量工作树：`feature_worktree_migrate` 加 `feature` 把多个不同分支的工作树并进同一个需求目录，
+  分支不变；`paths` 限定范围，先 dry-run 看每个仓库的分支：
+
+```json
+{ "dryRun": true, "feature": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
+```
+
 ## 新建的安全性
 
 创建只补缺，不覆盖：

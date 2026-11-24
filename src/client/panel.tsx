@@ -413,7 +413,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [extra, setExtra] = useState('')
   const [feature, setFeature] = useState('')
-  const [branch, setBranch] = useState('')
+  const [branches, setBranches] = useState<Record<string, string>>({})
   const [enter, setEnter] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -432,7 +432,13 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
 
   const extraSources = extra.split('\n').map(line => line.trim()).filter(line => line !== '')
   const chosen = (repos ?? []).filter(repo => picked[repo.name] === true)
-  const total = chosen.length + extraSources.length
+  // Every entry carries its own branch: repositories of one requirement often
+  // live on different branches, so there is no meaningful "shared branch".
+  const entries = [
+    ...chosen.map(repo => ({ key: `local:${repo.name}`, label: repo.name, name: repo.name, source: repo.path })),
+    ...extraSources.map(source => ({ key: `src:${source}`, label: source, name: undefined, source })),
+  ]
+  const total = entries.length
 
   const submit = async (): Promise<void> => {
     if (feature.trim() === '') {
@@ -446,13 +452,16 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
     setBusy(true)
     setError(undefined)
     try {
-      const branchField = branch.trim() === '' ? {} : { branch: branch.trim() }
       await createWorkspace(sessionId, {
         feature: feature.trim(),
-        repos: [
-          ...chosen.map(repo => ({ name: repo.name, source: repo.path, ...branchField })),
-          ...extraSources.map(source => ({ source, ...branchField })),
-        ],
+        repos: entries.map(entry => {
+          const branch = (branches[entry.key] ?? '').trim()
+          return {
+            ...(entry.name === undefined ? {} : { name: entry.name }),
+            source: entry.source,
+            ...(branch === '' ? {} : { branch }),
+          }
+        }),
         enter,
       })
       onCreated()
@@ -522,15 +531,29 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
           onChange={event => setExtra(event.target.value)}
           style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
         />
-        {fieldRow('分支', '留空 = 自动新建 feat/<需求>', (
-          <input
-            type="text"
-            value={branch}
-            placeholder="feat/dcu-mlu（已有分支）"
-            onChange={event => setBranch(event.target.value)}
-            style={{ ...INPUT, maxWidth: 260 }}
-          />
-        ))}
+        {entries.length > 0 && (
+          <>
+            <div style={{ color: TOKEN.muted, fontSize: 11, margin: '8px 0 4px' }}>
+              已选 {entries.length} 个仓库：每个仓库可单独指定分支（留空 = 自动新建 feat/&lt;需求&gt;）
+            </div>
+            <div style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: 6 }}>
+              {entries.map(entry => (
+                <div key={entry.key} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '2px 0' }}>
+                  <span style={{ fontFamily: MONO, fontSize: 11.5, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.source}>
+                    {entry.label}
+                  </span>
+                  <input
+                    type="text"
+                    value={branches[entry.key] ?? ''}
+                    placeholder="自动 feat/<需求>"
+                    onChange={event => setBranches(current => ({ ...current, [entry.key]: event.target.value }))}
+                    style={{ ...INPUT, maxWidth: 220 }}
+                  />
+                </div>
+              ))}
+            </div>
+          </>
+        )}
         <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5, margin: '4px 0 8px' }}>
           <input type="checkbox" checked={enter} onChange={event => setEnter(event.target.checked)} />
           创建后进入第一个 worktree（绑定到本会话）

@@ -509,7 +509,7 @@ function renderMigrate(value: MigrateResult): string {
   const lines = [`${value.dryRun ? '迁移计划（未执行）' : '迁移结果'} · 项目 ${value.root}`]
   if (value.rows.length === 0) lines.push('没有需要迁移的遗留工作树')
   for (const row of value.rows) {
-    const head = `${row.repo} → ${row.feature === '' ? '?' : row.feature}/${row.repo}`
+    const head = `${row.repo}${row.branch === '' ? '' : ` [${row.branch}]`} → ${row.feature === '' ? '?' : row.feature}/${row.repo}`
     if (row.skip) {
       lines.push(`skip ${row.from}: ${row.reason ?? '跳过'}`)
       continue
@@ -550,7 +550,8 @@ export function registerMigrationTool(
       + 'Feature names come from the branch when it has a feat/fix/chore kind, otherwise from the directory suffix; '
       + 'pass groups to overrule a row, for example when the branch is wt/monitor, and paths to migrate only the named '
       + 'legacy worktrees (an omitted paths migrates every legacy worktree under the root; groups only renames, it does '
-      + 'not narrow the set).',
+      + 'not narrow the set). Pass feature to gather repositories that sit on different branches into one requirement '
+      + 'directory; each worktree keeps its own branch.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -563,6 +564,10 @@ export function registerMigrationTool(
           type: 'array',
           description: 'Migrate only these legacy worktrees, by directory name or absolute path. Omit to migrate every legacy worktree; an empty list selects none.',
           items: { type: 'string' },
+        },
+        feature: {
+          type: 'string',
+          description: 'Put every migrated worktree into this feature directory, keeping each branch unchanged. Use it when several repositories of one requirement sit on different branches.',
         },
         groups: {
           type: 'array',
@@ -603,7 +608,7 @@ export function registerMigrationTool(
                 from: { type: 'string' },
                 to: { type: 'string' },
                 branch: { type: 'string' },
-                inferred: { type: 'string', enum: ['branch', 'directory', 'group', 'unknown'] },
+                inferred: { type: 'string', enum: ['branch', 'directory', 'group', 'argument', 'unknown'] },
                 sessions: { type: 'array', items: { type: 'string' } },
                 skip: { type: 'boolean' },
                 reason: { type: 'string' },

@@ -326,6 +326,27 @@ describe('feature workspace', () => {
     assert.equal((await stat(join(root, 'feat-x', 'taichu-info-api'))).isDirectory(), true)
   })
 
+  test('puts several repositories on different branches into one directory', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-info-api'))
+    await run('git', ['branch', 'feat/monitor-old'], { cwd: join(root, 'taichu-info') })
+    const built = install(root, {})
+
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-mix',
+      repos: [
+        { name: 'taichu-info', branch: 'feat/monitor-old' },
+        { name: 'taichu-info-api' },
+      ],
+    }, root)
+    assert.equal(created.ok, true)
+    assert.deepEqual(created.repos.map((repo: { status: string }) => repo.status), ['attached', 'created'])
+    assert.deepEqual(created.repos.map((repo: { branch: string }) => repo.branch), ['feat/monitor-old', 'feat/mix'])
+    assert.equal((await stat(join(root, 'feat-mix', 'taichu-info'))).isDirectory(), true)
+    assert.equal((await stat(join(root, 'feat-mix', 'taichu-info-api'))).isDirectory(), true)
+  })
+
   test('writes per-PR review documents and appends to them', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
@@ -767,6 +788,25 @@ describe('legacy migration', () => {
     }, root)
     assert.equal(blocked.rows[0].skip, true)
     assert.match(blocked.rows[0].reason, /已存在/u)
+  })
+
+  test('gathers different-branch worktrees into one feature', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repoA = await initRepo(join(root, 'taichu-infra'))
+    const repoB = await initRepo(join(root, 'taichu-infra-api'))
+    await run('git', ['worktree', 'add', '-b', 'feat/monitor', join(root, 'taichu-infra-monitor'), 'HEAD'], { cwd: repoA })
+    await run('git', ['worktree', 'add', '-b', 'feat/card-status', join(root, 'taichu-infra-api-card'), 'HEAD'], { cwd: repoB })
+    const built = install(root, {})
+
+    const plan = await call(built, 'feature_worktree_migrate', {
+      dryRun: true,
+      feature: 'feat-monitor',
+      paths: ['taichu-infra-monitor', 'taichu-infra-api-card'],
+    }, root)
+    assert.equal(plan.rows.length, 2)
+    assert.deepEqual(plan.rows.map((row: { feature: string }) => row.feature), ['feat-monitor', 'feat-monitor'])
+    assert.deepEqual(plan.rows.map((row: { branch: string }) => row.branch), ['feat/monitor', 'feat/card-status'])
+    assert.deepEqual(plan.rows.map((row: { inferred: string }) => row.inferred), ['argument', 'argument'])
   })
 
   test('paths narrows the migration to the named worktrees', { timeout: 60_000 }, async () => {

@@ -65,6 +65,21 @@ ai-platform/                        # Session 打开的项目目录
 - **本地没有检出时自动 clone 到 `<项目>/<仓库>`**，再在需求目录里建工作树；`name` 可省略，从 URL 尾部取；
 - clone 用 git 自己的凭据（SSH key / credential helper），插件**不会**把面板 token 塞进 URL——否则 token 会写进新仓库的 `.git/config`。
 
+## 多个仓库分支不同怎么办
+
+一个 Worktrees 目录本来就允许各仓库工作在不同的分支上——分支是按仓库存的，不是按需求存的：
+
+- **新建**：面板「＋ 新建」里每个已选仓库都有独立的「分支」输入（留空 = 自动 `feat/<需求>`，填已有分支 = 直接挂上去）；
+  工具调用同样按仓库传：`repos: [{ name: 'a', branch: 'feat/old' }, { name: 'b' }]`。
+- **已有的、散落在根目录的工作树分支不同**：用迁移把它们收进同一个需求目录，分支保持原样：
+
+```json
+{ "dryRun": true, "feature": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
+```
+
+`feature` 参数表示「都放进这个需求」，`paths` 限定只搬哪几个；dry-run 输出里每个仓库会带自己的分支。
+确认后再传 `dryRun: false`。单个仓库也可以继续用 `feature_worktree_adopt`。
+
 ## 新建会不会动到已有目录
 
 不会。`feature_worktree_create` 只做「缺什么补什么」，逐条对应实现：
