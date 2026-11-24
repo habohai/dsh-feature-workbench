@@ -416,6 +416,7 @@ describe('feature workspace', () => {
     assert.equal(created.repos[0].status, 'failed')
     assert.match(created.repos[0].error, /占用/u)
     assert.match(created.repos[0].error, /taichu-info-taken/u)
+    assert.match(created.repos[0].occupied, /taichu-info-taken$/u)
     assert.equal((await stat(join(root, 'feat-other', 'FEATURE.md'))).isFile(), true)
   })
 
@@ -1042,6 +1043,38 @@ describe('removing worktrees directories', () => {
     }, root)
     assert.equal(forced.deleted, true)
     await assert.rejects(stat(join(root, 'feat-drop')))
+  })
+})
+
+describe('adopting an occupied branch into a feature', () => {
+  test('moves the existing worktree under the feature directory', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-studio'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['worktree', 'add', '-b', 'feature/finetune-v2-master', join(root, 'taichu-studio-finetune'), 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+    const settings = normalizeConfig({})
+
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-finetune',
+      repos: [{ name: 'taichu-studio', branch: 'feature/finetune-v2-master' }],
+    }, root)
+    assert.equal(created.ok, false)
+    assert.equal(created.repos[0].occupied, await canonicalPath(join(root, 'taichu-studio-finetune')))
+
+    const adopted = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/adopt?sessionId=s1', {
+      feature: 'feat-finetune',
+      path: created.repos[0].occupied,
+      slot: 'taichu-studio',
+    }), adopted.res)
+    const payload = JSON.parse(adopted.read()) as { ok: boolean, value: { to: string, branch: string } }
+    assert.equal(payload.ok, true, adopted.read().slice(0, 300))
+    assert.equal(payload.value.branch, 'feature/finetune-v2-master')
+    const moved = await canonicalPath(join(root, 'feat-finetune', 'taichu-studio'))
+    assert.equal(payload.value.to, moved)
+    assert.equal((await stat(moved)).isDirectory(), true)
+    await assert.rejects(stat(join(root, 'taichu-studio-finetune')))
   })
 })
 

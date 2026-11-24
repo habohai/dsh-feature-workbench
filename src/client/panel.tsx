@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
 import type { BindingEntry, BindingsSnapshot } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -1063,23 +1063,56 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           <button type="button" style={buttonStyle()} onClick={onCreated}>关闭</button>
         </div>
         <div style={CONTENT}>
-          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-            有仓库没有建成工作树：
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
+            目录已创建：<span style={{ fontFamily: MONO }}>{result.featureDir}</span>
+            <br />
+            下面这些仓库没有建成工作树：
           </div>
-          {result.repos.map(row => (
-            <div key={`${row.name}:${row.branch}`} style={{ marginBottom: 8 }}>
-              <div style={{ fontSize: 12 }}>
-                <span style={{ fontFamily: MONO }}>{row.name}</span>
-                <span style={{ marginLeft: 6, color: row.status === 'failed' ? TOKEN.warning : TOKEN.muted, fontSize: 11 }}>
-                  {row.status}
-                </span>
-                <span style={{ marginLeft: 6, fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>[{row.branch}]</span>
+          {result.repos.map(row => {
+            const statusText = row.status === 'failed' ? '失败'
+              : row.status === 'attached' ? '已挂到已有分支'
+                : row.status === 'exists' ? '已存在' : '已创建'
+            return (
+              <div
+                key={`${row.name}:${row.branch}`}
+                style={{
+                  border: `1px solid ${TOKEN.border}`,
+                  borderRadius: 8,
+                  padding: '7px 9px',
+                  marginBottom: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
+                  <span style={{ fontFamily: MONO }}>{row.name}</span>
+                  <span style={{ color: row.status === 'failed' ? TOKEN.danger : TOKEN.muted, fontSize: 11 }}>{statusText}</span>
+                  <span style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>[{row.branch}]</span>
+                </div>
+                {row.status === 'failed' && (
+                  <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, marginTop: 4 }}>
+                    {row.error !== undefined && row.error !== '' ? row.error : '未知错误'}
+                  </div>
+                )}
+                {row.status === 'failed' && row.occupied !== undefined && (
+                  <button
+                    type="button"
+                    style={{ ...ghostButton(), marginTop: 4 }}
+                    title={`把这个已有工作树移进 ${result.feature}/`}
+                    onClick={() => {
+                      void adoptIntoFeature(sessionId, {
+                        feature: result.feature,
+                        path: row.occupied ?? '',
+                        slot: row.slot ?? row.name,
+                      }).then(onCreated, (reason: unknown) => {
+                        setError(reason instanceof Error ? reason.message : String(reason))
+                      })
+                    }}
+                  >
+                    收编已有工作树（{row.occupied}）
+                  </button>
+                )}
               </div>
-              {row.error !== undefined && row.error !== '' && (
-                <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6 }}>{row.error}</div>
-              )}
-            </div>
-          ))}
+            )
+          })}
           {result.warnings.map(warning => (
             <div key={warning} style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>{warning}</div>
           ))}

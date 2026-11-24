@@ -57,6 +57,7 @@ const REPO_SCHEMA: JsonSchemaNode = {
     branch: { type: 'string', description: 'Branch checked out in the worktree.' },
     source: { type: 'string', description: 'Main checkout the worktree came from.' },
     error: { type: 'string', description: 'Failure detail for status failed.' },
+    occupied: { type: 'string', description: 'Existing worktree that already holds the requested branch.' },
   },
   required: ['name', 'status', 'path', 'branch', 'source'],
 }

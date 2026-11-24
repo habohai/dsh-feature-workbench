@@ -153,7 +153,7 @@ export interface CreatedWorkspace {
   ok: boolean
   feature: string
   featureDir: string
-  repos: Array<{ name: string; status: string; path: string; branch: string; error?: string }>
+  repos: Array<{ name: string; slot?: string; status: string; path: string; branch: string; error?: string; occupied?: string }>
   entered: string
   warnings: string[]
 }
@@ -307,5 +307,23 @@ export function forgetWorktreeRecord(
     'POST',
     `forget?sessionId=${encodeURIComponent(sessionId ?? '')}`,
     { path },
+  )
+}
+
+
+/**
+ * Adopt an existing worktree into a feature directory.
+ * @param sessionId - Session whose project is used.
+ * @param input - feature, existing path, and destination slot.
+ * @returns the move result.
+ */
+export function adoptIntoFeature(
+  sessionId: string | undefined,
+  input: { feature: string; path: string; slot?: string },
+): Promise<{ ok: boolean; feature: string; repo: string; from: string; to: string; branch: string; message: string }> {
+  return callSettings<{ ok: boolean; feature: string; repo: string; from: string; to: string; branch: string; message: string }>(
+    'POST',
+    `adopt?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    input,
   )
 }

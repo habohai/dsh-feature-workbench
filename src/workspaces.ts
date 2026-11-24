@@ -102,6 +102,8 @@ export interface RepoOutcome {
   branch: string
   source: string
   error?: string
+  /** Worktree that already holds the requested branch, when that is the failure. */
+  occupied?: string
 }
 
 /** Result of `feature_worktree_create`. */
@@ -423,6 +425,7 @@ export async function createFeature(
       repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec, fetch: args.fetch === true }))
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
+      const occupied = occupiedWorktree(raw)
       repos.push({
         name: spec.name,
         slot: spec.slot,
@@ -431,6 +434,7 @@ export async function createFeature(
         branch,
         source: spec.source ?? join(root, spec.name),
         error: explainWorktreeFailure(raw, branch),
+        ...(occupied === undefined ? {} : { occupied }),
       })
     }
   }
@@ -877,8 +881,10 @@ export function explainWorktreeFailure(message: string, branch: string): string 
  * @returns the path, or undefined when the message is something else.
  */
 function occupiedWorktree(message: string): string | undefined {
-  const match = /is already (?:checked out|used by worktree) at '([^']+)'/u.exec(message)
-  return match?.[1]
+  const git = /is already (?:checked out|used by worktree) at '([^']+)'/u.exec(message)
+  if (git !== null) return git[1]
+  const ours = /(?:正被另一个工作树占用|正被主检出占用)：([^；]+)/u.exec(message)
+  return ours?.[1]
 }
 
 /**

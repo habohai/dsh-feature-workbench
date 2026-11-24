@@ -14,7 +14,7 @@ import { boundWorkspaceOf } from './bound.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { isInside } from './git.js'
 import { listLocalRepositories } from './panel-data.js'
-import { createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
+import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
 import { forgetWorktree, listRemembered, rememberWorktree } from './bindings.js'
 import { currentBranch } from './git.js'
 import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
@@ -85,6 +85,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/bindings`
     || pathname === `${SETTINGS_API_PATH}/switch`
     || pathname === `${SETTINGS_API_PATH}/forget`
+    || pathname === `${SETTINGS_API_PATH}/adopt`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -244,6 +245,27 @@ export async function handleSettingsRequest(
         ...(mode === undefined ? {} : { mode }),
         ...(body.force === true ? { force: true } : {}),
         ...(body.deleteBranch === true ? { deleteBranch: true } : {}),
+      })
+      writeJson(res, { ok: true, value: result })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/adopt`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await resolveRouteRoot(ctx, settings, sessionId)
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      const result = await adoptWorktree(ctx, { ...settings, root }, {
+        signal: AbortSignal.timeout(600_000),
+        ...(agent === undefined ? {} : { agent }),
+      }, {
+        feature: typeof body.feature === 'string' ? body.feature : '',
+        path: typeof body.path === 'string' ? body.path : '',
+        ...(typeof body.slot === 'string' ? { repo: body.slot } : {}),
       })
       writeJson(res, { ok: true, value: result })
       return true
