@@ -1744,26 +1744,25 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        {/* The tab chip already names the plugin, so the first line is the Session
-            identity only: short id plus a human name when the Host exposes one. */}
+        {/* The tab chip already names the plugin; this row is for humans, so it
+            shows the Session title (never the raw id — that stays in the tooltip). */}
         <span style={{ fontSize: 12.5, fontWeight: 600, flex: 'none' }}>会话</span>
         <span
-          title={sessionId === undefined ? '侧栏没有正在显示的会话' : sessionId}
-          style={{ fontFamily: MONO, fontSize: 11, color: TOKEN.muted, flex: 'none' }}
+          title={sessionId === undefined ? '侧栏没有正在显示的会话' : `会话 id：${sessionId}`}
+          style={{
+            color: snapshot?.sessionLabel === undefined ? TOKEN.muted : TOKEN.text,
+            fontSize: 11.5,
+            flex: '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
         >
-          {sessionId === undefined ? '（无）' : shortSession(sessionId)}
+          {snapshot?.sessionLabel !== undefined && snapshot.sessionLabel !== ''
+            ? snapshot.sessionLabel
+            : sessionId === undefined ? '（无）' : '未命名会话'}
         </span>
-        {snapshot?.sessionLabel !== undefined && snapshot.sessionLabel !== '' && (
-          <span
-            title={snapshot.sessionLabel}
-            style={{ color: TOKEN.text, fontSize: 11.5, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-          >
-            · {snapshot.sessionLabel}
-          </span>
-        )}
-        {sessionId !== undefined && (snapshot?.sessionLabel === undefined || snapshot.sessionLabel === '') && (
-          <span style={{ flex: '1 1 auto' }} />
-        )}
         {session && (
           <button type="button" style={ghostButton()} onClick={() => setPicking(true)}>绑定已有</button>
         )}

@@ -131,6 +131,9 @@ test('the panel renders and opens the create form', async () => {
     rootReact.render(React.createElement(Body))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
     assert.match(container.textContent, /会话/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    // Humans read the title; the raw id stays in the tooltip only.
+    assert.match(container.textContent, /dcu-mlu 监控/u)
+    assert.doesNotMatch(container.textContent, /session-x/u)
     // Two remembered worktrees of the same requirement collapse into one row.
     assert.match(container.textContent, /已绑定 · 1/u)
     // The Workspace directory itself must be visible on the card.
