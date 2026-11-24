@@ -86,7 +86,7 @@ test('the panel renders and opens the create form', async () => {
         active: { feature: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
         entries: [
           { path: '/tmp/project/feat-demo/taichu-info', feature: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
-          { path: '/tmp/project/feat-other/taichu-api', feature: 'feat-other', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
+          { path: '/tmp/project/feat-demo/taichu-api', feature: 'feat-demo', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
         ],
       })
     }
@@ -130,6 +130,10 @@ test('the panel renders and opens the create form', async () => {
     rootReact.render(React.createElement(Body))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
     assert.match(container.textContent, /Worktrees/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    // Two remembered worktrees of the same requirement collapse into one row.
+    assert.match(container.textContent, /已绑定 · 1/u)
+    assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
+    assert.doesNotMatch(container.textContent, /已绑定 · 2/u)
 
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.

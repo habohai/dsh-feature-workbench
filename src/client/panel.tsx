@@ -221,7 +221,32 @@ function TreeGlyph(props: { last: boolean }): ReactNode {
   )
 }
 
-/** Compact list of the worktrees a Session has bound, with one active. */
+/** One requirement's remembered worktrees. */
+interface BindingGroup {
+  feature: string
+  entries: BindingEntry[]
+  active?: BindingEntry
+}
+
+/**
+ * Collapse remembered worktree entries into one group per requirement.
+ * @param entries - remembered entries, newest first.
+ * @param activePath - currently active path, if any.
+ * @returns one group per requirement.
+ */
+function groupBindingEntries(entries: BindingEntry[], activePath: string): BindingGroup[] {
+  const map = new Map<string, BindingEntry[]>()
+  for (const entry of entries) {
+    const key = entry.feature === '' ? entry.path : entry.feature
+    map.set(key, [...(map.get(key) ?? []), entry])
+  }
+  return [...map.entries()].map(([feature, list]) => {
+    const active = list.find(entry => entry.path === activePath || activePath.startsWith(`${entry.path}/`))
+    return { feature, entries: list, ...(active === undefined ? {} : { active }) }
+  })
+}
+
+/** Compact list of the Worktrees a Session has bound, one row per requirement. */
 function BindingSwitcher(props: {
   entries: BindingEntry[]
   activePath: string
@@ -229,42 +254,48 @@ function BindingSwitcher(props: {
   onForget: (path: string) => void
 }): ReactNode {
   const { entries, activePath, onSwitch, onForget } = props
+  // Binding a single repository inside a requirement used to add one row per
+  // repository, which made one requirement look like several bindings.
+  const groups = useMemo(() => groupBindingEntries(entries, activePath), [entries, activePath])
   return (
     <div style={{ display: 'grid', gap: 4 }}>
-      {entries.map((entry) => {
-        const active = entry.path === activePath
+      {groups.map((group) => {
+        const active = group.active
+        const target = group.entries[0]
         return (
           <div
-            key={entry.path}
+            key={group.feature}
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 6,
               minWidth: 0,
-              border: `1px solid ${active ? ACCENT : TOKEN.border}`,
+              border: `1px solid ${active === undefined ? TOKEN.border : ACCENT}`,
               borderRadius: 7,
               padding: '4px 8px',
-              background: active ? TOKEN.surface : 'transparent',
+              background: active === undefined ? 'transparent' : TOKEN.surface,
             }}
           >
             <span style={{ fontFamily: MONO, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
-              {entry.feature}
-              {entry.slot === '' ? '' : ` / ${entry.slot}`}
+              {group.feature}
             </span>
-            {entry.branch !== '' && (
-              <span
-                title={entry.branch}
-                style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 10, flex: 'none', maxWidth: 84, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-              >
-                {entry.branch}
-              </span>
-            )}
-            {active ? (
-              <span style={{ color: ACCENT, fontSize: 10, flex: 'none' }}>当前</span>
-            ) : (
+            <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>
+              {active === undefined
+                ? `${group.entries.length} 个工作树`
+                : `当前${active.slot === '' ? '' : ` · ${active.slot}`}`}
+            </span>
+            {active !== undefined ? null : (
               <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
-                <button type="button" style={ghostButton()} onClick={() => onSwitch(entry.path)}>切换</button>
-                <button type="button" style={ghostButton()} onClick={() => onForget(entry.path)}>移除记录</button>
+                <button type="button" style={ghostButton()} onClick={() => onSwitch(target.path)}>切换</button>
+                <button
+                  type="button"
+                  style={ghostButton()}
+                  onClick={() => {
+                    for (const entry of group.entries) onForget(entry.path)
+                  }}
+                >
+                  移除记录
+                </button>
               </span>
             )}
           </div>
@@ -280,7 +311,7 @@ function RepoRow(props: {
   pulls?: PanelFeaturePulls['repos'][number]
   duplicate: boolean
   last: boolean
-  onBind: (path: string) => void
+  onBind?: (path: string) => void
   onRemove: (slot: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
@@ -316,9 +347,11 @@ function RepoRow(props: {
           />
         )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.55, transition: 'opacity 120ms' }}>
-          <button type="button" style={ghostButton()} title="把本会话绑定到这个工作树" onClick={() => onBind(repo.path)}>
-            绑定
-          </button>
+          {onBind !== undefined && (
+            <button type="button" style={ghostButton()} title="把本会话的工作目录切换到这个工作树" onClick={() => onBind(repo.path)}>
+              切到此
+            </button>
+          )}
           <button type="button" style={ghostButton()} title="移除这个 worktree（默认保留分支）" onClick={() => onRemove(repo.name)}>
             移除
           </button>
@@ -370,8 +403,10 @@ function FeatureCard(props: {
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
+  /** Whether repository rows offer a per-worktree switch; hidden on the bound card. */
+  showRepoBind?: boolean
 }) {
-  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind } = props
+  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, showRepoBind = true } = props
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
@@ -543,7 +578,7 @@ function FeatureCard(props: {
                   pulls={pullsByRepo.get(repo.name)}
                   duplicate={duplicateRepos.has(repo.repository ?? repo.name)}
                   last={index === feature.repos.length - 1 && !hasDocs}
-                  onBind={onBind}
+                  onBind={showRepoBind ? onBind : undefined}
                   onRemove={setRemovingSlot}
                   docsOf={docCountOf}
                 />
@@ -1621,7 +1656,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         )}
         {session && (bindings?.entries?.length ?? 0) > 0 && (
           <div style={{ marginBottom: 10 }}>
-            {sectionLabel(`已绑定 · ${bindings?.entries?.length ?? 0}`)}
+            {sectionLabel(`已绑定 · ${groupBindingEntries(bindings?.entries ?? [], bindings?.active?.path ?? '').length}`)}
             <BindingSwitcher
               entries={bindings?.entries ?? []}
               activePath={bindings?.active?.path ?? ''}
@@ -1637,6 +1672,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
             onBind={path => void bind(path)}
+            showRepoBind={false}
             onAdd={() => addWorktree(bound)}
             onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
             onUnbind={() => void unbind()}
