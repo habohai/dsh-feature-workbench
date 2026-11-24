@@ -30,6 +30,8 @@ export interface PanelRepo {
   path: string
   branch: string
   dirty: boolean
+  /** Live Sessions whose working directory is inside this worktree. */
+  sessions?: string[]
 }
 
 /** One worktrees directory (a feature). */
@@ -52,6 +54,22 @@ export interface PanelLegacy {
 /** One scan of a project root. */
 export interface PanelSnapshot {
   root: string
+  /** Best-effort human name of the Session the panel reflects, when the Host exposes one. */
+  sessionLabel?: string
+  /** id → title for the Sessions shown on the panel, when the Host exposes titles. */
+  sessionTitles?: Record<string, string>
+  /** Where the Session title came from, for troubleshooting. */
+  titleSource?: 'sessionQuery' | 'sessionTitle' | 'sessionLog' | 'overviewCache' | 'record' | 'none'
+  /** Version of the Host half that produced this payload. */
+  pluginVersion?: string
+  /** Why a Session title could not be resolved, for troubleshooting. */
+  titleDebug?: {
+    hasSessionQuery: boolean
+    sessionQueryMethods: string[]
+    hasSessionTitle: boolean
+    overviewCacheEntries: number
+    error?: string
+  }
   features: PanelFeature[]
   legacy: PanelLegacy[]
   warnings: string[]
@@ -128,6 +146,8 @@ export interface WorkbenchConfigValues {
   gitTimeoutMs: number
   /** Gitee instances (host names) whose remotes get a PR column. */
   giteeHosts: string[]
+  /** GitHub instances (host names) whose remotes get a PR column. */
+  githubHosts: string[]
 }
 
 /** Credential status the settings page can show without the value. */

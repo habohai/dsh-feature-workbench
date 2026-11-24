@@ -6,6 +6,7 @@
  */
 
 import { normalizeConfig } from './config.js'
+import { migrateBindings } from './bindings.js'
 import type { WorkbenchContext } from './dsh.js'
 import { registerWorkbenchRoutes } from './routes.js'
 import { registerSettingsRoutes } from './settings-routes.js'
@@ -18,14 +19,14 @@ export const name = 'feature-workbench'
 export const inject = ['tools', 'workingDirectory', 'systemPrompt'] as const
 
 /** Deployment-wide convention paragraph added to every agent's system prompt. */
-const PROMPT_SECTION = `Feature worktrees: give each requirement one directory under the session project, \
+const PROMPT_SECTION = `Feature Workspace: give each requirement one workspace directory under the session project, \
 <feature>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
-such as <repository>-<feature> or a new folder per branch. Create one with feature_worktree_create, find an \
-existing worktrees directory or a legacy worktree with feature_worktree_list, and fold a scattered checkout into a feature \
-with feature_worktree_adopt.
+such as <repository>-<feature> or a new folder per branch. Create one with workspace_create, find an \
+existing Workspace directory or a legacy git worktree with workspace_list, and fold a scattered checkout into a feature \
+with workspace_adopt.
 Feature documents live in <feature>/docs: prd.md and design.md at the top, per-PR review findings in \
 pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \
-Write them with feature_docs_write, giving each reviewer agent its own author label, so later bug work can read \
+Write them with workspace_docs_write, giving each reviewer agent its own author label, so later bug work can read \
 the questions that were raised on the PR.`
 
 /**
@@ -48,9 +49,12 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   }
   const registerPanel = (scoped: WorkbenchContext): void => registerWorkbenchRoutes(scoped, settings)
   const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
+  // Normalize the remembered-worktrees cache once per start: drop vanished
+  // projects, collapse repository-level entries into their Workspace.
+  void migrateBindings().catch(() => undefined)
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
-    ctx.inject(['webServer', 'sessions', 'workingDirectory'], registerPanel)
+    ctx.inject(['webServer', 'sessions', 'workingDirectory', 'agents'], registerPanel)
     ctx.inject(['webServer', 'sessions', 'configEditor', 'credentials', 'agents', 'workingDirectory'], registerSettings)
   } else {
     registerMigration(ctx)
@@ -59,7 +63,7 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   }
   if (settings.promptSection) {
     ctx.systemPrompt.section({
-      name: 'feature-workbench:conventions',
+      name: 'workspace:conventions',
       order: 950,
       text: PROMPT_SECTION,
     })

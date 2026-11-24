@@ -42,7 +42,7 @@ import type {
   RemoveResult,
 } from './workspaces.js'
 
-/** Worktree statuses reported by `feature_worktree_create`. */
+/** Worktree statuses reported by `workspace_create`. */
 const REPO_STATUSES = ['created', 'attached', 'exists', 'failed'] as const
 
 /** Repository row schema shared by create results. */
@@ -57,6 +57,7 @@ const REPO_SCHEMA: JsonSchemaNode = {
     branch: { type: 'string', description: 'Branch checked out in the worktree.' },
     source: { type: 'string', description: 'Main checkout the worktree came from.' },
     error: { type: 'string', description: 'Failure detail for status failed.' },
+    occupied: { type: 'string', description: 'Existing worktree that already holds the requested branch.' },
   },
   required: ['name', 'status', 'path', 'branch', 'source'],
 }
@@ -132,7 +133,7 @@ function renderCreate(value: CreateResult): string {
  */
 function renderList(value: ListResult): string {
   if (value.features.length === 0 && value.legacy.length === 0) {
-    return `no worktrees directories under ${value.root}`
+    return `no Workspace directories under ${value.root}`
   }
   const lines = [`project: ${value.root}`]
   for (const feature of value.features) {
@@ -143,14 +144,14 @@ function renderList(value: ListResult): string {
     }
   }
   if (value.legacy.length > 0) {
-    lines.push(`legacy worktrees directly in the project (${value.legacy.length}): adopt them with feature_worktree_adopt`)
+    lines.push(`legacy worktrees directly in the project (${value.legacy.length}): adopt them with workspace_adopt`)
     for (const item of value.legacy) lines.push(`  ${item.repo} [${item.branch === '' ? 'detached' : item.branch}] ${item.path}`)
   }
   for (const warning of value.warnings) lines.push(`warning: ${warning}`)
   return lines.join('\n')
 }
 
-/** Arguments of `feature_docs_write`. */
+/** Arguments of `workspace_docs_write`. */
 interface DocsWriteArgs {
   feature?: string
   kind: DocKind
@@ -161,7 +162,7 @@ interface DocsWriteArgs {
   mode?: 'append' | 'overwrite'
 }
 
-/** Result of `feature_docs_write`. */
+/** Result of `workspace_docs_write`. */
 interface DocsWriteResult {
   ok: boolean
   feature: string
@@ -173,7 +174,7 @@ interface DocsWriteResult {
   featureFile: string
 }
 
-/** Arguments of `feature_worktree_list`. */
+/** Arguments of `workspace_list`. */
 interface ListArgs {
   feature?: string
   status?: boolean
@@ -187,15 +188,15 @@ interface ListArgs {
  */
 export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings): void {
   ctx.tools.register(tool<CreateArgs, CreateResult>({
-    name: 'feature_worktree_create',
+    name: 'workspace_create',
     description:
-      'Create one worktrees directory for a requirement that needs its own branch or spans several repositories, '
+      'Create one Workspace directory for a requirement that needs its own branch or spans several repositories, '
       + 'then put each repository\'s worktree inside it as <feature>/<repo>, keeping the repository name. '
       + 'Use it instead of creating sibling checkouts such as <repo>-<feature> or scattering worktrees in the project root. '
-      + 'It also scaffolds <feature>/docs (prd.md, pr/, bugs/) and the FEATURE.md index. '
+      + 'It also scaffolds <feature>/docs (prd.md, pr/, bugs/) and the WORKSPACE.md index. '
       + 'An existing worktree or branch is reused, and failures are reported per repository so the rest still proceed. '
       + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL without a local '
-      + 'checkout is cloned to <project>/<repo> first. Entering a worktree binds this Session to those worktrees. '
+      + 'checkout is cloned to <project>/<repo> first. Entering a worktree binds this Session to that Workspace. '
       + 'Returns each worktree path and branch.',
     parameters: {
       type: 'object',
@@ -263,11 +264,11 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   }))
 
   ctx.tools.register(tool<ListArgs, ListResult>({
-    name: 'feature_worktree_list',
+    name: 'workspace_list',
     description:
-      'List worktrees directories under the session project: each feature, its repository worktrees with branch and path, '
+      'List Workspace directories under the session project: each feature, its repository worktrees with branch and path, '
       + 'and its documents. It also lists legacy worktrees that still sit directly in the project so they can be adopted. '
-      + 'Call it before creating a feature to reuse an existing one, or when locating the worktrees and docs for a bug.',
+      + 'Call it before creating a feature to reuse an existing one, or when locating the Workspace and docs for a bug.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -277,7 +278,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         scope: {
           type: 'string',
           enum: ['project', 'session'],
-          description: 'project lists every feature under the project root; session lists only the worktrees this Session is working in. Defaults to project.',
+          description: 'project lists every Workspace under the project root; session lists only the Workspace this Session is bound to. Defaults to project.',
         },
       },
       required: [],
@@ -339,10 +340,10 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   }))
 
   ctx.tools.register(tool<DocsWriteArgs, DocsWriteResult>({
-    name: 'feature_docs_write',
+    name: 'workspace_docs_write',
     description:
       'Write a PRD, design note, PR review finding, QA record, bug detail, or note into a feature\'s docs directory '
-      + 'and refresh its FEATURE.md index. Destinations: docs/prd.md, docs/design.md, '
+      + 'and refresh its WORKSPACE.md index. Destinations: docs/prd.md, docs/design.md, '
       + 'docs/pr/<pr>/review-<agent>.md, docs/pr/<pr>/qa-<agent>.md, docs/bugs/<date>-<title>.md, docs/notes/<title>.md. '
       + 'Every reviewer agent must pass its own author so findings stay attributable; append mode keeps earlier questions '
       + 'so a later bug hunt can read the full PR discussion.',
@@ -396,7 +397,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         : undefined
       const feature = explicit ?? await boundFeatureOf(ctx, root, exec.agent)
       if (feature === undefined) {
-        throw new Error('无法确定本会话 worktrees：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
+        throw new Error('无法确定本会话 Workspace：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
       }
       const featureDir = join(root, feature)
       const written = await writeDoc(featureDir, settings, {
@@ -427,11 +428,11 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   }))
 
   ctx.tools.register(tool<{ feature: string; repo: string; force?: boolean; deleteBranch?: boolean }, RemoveResult>({
-    name: 'feature_worktree_remove',
+    name: 'workspace_worktree_remove',
     description:
-      'Remove one worktree from a worktrees directory after its branch is merged or abandoned. '
+      'Remove one git worktree from a Workspace after its branch is merged or abandoned. '
       + 'The branch is kept unless deleteBranch is true, and a worktree with uncommitted changes is refused unless force is true. '
-      + 'It never touches the main checkout and refreshes the FEATURE.md index.',
+      + 'It never touches the main checkout and refreshes the WORKSPACE.md index.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -471,10 +472,10 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   }))
 
   ctx.tools.register(tool<{ feature: string; path: string; repo?: string }, AdoptResult>({
-    name: 'feature_worktree_adopt',
+    name: 'workspace_adopt',
     description:
-      'Move an existing Git worktree into a worktrees directory, so scattered checkouts end up under <feature>/<repo>. '
-      + 'The branch and uncommitted changes move with it. Use feature_worktree_list to discover legacy worktrees sitting in the project root.',
+      'Move an existing Git worktree into a Workspace directory, so scattered checkouts end up under <feature>/<repo>. '
+      + 'The branch and uncommitted changes move with it. Use workspace_list to discover legacy worktrees sitting in the project root.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -510,17 +511,17 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   }))
 
   ctx.tools.register(tool<RemoveFeatureArgs, RemoveFeatureResult>({
-    name: 'feature_worktrees_remove',
+    name: 'workspace_remove',
     description:
-      'Remove a whole Worktrees directory. mode "worktrees" (default) removes every repository worktree but keeps '
-      + 'docs/ and FEATURE.md, so PR review history survives; mode "all" additionally deletes the directory. '
+      'Remove a whole Workspace directory. mode "worktrees" (default) removes every repository worktree but keeps '
+      + 'docs/ and WORKSPACE.md, so PR review history survives; mode "all" additionally deletes the directory. '
       + 'A worktree with uncommitted changes is refused unless force is true, branches are kept unless deleteBranch '
       + 'is true, and mode "all" is refused when any worktree could not be removed. It never touches the main checkout.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Worktrees directory name.' },
+        feature: { type: 'string', description: 'Workspace directory name.' },
         mode: {
           type: 'string',
           enum: ['worktrees', 'all'],
@@ -618,7 +619,7 @@ export function registerMigrationTool(
   agents: AgentsServiceLike,
 ): void {
   ctx.tools.register(tool<MigrateArgs, MigrateResult>({
-    name: 'feature_worktree_migrate',
+    name: 'workspace_migrate',
     description:
       'Migrate legacy worktrees that sit directly in the project root into the feature layout <feature>/<repo>. '
       + 'A dry run is the default: it returns the inferred feature names and the live Sessions whose cwd would move, '

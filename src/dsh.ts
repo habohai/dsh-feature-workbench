@@ -91,6 +91,35 @@ export interface SessionRecordLike {
   readonly cwd?: string
 }
 
+/** One Session record as the session-query service lists it. */
+export interface QueriedSessionLike {
+  readonly header: { readonly id?: string, readonly origin?: string, readonly cwd?: string }
+}
+
+/** Title snapshot returned by `readTitleSnapshots`. */
+export interface TitleSnapshotLike {
+  readonly title?: string
+}
+
+/**
+ * Session query seam (`ctx.sessionQuery`): lists Sessions and reads their
+ * titles in bulk. Titles are not part of the Session header.
+ */
+export interface SessionQueryServiceLike {
+  listSessions(): Promise<readonly QueriedSessionLike[]>
+  readTitleSnapshots(ids: readonly string[]): Promise<Map<string, TitleSnapshotLike | undefined> | Record<string, TitleSnapshotLike | undefined>>
+}
+
+/**
+ * Optional session-title seam (`ctx.sessionTitle`).
+ *
+ * The Host mounts it only when the session-title plugin is present, so it is
+ * read through `ctx.get('sessionTitle')` rather than an `inject` dependency.
+ */
+export interface SessionTitleServiceLike {
+  get(session: unknown): { title?: string, source?: unknown } | undefined
+}
+
 /** Session registry used to resolve the project directory of a browser panel. */
 export interface SessionsServiceLike {
   get(id: string): SessionRecordLike | undefined
@@ -167,6 +196,8 @@ export interface WorkbenchContext {
   readonly credentials?: CredentialsServiceLike
   /** Live agents; the migration tool re-points their working directories. */
   readonly agents?: AgentsServiceLike
+  /** Read an optional service without declaring it as a dependency. */
+  readonly get?: (name: string) => unknown
   /** Cordis effect scope; registrations are removed with the plugin. */
   effect?(callback: () => (() => void) | void, label?: string): void
   /**

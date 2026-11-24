@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "特性 Worktrees",
-    "description": "一个需求一个目录：<需求>/<仓库> 下放各仓库自己的 Git 工作树，检查代码时不再在项目根目录堆一堆同级文件夹。右侧栏「需求工作台」页签列出每个需求的仓库分支、按 PRD / PR / QA / Bug 分组的文档，以及该分支在 Gitee（含企业版/私有化实例）上的 PR，可直接在面板读文档；「设置 → 需求工作台」里可以改项目根目录、分支前缀、文档目录、Git 超时、Agent 约定与自动进入开关，并把 Gitee token 存进系统凭据（不写入配置文件）。另提供 feature_worktree_create、feature_worktree_list、feature_worktree_adopt、feature_worktree_remove、feature_docs_write 工具，初始化 <需求>/docs（prd.md、design.md、pr/<pr>/review-<agent>.md、qa-<agent>.md、bugs/<日期>-<标题>.md）并维护 FEATURE.md 索引；新分支默认 feat/<需求>。不会自动合并、推送或删除分支，有未提交改动的工作树只有 force 才会移除。安装或更新后需重启应用。 面板改为树形（需求 → 仓库 → 分支/PR/文档），并新增批量迁移工具，把项目根目录遗留的工作树搬进 <需求>/<仓库>，同时把正在这些目录里的 Session 工作目录切到新路径。 worktrees 改为按 Session 归属：进入 <需求>/<仓库> 即绑定，面板置顶本会话 worktrees；创建时仓库可给本地路径或 Git URL（缺本地检出时自动 clone）。 面板可直接新建/绑定 worktrees：勾选本地仓库或粘贴 git URL、填需求名与分支、可选创建后进入，不需要先找 Agent。"
+    "title": "特性 Workspace",
+    "description": "一个需求一个目录：<需求>/<仓库> 下放各仓库自己的 Git 工作树，检查代码时不再在项目根目录堆一堆同级文件夹。右侧栏「需求工作台」页签列出每个需求的仓库分支、按 PRD / PR / QA / Bug 分组的文档，以及该分支在 Gitee（含企业版/私有化实例）上的 PR，可直接在面板读文档；「设置 → 需求工作台」里可以改项目根目录、分支前缀、文档目录、Git 超时、Agent 约定与自动进入开关，并把 Gitee token 存进系统凭据（不写入配置文件）。另提供 feature_worktree_create、feature_worktree_list、feature_worktree_adopt、feature_worktree_remove、feature_docs_write 工具，初始化 <需求>/docs（prd.md、design.md、pr/<pr>/review-<agent>.md、qa-<agent>.md、bugs/<日期>-<标题>.md）并维护 FEATURE.md 索引；新分支默认 feat/<需求>。不会自动合并、推送或删除分支，有未提交改动的工作树只有 force 才会移除。安装或更新后需重启应用。 面板改为树形（需求 → 仓库 → 分支/PR/文档），并新增批量迁移工具，把项目根目录遗留的工作树搬进 <需求>/<仓库>，同时把正在这些目录里的 Session 工作目录切到新路径。 worktrees 改为按 Session 归属：进入 <需求>/<仓库> 即绑定，面板置顶本会话 Workspace；创建时仓库可给本地路径或 Git URL（缺本地检出时自动 clone）。 面板可直接新建/绑定 worktrees：勾选本地仓库或粘贴 git URL、填需求名与分支、可选创建后进入，不需要先找 Agent。"
   }
 }

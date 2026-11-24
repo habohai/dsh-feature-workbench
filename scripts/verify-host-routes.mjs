@@ -36,7 +36,7 @@ const { Context, Service } = await import(cordisEntry)
 
 const project = await mkdtemp(join(tmpdir(), 'feature-workbench-verify-'))
 await mkdir(join(project, 'feat-demo', 'docs'), { recursive: true })
-await writeFile(join(project, 'feat-demo', 'FEATURE.md'), '# feat-demo\n', 'utf8')
+await writeFile(join(project, 'feat-demo', 'WORKSPACE.md'), '# feat-demo\n', 'utf8')
 await writeFile(join(project, 'feat-demo', 'docs', 'prd.md'), '# PRD\n正文内容\n', 'utf8')
 
 let webServer
@@ -67,6 +67,10 @@ class SystemPrompt extends Service {
 class WorkingDirectory extends Service {
   constructor(ctx) {
     super(ctx, 'workingDirectory')
+  }
+
+  get(session) {
+    return session?.header?.cwd ?? project
   }
 
   async ensure() {
@@ -101,17 +105,32 @@ class Sessions extends Service {
   }
 }
 
+class SessionQuery extends Service {
+  constructor(ctx) {
+    super(ctx, 'sessionQuery')
+  }
+
+  async listSessions() {
+    return [{ header: { id: 's1', cwd: project } }]
+  }
+
+  async readTitleSnapshots(ids) {
+    return new Map(ids.map(id => [id, { title: '示例会话标题' }]))
+  }
+}
+
 class Agents extends Service {
   constructor(ctx) {
     super(ctx, 'agents')
   }
 
   list() {
-    return []
+    // One live Session inside feat-demo, so the panel must report the usage.
+    return [{ session: { id: 's1', header: { cwd: join(project, 'feat-demo') } } }]
   }
 
-  get() {
-    return undefined
+  get(id) {
+    return id === 's1' ? { session: { id: 's1', header: { cwd: join(project, 'feat-demo') } } } : undefined
   }
 }
 
@@ -159,7 +178,7 @@ class Credentials extends Service {
 }
 
 const root = new Context()
-for (const plugin of [Tools, SystemPrompt, WorkingDirectory, WebServer, Sessions, Agents, ConfigEditor, Credentials]) await root.plugin(plugin)
+for (const plugin of [Tools, SystemPrompt, WorkingDirectory, WebServer, Sessions, Agents, SessionQuery, ConfigEditor, Credentials]) await root.plugin(plugin)
 
 const pluginModule = await import(new URL('../lib/index.js', import.meta.url).href)
 const fiber = root.plugin({ name: pluginModule.name, inject: pluginModule.inject, apply: pluginModule.apply }, { root: project })
@@ -168,43 +187,49 @@ await fiber
 assert.equal(toolCount, 7, 'seven tools registered')
 assert.equal(sections, 1, 'convention section added')
 assert.deepEqual(webServer.routes.map((route) => route.path), [
-  '/feature-workbench/api',
-  '/feature-workbench/settings-api',
+  '/workspace/api',
+  '/workspace/settings-api',
 ], 'both route groups registered once their services are declared')
 
 const routeOf = (path) => webServer.routes.find((route) => route.path === path)
 
 const response = { body: '', setHeader() {}, end(chunk) { this.body = String(chunk ?? '') } }
-await routeOf('/feature-workbench/api').handler({ method: 'GET', url: '/feature-workbench/api/features?sessionId=s1' }, response)
+await routeOf('/workspace/api').handler({ method: 'GET', url: '/workspace/api/features?sessionId=s1' }, response)
 const snapshot = JSON.parse(response.body)
 assert.equal(snapshot.ok, true, `features route failed: ${response.body.slice(0, 200)}`)
 assert.equal(snapshot.value.features.length, 1)
 assert.ok(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'))
+// A route fiber that forgets to inject `agents` silently reports no usage.
+assert.ok(snapshot.value.features[0].sessions?.includes('s1'), 'panel reports which Sessions use the feature')
+assert.equal(snapshot.value.sessionLabel, '示例会话标题', 'panel reads the Session title through sessionQuery')
+assert.equal(snapshot.value.titleSource, 'sessionQuery')
+assert.ok(typeof snapshot.value.pluginVersion === 'string' && snapshot.value.pluginVersion !== '', 'panel reports the Host version')
+assert.equal(snapshot.value.sessionTitles?.s1, '示例会话标题')
 
 response.body = ''
-await routeOf('/feature-workbench/api').handler({
+await routeOf('/workspace/api').handler({
   method: 'GET',
-  url: '/feature-workbench/api/doc?sessionId=s1&feature=feat-demo&path=docs%2Fprd.md',
+  url: '/workspace/api/doc?sessionId=s1&feature=feat-demo&path=docs%2Fprd.md',
 }, response)
 const document = JSON.parse(response.body)
 assert.equal(document.ok, true, `doc route failed: ${response.body.slice(0, 200)}`)
 assert.match(document.value.text, /正文内容/u)
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'GET',
-  url: '/feature-workbench/settings-api/settings',
+  url: '/workspace/settings-api/settings',
 }, response)
 const settings = JSON.parse(response.body)
 assert.equal(settings.ok, true, `settings route failed: ${response.body.slice(0, 200)}`)
 assert.equal(settings.value.config.branchPrefix, 'feat')
 assert.deepEqual(settings.value.config.giteeHosts, ['gitee.com'])
-assert.deepEqual(settings.value.tokens.map((token) => [token.host, token.configured]), [['gitee.com', false]])
+assert.deepEqual(settings.value.tokens.map((token) => [token.host, token.configured]), [['gitee.com', false], ['github.com', false]])
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'POST',
-  url: '/feature-workbench/settings-api/settings',
+  url: '/workspace/settings-api/settings',
   async *[Symbol.asyncIterator]() {
     yield Buffer.from(JSON.stringify({ autoEnter: true }))
   },
@@ -214,18 +239,18 @@ assert.equal(saved.ok, true, `settings write failed: ${response.body.slice(0, 20
 assert.equal(saved.value.config.autoEnter, true)
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'GET',
-  url: '/feature-workbench/settings-api/repos?sessionId=s1',
+  url: '/workspace/settings-api/repos?sessionId=s1',
 }, response)
 const repos = JSON.parse(response.body)
 assert.equal(repos.ok, true, `repos route failed: ${response.body.slice(0, 200)}`)
 assert.deepEqual(repos.value, [])
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'POST',
-  url: '/feature-workbench/settings-api/token',
+  url: '/workspace/settings-api/token',
   async *[Symbol.asyncIterator]() {
     yield Buffer.from(JSON.stringify({ host: 'gitee.com', token: 'verify-token' }))
   },

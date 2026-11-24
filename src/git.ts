@@ -227,6 +227,39 @@ export async function isDirty(path: string, options: GitOptions = {}): Promise<b
   return result.ok && result.stdout.trim() !== ''
 }
 
+/** Branch and working-tree state read in one Git call. */
+export interface CheckoutState {
+  /** Checked-out branch, or an empty string for a detached HEAD. */
+  branch: string
+  /** Whether the working tree or index has any change. */
+  dirty: boolean
+}
+
+/**
+ * Read a checkout's branch and dirty state with one `git status` call.
+ *
+ * `status --porcelain=v2 --branch` prints the branch header and every changed
+ * path, so this replaces two separate Git invocations per worktree.
+ * @param path - checkout directory.
+ * @param options - cancellation and timeout.
+ * @returns the parsed state; both fields are empty/false when Git fails.
+ */
+export async function checkoutState(path: string, options: GitOptions = {}): Promise<CheckoutState> {
+  const result = await git(['-C', path, 'status', '--porcelain=v2', '--branch'], { ...options, allowFailure: true })
+  if (!result.ok) return { branch: '', dirty: false }
+  let branch = ''
+  let dirty = false
+  for (const line of result.stdout.split('\n')) {
+    if (line.startsWith('# branch.head ')) {
+      const value = line.slice('# branch.head '.length).trim()
+      branch = value === '(detached)' ? '' : value
+      continue
+    }
+    if (line.trim() !== '' && !line.startsWith('#')) dirty = true
+  }
+  return { branch, dirty }
+}
+
 /**
  * Name of the repository's default branch, for "is this work merged?" checks.
  *

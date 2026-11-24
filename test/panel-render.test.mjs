@@ -62,6 +62,7 @@ test('the panel renders and opens the create form', async () => {
     warnings: [],
     boundFeature: 'feat-demo',
     boundRepo: 'taichu-info',
+    sessionLabel: 'dcu-mlu 监控',
     scannedAt: new Date().toISOString(),
     truncated: false,
   }
@@ -77,7 +78,7 @@ test('the panel renders and opens the create form', async () => {
         dirty: false,
         currentBranch: 'main',
         defaultBranch: 'main',
-        branches: ['feat/some-long-feature', 'origin/main'],
+        branches: ['main', 'feat/some-long-feature', 'origin/main'],
       }])
     }
     if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, features: [], notes: [], scannedAt: '' })
@@ -86,7 +87,7 @@ test('the panel renders and opens the create form', async () => {
         active: { feature: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
         entries: [
           { path: '/tmp/project/feat-demo/taichu-info', feature: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
-          { path: '/tmp/project/feat-other/taichu-api', feature: 'feat-other', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
+          { path: '/tmp/project/feat-demo/taichu-api', feature: 'feat-demo', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
         ],
       })
     }
@@ -129,7 +130,16 @@ test('the panel renders and opens the create form', async () => {
   try {
     rootReact.render(React.createElement(Body))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
-    assert.match(container.textContent, /Worktrees/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    assert.match(container.textContent, /会话/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    // Humans read the title; the raw id stays in the tooltip only.
+    assert.match(container.textContent, /dcu-mlu 监控/u)
+    assert.doesNotMatch(container.textContent, /session-x/u)
+    // Two remembered worktrees of the same requirement collapse into one row.
+    assert.match(container.textContent, /已绑定 · 1/u)
+    // The Workspace directory itself must be visible on the card.
+    assert.match(container.textContent, /\/tmp\/project\/feat-demo/u)
+    assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
+    assert.doesNotMatch(container.textContent, /已绑定 · 2/u)
 
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.
@@ -172,38 +182,47 @@ test('the panel renders and opens the create form', async () => {
     if (!/新建工作区/u.test(container.textContent ?? '')) {
       console.log('REACT ERRORS:\n' + errors.join('\n---\n'))
     }
-    assert.match(container.textContent, /新建 worktrees/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
+    assert.match(container.textContent, /新建 Workspace/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
     assert.match(container.textContent, /选择仓库|已选/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    // Selecting a repository reveals its editor in the "已选" section; the
-    // branch list there is searchable.
+    // Selecting a repository reveals its editor; the development branch is a
+    // searchable picker whose list includes the checkout's existing branches.
     const repoLabel = [...container.querySelectorAll('label')]
       .find(label => label.textContent?.includes('taichu-info'))
     assert.ok(repoLabel !== undefined, 'repository row present')
     const repoCheckbox = repoLabel.querySelector('input[type="checkbox"]')
     repoCheckbox.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    // 开发分支：预填自动分支名；起始分支是可搜索下拉，只接受列表里的值。
-    const branchInputs = [...container.querySelectorAll('input')]
-      .filter(input => input.value?.startsWith('feat/'))
-    assert.ok(branchInputs.length > 0, '开发分支已预填自动分支名')
-    const baseButton = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('主干'))
-    assert.ok(baseButton !== undefined, '起始分支下拉存在')
-    baseButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
-    await new Promise(resolveNext => setTimeout(resolveNext, 40))
+
+    const branchTrigger = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('自动新建'))
+    assert.ok(branchTrigger !== undefined, 'branch picker present')
+    branchTrigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
     const search = [...container.querySelectorAll('input')]
       .find(input => input.placeholder === '搜索分支…')
-    assert.ok(search !== undefined, '起始分支支持搜索')
-    search.value = 'long'
+    assert.ok(search !== undefined, 'branch search opened')
+    search.value = 'some-long'
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
-    await new Promise(resolveNext => setTimeout(resolveNext, 40))
-    const option = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('feat/some-long-feature'))
-    assert.ok(option !== undefined, '过滤后的分支选项存在')
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    assert.ok(option !== undefined, 'existing branch listed')
     option.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    assert.equal(search.isConnected, false, 'picker closed after choosing')
+    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    assert.ok(reassigned !== undefined, 'chosen branch shown on the trigger')
+
+    // Choosing the branch the main checkout holds offers the release option.
+    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    reopened.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    const mainOption = [...container.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('main'))
+    assert.ok(mainOption !== undefined, 'current branch listed')
+    mainOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    assert.match(container.textContent, /主检出占用/u)
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
 
@@ -231,6 +250,7 @@ test('a crashing panel reports the error instead of rendering blank', async () =
     warnings: [],
     boundFeature: 'feat-demo',
     boundRepo: 'taichu-info',
+    sessionLabel: 'dcu-mlu 监控',
     scannedAt: '',
     truncated: false,
   })

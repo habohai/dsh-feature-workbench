@@ -17,10 +17,10 @@ import type {
 } from '../panel-types.js'
 
 /** Route prefix of the read-only panel data. */
-const BASE = '/feature-workbench/api'
+const BASE = '/workspace/api'
 
 /** Route prefix of the routes that need configuration and credentials. */
-const SETTINGS_BASE = '/feature-workbench/settings-api'
+const SETTINGS_BASE = '/workspace/settings-api'
 
 /**
  * Call one Host route and unwrap its envelope.
@@ -51,10 +51,15 @@ async function callRoute<T>(method: string, params: Record<string, string | unde
  * @param refresh - whether the Host should bypass its short-lived cache.
  * @returns features, repository branches, documents, and legacy worktrees.
  */
-export function fetchFeatures(sessionId: string | undefined, refresh: boolean): Promise<PanelSnapshot> {
+export function fetchFeatures(
+  sessionId: string | undefined,
+  refresh: boolean,
+  options: { legacy?: boolean } = {},
+): Promise<PanelSnapshot> {
   return callRoute<PanelSnapshot>('features', {
     sessionId,
     refresh: refresh ? '1' : undefined,
+    legacy: options.legacy === true ? '1' : '0',
   })
 }
 
@@ -153,7 +158,7 @@ export interface CreatedWorkspace {
   ok: boolean
   feature: string
   featureDir: string
-  repos: Array<{ name: string; status: string; path: string; branch: string; error?: string }>
+  repos: Array<{ name: string; slot?: string; status: string; path: string; branch: string; error?: string; occupied?: string }>
   entered: string
   warnings: string[]
 }
@@ -181,7 +186,7 @@ export function createWorkspace(
   sessionId: string | undefined,
   input: {
     feature: string
-    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string }>
+    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string; release?: boolean }>
     enter: boolean
     /** Fetch origin before creating (the base then follows the remote trunk). */
     fetch?: boolean
@@ -199,11 +204,31 @@ export function createWorkspace(
 export function bindWorkspace(
   sessionId: string | undefined,
   path: string,
+  options: { takeover?: boolean } = {},
 ): Promise<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }> {
   return callSettings<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }>(
     'POST',
     `bind?sessionId=${encodeURIComponent(sessionId ?? '')}`,
-    { path },
+    { path, ...options },
+  )
+}
+
+/** One live Session that already sits inside a directory. */
+export interface OccupiedSession {
+  sessionId: string
+  cwd: string
+}
+
+/**
+ * Live Sessions (other than this one) whose working directory is inside a path.
+ * @param sessionId - asking Session.
+ * @param path - feature or worktree directory.
+ * @returns the occupying Sessions.
+ */
+export function fetchOccupancy(sessionId: string | undefined, path: string): Promise<{ sessions: OccupiedSession[] }> {
+  return callSettings<{ sessions: OccupiedSession[] }>(
+    'GET',
+    `occupancy?sessionId=${encodeURIComponent(sessionId ?? '')}&path=${encodeURIComponent(path)}`,
   )
 }
 
@@ -285,11 +310,12 @@ export function fetchBindings(sessionId: string | undefined): Promise<BindingsSn
 export function switchWorktree(
   sessionId: string | undefined,
   path: string,
+  options: { takeover?: boolean } = {},
 ): Promise<BindingsSnapshot & { cwd: string }> {
   return callSettings<BindingsSnapshot & { cwd: string }>(
     'POST',
     `switch?sessionId=${encodeURIComponent(sessionId ?? '')}`,
-    { path },
+    { path, ...options },
   )
 }
 
@@ -307,5 +333,23 @@ export function forgetWorktreeRecord(
     'POST',
     `forget?sessionId=${encodeURIComponent(sessionId ?? '')}`,
     { path },
+  )
+}
+
+
+/**
+ * Adopt an existing worktree into a feature directory.
+ * @param sessionId - Session whose project is used.
+ * @param input - feature, existing path, and destination slot.
+ * @returns the move result.
+ */
+export function adoptIntoFeature(
+  sessionId: string | undefined,
+  input: { feature: string; path: string; slot?: string },
+): Promise<{ ok: boolean; feature: string; repo: string; from: string; to: string; branch: string; message: string }> {
+  return callSettings<{ ok: boolean; feature: string; repo: string; from: string; to: string; branch: string; message: string }>(
+    'POST',
+    `adopt?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    input,
   )
 }

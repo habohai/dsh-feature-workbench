@@ -15,6 +15,8 @@ export const TOKEN = {
   surface: 'var(--dsw-alias-bg-layer-3, rgba(127,127,127,0.08))',
   hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.16))',
   warning: 'var(--dsw-alias-border-inverted, rgba(200,120,0,0.55))',
+  /** Readable text colour for failures; the border token is too pale for text. */
+  danger: 'var(--dsw-alias-label-warning, #b54708)',
 } as const
 
 /** Brand accent of the plugin artwork. */

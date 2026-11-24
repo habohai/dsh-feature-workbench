@@ -73,7 +73,7 @@ function TokenHostRow(props: {
 /** The settings card registered into the `settings.section` slot. */
 export function SettingsCard(): ReactNode {
   return (
-    <ErrorBoundary label="Worktrees 设置">
+    <ErrorBoundary label="Workspace 设置">
       <SettingsCardInner />
     </ErrorBoundary>
   )
@@ -168,7 +168,7 @@ function SettingsCardInner(): ReactNode {
   return (
     <div style={{ color: TOKEN.text, fontSize: 13, maxWidth: 720 }}>
       <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-        一组 worktrees 一个需求目录：<code style={{ fontFamily: MONO }}>&lt;项目&gt;/&lt;需求&gt;/&lt;仓库&gt;</code> 放各仓库工作树，
+        一个 Workspace 一个需求目录：<code style={{ fontFamily: MONO }}>&lt;项目&gt;/&lt;需求&gt;/&lt;仓库&gt;</code> 放各仓库工作树，
         文档统一进 <code style={{ fontFamily: MONO }}>&lt;需求&gt;/docs</code>。下面改动写入当前 profile 的
         patch，<code style={{ fontFamily: MONO }}>feature-workbench</code> 行。
       </div>
@@ -197,6 +197,15 @@ function SettingsCardInner(): ReactNode {
           style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
         />
       ))}
+      {fieldRow('GitHub 实例', '一行一个域名；github.com 之外填 GitHub Enterprise 的域名', (
+        <textarea
+          rows={2}
+          value={values.githubHosts.join('\n')}
+          placeholder="github.com"
+          onChange={event => patch({ githubHosts: event.target.value.split('\n').map(line => line.trim()).filter(line => line !== '') })}
+          style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
+        />
+      ))}
       {fieldRow('Git 超时', '单条 git 命令的超时（毫秒）', (
         <input
           type="number"
@@ -213,7 +222,7 @@ function SettingsCardInner(): ReactNode {
           注入约定段落
         </label>
       ))}
-      {fieldRow('创建后进入', 'feature_worktree_create 建完自动 cd 到第一个工作树', (
+      {fieldRow('创建后进入', 'workspace_create 建完自动 cd 到第一个工作树', (
         <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5 }}>
           <input type="checkbox" checked={values.autoEnter} onChange={event => patch({ autoEnter: event.target.checked })} />
           自动进入工作树
@@ -238,9 +247,9 @@ function SettingsCardInner(): ReactNode {
       </div>
 
       <div style={{ borderTop: `1px solid ${TOKEN.border}`, margin: '12px 0', paddingTop: 10 }}>
-        <div style={{ fontSize: 12.5, marginBottom: 2 }}>Gitee token</div>
+        <div style={{ fontSize: 12.5, marginBottom: 2 }}>PR token（Gitee / GitHub）</div>
         <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 6 }}>
-          PR 列需要各实例的访问令牌（私有仓库必需）。token 保存在系统凭据存储里，不写入配置文件；
+          PR 列需要各实例的访问令牌（私有仓库必需；GitHub 用 Personal Access Token）。token 保存在系统凭据存储里，不写入配置文件；
           页面只显示状态，不回显值。私有化部署若用自签证书，设置环境变量
           <code style={{ fontFamily: MONO }}> NODE_EXTRA_CA_CERTS=/path/ca.pem</code> 后再重启应用。
         </div>

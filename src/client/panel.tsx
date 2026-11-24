@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot } from './api.js'
+import { adoptIntoFeature, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, OccupiedSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -221,7 +221,42 @@ function TreeGlyph(props: { last: boolean }): ReactNode {
   )
 }
 
-/** Compact list of the worktrees a Session has bound, with one active. */
+/**
+ * Short label for a Session id, for inline "who is using this" hints.
+ * @param id - Session id.
+ * @returns a compact label.
+ */
+function shortSession(id: string): string {
+  if (id === '') return '(未命名会话)'
+  return id.length <= 12 ? id : `…${id.slice(-6)}`
+}
+
+/** One requirement's remembered worktrees. */
+interface BindingGroup {
+  feature: string
+  entries: BindingEntry[]
+  active?: BindingEntry
+}
+
+/**
+ * Collapse remembered worktree entries into one group per requirement.
+ * @param entries - remembered entries, newest first.
+ * @param activePath - currently active path, if any.
+ * @returns one group per requirement.
+ */
+function groupBindingEntries(entries: BindingEntry[], activePath: string): BindingGroup[] {
+  const map = new Map<string, BindingEntry[]>()
+  for (const entry of entries) {
+    const key = entry.feature === '' ? entry.path : entry.feature
+    map.set(key, [...(map.get(key) ?? []), entry])
+  }
+  return [...map.entries()].map(([feature, list]) => {
+    const active = list.find(entry => entry.path === activePath || activePath.startsWith(`${entry.path}/`))
+    return { feature, entries: list, ...(active === undefined ? {} : { active }) }
+  })
+}
+
+/** Compact list of the Worktrees a Session has bound, one row per requirement. */
 function BindingSwitcher(props: {
   entries: BindingEntry[]
   activePath: string
@@ -229,42 +264,48 @@ function BindingSwitcher(props: {
   onForget: (path: string) => void
 }): ReactNode {
   const { entries, activePath, onSwitch, onForget } = props
+  // Binding a single repository inside a requirement used to add one row per
+  // repository, which made one requirement look like several bindings.
+  const groups = useMemo(() => groupBindingEntries(entries, activePath), [entries, activePath])
   return (
     <div style={{ display: 'grid', gap: 4 }}>
-      {entries.map((entry) => {
-        const active = entry.path === activePath
+      {groups.map((group) => {
+        const active = group.active
+        const target = group.entries[0]
         return (
           <div
-            key={entry.path}
+            key={group.feature}
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 6,
               minWidth: 0,
-              border: `1px solid ${active ? ACCENT : TOKEN.border}`,
+              border: `1px solid ${active === undefined ? TOKEN.border : ACCENT}`,
               borderRadius: 7,
               padding: '4px 8px',
-              background: active ? TOKEN.surface : 'transparent',
+              background: active === undefined ? 'transparent' : TOKEN.surface,
             }}
           >
             <span style={{ fontFamily: MONO, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
-              {entry.feature}
-              {entry.slot === '' ? '' : ` / ${entry.slot}`}
+              {group.feature}
             </span>
-            {entry.branch !== '' && (
-              <span
-                title={entry.branch}
-                style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 10, flex: 'none', maxWidth: 84, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-              >
-                {entry.branch}
-              </span>
-            )}
-            {active ? (
-              <span style={{ color: ACCENT, fontSize: 10, flex: 'none' }}>当前</span>
-            ) : (
+            <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>
+              {active === undefined
+                ? `${group.entries.length} 个`
+                : `当前${active.slot === '' ? '' : ` · ${active.slot}`}`}
+            </span>
+            {active !== undefined ? null : (
               <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
-                <button type="button" style={ghostButton()} onClick={() => onSwitch(entry.path)}>切换</button>
-                <button type="button" style={ghostButton()} onClick={() => onForget(entry.path)}>移除记录</button>
+                <button type="button" style={ghostButton()} onClick={() => onSwitch(target.path)}>切换</button>
+                <button
+                  type="button"
+                  style={ghostButton()}
+                  onClick={() => {
+                    for (const entry of group.entries) onForget(entry.path)
+                  }}
+                >
+                  移除记录
+                </button>
               </span>
             )}
           </div>
@@ -280,11 +321,10 @@ function RepoRow(props: {
   pulls?: PanelFeaturePulls['repos'][number]
   duplicate: boolean
   last: boolean
-  onBind: (path: string) => void
   onRemove: (slot: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onBind, onRemove, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, docsOf } = props
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
   return (
@@ -316,9 +356,6 @@ function RepoRow(props: {
           />
         )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.55, transition: 'opacity 120ms' }}>
-          <button type="button" style={ghostButton()} title="把本会话绑定到这个工作树" onClick={() => onBind(repo.path)}>
-            绑定
-          </button>
           <button type="button" style={ghostButton()} title="移除这个 worktree（默认保留分支）" onClick={() => onRemove(repo.name)}>
             移除
           </button>
@@ -363,6 +400,7 @@ function RepoRow(props: {
 /** One feature node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
   feature: PanelFeature
+  titles?: Record<string, string>
   pulls?: PanelFeaturePulls
   badge?: string
   onOpen: (feature: PanelFeature, doc: PanelDoc) => void
@@ -371,10 +409,12 @@ function FeatureCard(props: {
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
 }) {
-  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind } = props
+  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, titles } = props
+  const sessionName = (id: string): string => titles?.[id] ?? shortSession(id)
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
+  const [copiedPath, setCopiedPath] = useState(false)
   const groups = useMemo(() => groupDocs(feature.docs), [feature.docs])
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
@@ -447,10 +487,38 @@ function FeatureCard(props: {
             )}
           </button>
         </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 18, minWidth: 0 }}>
+          <span
+            title={feature.dir}
+            style={{ fontFamily: MONO, fontSize: 10, color: TOKEN.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}
+          >
+            {feature.dir}
+          </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            title="复制 Workspace 目录"
+            onClick={() => {
+              const write = navigator.clipboard?.writeText(feature.dir)
+              if (write === undefined) return
+              write.then(() => {
+                setCopiedPath(true)
+                window.setTimeout(() => setCopiedPath(false), 1500)
+              }, () => undefined)
+            }}
+          >
+            {copiedPath ? '已复制' : '复制路径'}
+          </button>
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
-          <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}>
+          <span
+            title={feature.sessions === undefined || feature.sessions.length === 0 ? undefined : `绑定：${feature.sessions.map(sessionName).join('、')}`}
+            style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
+          >
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
-            {feature.sessions !== undefined && feature.sessions.length > 0 ? ` · ${feature.sessions.length} 会话` : ''}
+            {feature.sessions !== undefined && feature.sessions.length > 0
+              ? ` · ${feature.sessions.length} 个会话绑定`
+              : ''}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
@@ -466,7 +534,7 @@ function FeatureCard(props: {
             {badge === undefined && onBind !== undefined && (
               <button
                 type="button"
-                title="把本会话绑定到这组 Worktrees"
+                title="把本会话绑定到这个 Workspace"
                 onClick={() => onBind(feature.dir)}
                 style={ghostButton()}
               >
@@ -476,7 +544,7 @@ function FeatureCard(props: {
             {onAdd !== undefined && (
               <button
                 type="button"
-                title="给这组 worktrees 添加仓库或契约仓 slot"
+                title="给这个 Workspace 添加仓库或契约仓 slot"
                 onClick={() => onAdd()}
                 style={ghostButton()}
               >
@@ -486,7 +554,7 @@ function FeatureCard(props: {
             {onDelete !== undefined && (
               <button
                 type="button"
-                title="删除这组 worktrees"
+                title="删除这个 Workspace"
                 onClick={() => setConfirming(current => !current)}
                 style={ghostButton()}
               >
@@ -543,7 +611,6 @@ function FeatureCard(props: {
                   pulls={pullsByRepo.get(repo.name)}
                   duplicate={duplicateRepos.has(repo.repository ?? repo.name)}
                   last={index === feature.repos.length - 1 && !hasDocs}
-                  onBind={onBind}
                   onRemove={setRemovingSlot}
                   docsOf={docCountOf}
                 />
@@ -914,6 +981,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [slots, setSlots] = useState<Record<string, string>>({})
   const [bases, setBases] = useState<Record<string, string>>({})
+  const [releases, setReleases] = useState<Record<string, boolean>>({})
+  const [customBranch, setCustomBranch] = useState<Record<string, boolean>>({})
   const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
@@ -945,7 +1014,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     return repo.currentBranch ?? repo.defaultBranch ?? 'HEAD'
   }
   const branchOptions = (repo: LocalRepository): BranchOption[] => {
-    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}`, hint: '新分支' }]
+    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}` }]
     if (repo.currentBranch !== undefined) options.push({ value: repo.currentBranch, label: repo.currentBranch, hint: '当前' })
     if (repo.defaultBranch !== undefined && repo.defaultBranch !== repo.currentBranch) {
       options.push({ value: repo.defaultBranch, label: repo.defaultBranch, hint: '主干' })
@@ -953,6 +1022,18 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     for (const branch of repo.branches ?? []) {
       if (branch === repo.currentBranch || branch === repo.defaultBranch) continue
       options.push({ value: branch, label: branch, hint: branch.startsWith('origin/') ? '远端' : '本地' })
+    }
+    return options
+  }
+  const devBranchOptions = (repo: LocalRepository): BranchOption[] => {
+    const options: BranchOption[] = [{ value: '', label: `自动新建 ${autoBranch}` }]
+    for (const branch of repo.branches ?? []) {
+      if (branch.startsWith('origin/')) continue
+      options.push({
+        value: branch,
+        label: branch,
+        hint: branch === repo.currentBranch ? '主检出' : '本地',
+      })
     }
     return options
   }
@@ -1024,6 +1105,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           source: entry.source,
           ...(entry.base === undefined ? {} : { base: entry.base }),
           ...(entry.branch === '' ? {} : { branch: entry.branch }),
+          ...(releases[entry.key] === true ? { release: true } : {}),
         })),
         enter,
         fetch: fetchFirst,
@@ -1048,23 +1130,78 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           <button type="button" style={buttonStyle()} onClick={onCreated}>关闭</button>
         </div>
         <div style={CONTENT}>
-          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-            有仓库没有建成工作树：
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
+            目录已创建：<span style={{ fontFamily: MONO }}>{result.featureDir}</span>
+            <br />
+            下面这些仓库的分支已经被别的目录占用，可以直接把那个目录**移进**这个需求里
+            （分支不变、未提交改动一起带走），等于把分支从旧位置解绑、挂到新位置：
           </div>
-          {result.repos.map(row => (
-            <div key={`${row.name}:${row.branch}`} style={{ marginBottom: 8 }}>
-              <div style={{ fontSize: 12 }}>
-                <span style={{ fontFamily: MONO }}>{row.name}</span>
-                <span style={{ marginLeft: 6, color: row.status === 'failed' ? TOKEN.warning : TOKEN.muted, fontSize: 11 }}>
-                  {row.status}
-                </span>
-                <span style={{ marginLeft: 6, fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>[{row.branch}]</span>
+          {result.repos.map(row => {
+            const statusText = row.status === 'failed' ? '失败'
+              : row.status === 'attached' ? '已挂到已有分支'
+                : row.status === 'exists' ? '已存在' : '已创建'
+            return (
+              <div
+                key={`${row.name}:${row.branch}`}
+                style={{
+                  border: `1px solid ${TOKEN.border}`,
+                  borderRadius: 8,
+                  padding: '7px 9px',
+                  marginBottom: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
+                  <span style={{ fontFamily: MONO }}>{row.name}</span>
+                  <span style={{ color: row.status === 'failed' ? TOKEN.danger : TOKEN.muted, fontSize: 11 }}>{statusText}</span>
+                  <span style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>[{row.branch}]</span>
+                </div>
+                {row.status === 'failed' && (
+                  <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, marginTop: 4 }}>
+                    {row.error !== undefined && row.error !== '' ? row.error : '未知错误'}
+                  </div>
+                )}
+                {row.status === 'failed' && row.occupied !== undefined && (
+                  <button
+                    type="button"
+                    style={{ ...buttonStyle(), marginTop: 6 }}
+                    title={`把 ${row.occupied} 移进 ${result.feature}/${row.slot ?? row.name}`}
+                    onClick={() => {
+                      void adoptIntoFeature(sessionId, {
+                        feature: result.feature,
+                        path: row.occupied ?? '',
+                        slot: row.slot ?? row.name,
+                      }).then(onCreated, (reason: unknown) => {
+                        setError(reason instanceof Error ? reason.message : String(reason))
+                      })
+                    }}
+                  >
+                    移到 {result.feature}/{row.slot ?? row.name}（保留改动）
+                  </button>
+                )}
               </div>
-              {row.error !== undefined && row.error !== '' && (
-                <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6 }}>{row.error}</div>
-              )}
-            </div>
-          ))}
+            )
+          })}
+          {result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length > 1 && (
+            <button
+              type="button"
+              style={{ ...primaryButton(), marginBottom: 8 }}
+              onClick={() => {
+                const rows = result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined)
+                void rows.reduce<Promise<unknown>>(
+                  (chain, row) => chain.then(() => adoptIntoFeature(sessionId, {
+                    feature: result.feature,
+                    path: row.occupied ?? '',
+                    slot: row.slot ?? row.name,
+                  })),
+                  Promise.resolve(),
+                ).then(onCreated, (reason: unknown) => {
+                  setError(reason instanceof Error ? reason.message : String(reason))
+                })
+              }}
+            >
+              全部移到 {result.feature}（{result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length} 个）
+            </button>
+          )}
           {result.warnings.map(warning => (
             <div key={warning} style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>{warning}</div>
           ))}
@@ -1081,18 +1218,18 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div style={HEADER}>
         <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {adding ? `添加仓库 · ${initialFeature}` : '新建 worktrees'}
+          {adding ? `添加仓库 · ${initialFeature}` : '新建 Workspace'}
         </strong>
         <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
       </div>
       <div style={CONTENT}>
         <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 10 }}>
           {adding
-            ? '勾选要加进来的仓库 → 在「已选」里选分支 → 添加。只往这组 worktrees 里加工作树，已有仓库、分支和文档都不动。'
+            ? '勾选要加进来的仓库 → 在「已选」里选分支 → 添加。只往这个 Workspace 里加工作树，已有仓库、分支和文档都不动。'
             : '勾选仓库 → 在「已选」里选分支 → 创建。一个需求一个目录，每个仓库进去后各自建工作树。'}
         </div>
 
-        <FormLabel text="需求名" hint={adding ? '这组 worktrees 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
+        <FormLabel text="需求名" hint={adding ? '这个 Workspace 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
           <input
             type="text"
             value={feature}
@@ -1193,18 +1330,64 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 </div>
                 <FormLabel
                   text="开发分支"
-                  hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '复用已有分支' : '新建分支'}
+                  hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '使用已有本地分支' : '新建分支'}
                 >
-                  <input
-                    type="text"
-                    value={branch === '' ? autoBranch : branch}
-                    onChange={event => {
-                      const next = event.target.value.trim()
-                      setBranches(current => ({ ...current, [key]: next === autoBranch ? '' : event.target.value }))
-                    }}
-                    style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO }}
-                  />
+                  {customBranch[key] === true ? (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        value={branch}
+                        placeholder={autoBranch}
+                        onChange={event => setBranches(current => ({ ...current, [key]: event.target.value }))}
+                        style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO, flex: '1 1 auto' }}
+                      />
+                      <button
+                        type="button"
+                        style={ghostButton()}
+                        onClick={() => setCustomBranch(current => ({ ...current, [key]: false }))}
+                      >
+                        选已有
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+                        <SearchSelect
+                          value={branch}
+                          options={devBranchOptions(repo)}
+                          placeholder={`自动新建 ${autoBranch}`}
+                          onChange={value => setBranches(current => ({ ...current, [key]: value }))}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        style={ghostButton()}
+                        title="输入一个不存在的分支名，从起始分支新建"
+                        onClick={() => setCustomBranch(current => ({ ...current, [key]: true }))}
+                      >
+                        自定义
+                      </button>
+                    </div>
+                  )}
                 </FormLabel>
+                {branch !== '' && branch === repo.currentBranch && (
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>
+                    <input
+                      type="checkbox"
+                      checked={releases[key] === true}
+                      onChange={event => setReleases(current => ({ ...current, [key]: event.target.checked }))}
+                    />
+                    <span>
+                      这条分支正被主检出占用。勾选后会把主检出切回主干，再把它挂到新工作树
+                      （主检出需无未提交改动）。
+                    </span>
+                  </label>
+                )}
+                {branch !== '' && (repo.branches ?? []).includes(branch) && (
+                  <div style={{ color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>
+                    直接使用这条已有分支，不会新建、也不会移动它。
+                  </div>
+                )}
                 {!((repo.branches ?? []).includes(branch) && branch !== '') && (
                   <FormLabel text="起始分支" hint="新分支从这拉；支持搜索">
                     <SearchSelect
@@ -1324,12 +1507,18 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
   const [bindings, setBindings] = useState<BindingsSnapshot>()
+  const [picking, setPicking] = useState(false)
+  const [claiming, setClaiming] = useState<{ path: string, feature: string, sessions: OccupiedSession[] }>()
   const boundName = snapshot?.boundFeature ?? ''
+  const features = snapshot?.features ?? []
+  const legacy = snapshot?.legacy ?? []
+  const bound = features.find(feature => feature.name === boundName)
+  const others = features.filter(feature => feature.name !== boundName)
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
     try {
-      const next = await fetchFeatures(sessionId, refresh)
+      const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
       setSnapshot(next)
       setError(undefined)
     } catch (reason) {
@@ -1363,17 +1552,33 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     void loadBindings()
   }, [load, loadPulls, loadBindings])
 
-  const bind = useCallback(async (path: string): Promise<void> => {
+  const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
     try {
-      await bindWorkspace(sessionId, path)
+      await bindWorkspace(sessionId, path, takeover ? { takeover: true } : {})
       setCreating(false)
+      setPicking(false)
+      setClaiming(undefined)
       await load(true)
       await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, load])
+  }, [sessionId, load, loadBindings])
+
+  const bind = useCallback(async (path: string, feature: string): Promise<void> => {
+    setError(undefined)
+    try {
+      const occupancy = await fetchOccupancy(sessionId, path)
+      if (occupancy.sessions.length > 0) {
+        setClaiming({ path, feature, sessions: occupancy.sessions })
+        return
+      }
+      await doBind(path, false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, doBind])
 
   const addWorktree = useCallback((feature: PanelFeature): void => {
     setCreatingFeature(feature.name)
@@ -1456,22 +1661,115 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     )
   }
 
+  if (claiming !== undefined) {
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>接管 {claiming.feature}</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.danger, fontSize: 12, lineHeight: 1.8, marginBottom: 10 }}>
+            这个 Workspace 正被 {claiming.sessions.length} 个会话使用：
+            {claiming.sessions.map(row => snapshot?.sessionTitles?.[row.sessionId] ?? row.sessionId).join('、')}。
+          </div>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
+            一个会话同时只绑定一个 Workspace。继续会先把这些会话**解绑回项目根目录**，再把本会话绑定过来；
+            它们记得的 Workspace 列表不会丢。
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" style={primaryButton()} onClick={() => void doBind(claiming.path, true)}>
+              解绑它们并绑定到本会话
+            </button>
+            <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (picking) {
+    const candidates = features.filter(feature => feature.name !== boundName)
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>绑定已有 Workspace</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setPicking(false)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
+            选一个已有 Workspace 绑定到当前会话。若它正被别的会话使用，会先让你确认是否把它们解绑。
+          </div>
+          {candidates.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>
+              没有可绑定的其它 Workspace；用「＋ 新建」建一个。
+            </div>
+          )}
+          <div style={{ display: 'grid', gap: 6 }}>
+            {candidates.map(feature => (
+              <div
+                key={feature.dir}
+                style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '7px 9px', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+              >
+                <span style={{ fontFamily: MONO, fontSize: 12, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {feature.name}
+                </span>
+                <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{feature.repos.length} 仓库</span>
+                {(feature.sessions?.length ?? 0) > 0 && (
+                  <span
+                    style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    title={feature.sessions?.join('、')}
+                  >
+                    {feature.sessions?.length} 会话在用（{feature.sessions?.slice(0, 2).map(id => snapshot?.sessionTitles?.[id] ?? shortSession(id)).join('、')}）
+                  </span>
+                )}
+                <button type="button" style={buttonStyle()} onClick={() => void bind(feature.dir, feature.name)}>
+                  绑定
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (view !== undefined) {
     return <DocumentView feature={view.feature} doc={view.doc} onBack={() => setView(undefined)} />
   }
 
-  const features = snapshot?.features ?? []
-  const legacy = snapshot?.legacy ?? []
-  const bound = features.find(feature => feature.name === boundName)
-  const others = features.filter(feature => feature.name !== boundName)
   const pullsOf = (feature: PanelFeature): PanelFeaturePulls | undefined =>
     pulls?.features.find(candidate => candidate.feature === feature.name)
   const session = mode === 'session'
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ fontSize: 12.5 }}>{session ? '本会话 worktrees' : 'Worktrees 管理'}</strong>
-        <span style={{ flex: '1 1 auto' }} />
+        {/* The tab chip already names the plugin; this row is for humans, so it
+            shows the Session title (never the raw id — that stays in the tooltip). */}
+        <span style={{ fontSize: 12.5, fontWeight: 600, flex: 'none' }}>会话</span>
+        <span
+          title={sessionId === undefined
+            ? '侧栏没有正在显示的会话'
+            : snapshot?.sessionLabel === undefined || snapshot.sessionLabel === ''
+              ? `会话 id：${sessionId}（Host 未提供标题，检查 sessionQuery 是否挂载）`
+              : `会话 id：${sessionId}`}
+          style={{
+            color: snapshot?.sessionLabel === undefined ? TOKEN.muted : TOKEN.text,
+            fontSize: 11.5,
+            flex: '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {snapshot?.sessionLabel !== undefined && snapshot.sessionLabel !== ''
+            ? snapshot.sessionLabel
+            : sessionId === undefined ? '（无）' : '未命名会话'}
+        </span>
+        {session && (
+          <button type="button" style={ghostButton()} onClick={() => setPicking(true)}>绑定已有</button>
+        )}
         <button type="button" style={primaryButton()} onClick={() => { setCreatingFeature(undefined); setCreating(true) }}>＋ 新建</button>
         <button
           type="button"
@@ -1493,19 +1791,19 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       )}
       <div style={CONTENT}>
         {snapshot === undefined && loading && (
-          <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目的工作树…</div>
+          <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目…</div>
         )}
 
         {session && snapshot !== undefined && bound === undefined && (
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8 }}>
-            当前会话没有绑定 worktrees。
+            当前会话没有绑定 Workspace。
             <br />
-            用上面的「＋ 新建」建一组，或切到「管理」页签，在已有的一组上点「绑定」。
+            用「＋ 新建」建一组，或点「绑定已有」选一组已经存在的。
           </div>
         )}
         {session && (bindings?.entries?.length ?? 0) > 0 && (
           <div style={{ marginBottom: 10 }}>
-            {sectionLabel(`已绑定 · ${bindings?.entries?.length ?? 0}`)}
+            {sectionLabel(`已绑定 · ${groupBindingEntries(bindings?.entries ?? [], bindings?.active?.path ?? '').length}`)}
             <BindingSwitcher
               entries={bindings?.entries ?? []}
               activePath={bindings?.active?.path ?? ''}
@@ -1517,10 +1815,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {session && bound !== undefined && (
           <FeatureCard
             feature={bound}
+            titles={snapshot?.sessionTitles}
             pulls={pullsOf(bound)}
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
-            onBind={path => void bind(path)}
+            onBind={path => void bind(path, bound.name)}
             onAdd={() => addWorktree(bound)}
             onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
             onUnbind={() => void unbind()}
@@ -1529,22 +1828,23 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 
         {!session && features.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
-            项目里还没有 worktrees。用「＋ 新建」建一组，或在会话里让 Agent 调
-            <code style={{ fontFamily: MONO }}> feature_worktree_create</code>。
+            项目里还没有 Workspace。用「＋ 新建」建一个，或在会话里让 Agent 调
+            <code style={{ fontFamily: MONO }}> workspace_create</code>。
           </div>
         )}
         {!session && features.length > 0 && (
           <>
-            {sectionLabel(`项目 worktrees · ${features.length}`)}
+            {sectionLabel(`项目 Workspace · ${features.length}`)}
             <div style={{ display: 'grid', gap: 8 }}>
               {features.map(feature => (
                 <FeatureCard
                   key={feature.dir}
                   feature={feature}
+                  titles={snapshot?.sessionTitles}
                   pulls={pullsOf(feature)}
                   badge={feature.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
-                  onBind={path => void bind(path)}
+                  onBind={path => void bind(path, feature.name)}
                   onAdd={() => addWorktree(feature)}
                   onDelete={(mode, slot) => void removeWorktrees(feature, mode, slot)}
                   onUnbind={feature.name === boundName ? () => void unbind() : undefined}
@@ -1555,13 +1855,13 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         )}
         {!session && others.length > 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 6 }}>
-            {others.length} 组不属于当前会话
+            另有 {others.length} 组不属于会话 {shortSession(sessionId ?? '')}
           </div>
         )}
 
         {pulls !== undefined && !pulls.tokenConfigured && (
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
-            Gitee PR 列未启用：打开 设置 → Worktrees 填入 token 后刷新。
+            PR 列未启用：打开 设置 → Workspace 填入 token 后刷新。
           </div>
         )}
         {pulls !== undefined && pulls.notes.length > 0 && (
@@ -1577,9 +1877,9 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
               <span style={{ color: TOKEN.muted, fontSize: 11 }}>仍直接躺在项目根目录</span>
             </div>
             <div style={{ margin: '6px 0 4px', color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6 }}>
-              用 <code style={{ fontFamily: MONO }}>feature_worktree_migrate</code> 一次批量迁移（默认 dry-run 先出计划，
+              用 <code style={{ fontFamily: MONO }}>workspace_migrate</code> 一次批量迁移（默认 dry-run 先出计划，
               确认后 <code style={{ fontFamily: MONO }}>dryRun: false</code> 执行，正在这些目录里的 Session 会自动切到新路径）；
-              单个目录也可以用 <code style={{ fontFamily: MONO }}>feature_worktree_adopt</code>。
+              单个目录也可以用 <code style={{ fontFamily: MONO }}>workspace_adopt</code>。
             </div>
             {legacy.slice(0, 40).map(item => (
               <div key={item.path} style={{ display: 'flex', gap: 6, fontSize: 11.5, padding: '1px 0', overflow: 'hidden' }}>
@@ -1596,6 +1896,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {snapshot !== undefined && snapshot.scannedAt !== '' && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}
+            {snapshot.pluginVersion === undefined || snapshot.pluginVersion === '' ? '' : ` · 插件 ${snapshot.pluginVersion}`}
             {snapshot.truncated ? ' · 结果已截断' : ''}
           </div>
         )}
@@ -1607,7 +1908,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 /** The Session tab: only the worktrees this Session is bound to. */
 export function PanelBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="Worktrees">
+    <ErrorBoundary label="Workspace">
       <WorkbenchSurface ctx={props.ctx} mode="session" />
     </ErrorBoundary>
   )
@@ -1616,7 +1917,7 @@ export function PanelBody(props: { ctx: ClientContext }) {
 /** The management tab: every other requirement plus the legacy worktrees. */
 export function AdminBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="Worktrees 管理">
+    <ErrorBoundary label="Workspace 管理">
       <WorkbenchSurface ctx={props.ctx} mode="admin" />
     </ErrorBoundary>
   )

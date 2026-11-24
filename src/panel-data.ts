@@ -13,6 +13,7 @@ import { requireFeatureName } from './layout.js'
 import type { DocKind } from './layout.js'
 import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
 import { scanProject } from './workspaces.js'
+import { isWorkspaceDirectory } from './docs.js'
 
 /** Largest document the panel serves to the browser. */
 export const MAX_DOCUMENT_BYTES = 512 * 1024
@@ -27,6 +28,57 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>()
+
+/** Shared raw scans, so the panel and the PR column do not scan twice. */
+const scanCache = new Map<string, { at: number, value: Awaited<ReturnType<typeof scanProject>> }>()
+const scanInflight = new Map<string, Promise<Awaited<ReturnType<typeof scanProject>>>>()
+
+/**
+ * Scan the project once and reuse the result briefly.
+ *
+ * The panel and the PR column ask for different slices of the same Git state;
+ * caching the raw scan keeps the two requests from walking the project twice.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param options - status, legacy worktrees, cache bypass, and cancellation.
+ * @returns the raw scan.
+ */
+export async function scanProjectCached(
+  root: string,
+  settings: WorkbenchSettings,
+  options: { includeStatus?: boolean, includeLegacy?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+): Promise<Awaited<ReturnType<typeof scanProject>>> {
+  const status = options.includeStatus === true ? 1 : 0
+  const legacy = options.includeLegacy === false ? 0 : 1
+  const key = `${root}|${status}|${legacy}`
+  // A scan that already read the extra slices can serve a narrower request.
+  const supersets = [`${root}|1|${legacy}`, ...(legacy === 1 ? [`${root}|${status}|1`] : [])]
+  let cached = scanCache.get(key)
+  if (cached === undefined && options.refresh !== true) {
+    for (const candidate of supersets) {
+      const hit = scanCache.get(candidate)
+      if (hit !== undefined && Date.now() - hit.at < CACHE_TTL_MS) {
+        cached = hit
+        break
+      }
+    }
+  }
+  if (options.refresh !== true && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
+  const pending = scanInflight.get(key)
+  if (pending !== undefined) return pending
+  const run = scanProject(root, settings, {
+    includeStatus: options.includeStatus === true,
+    includeLegacy: options.includeLegacy !== false,
+    signal: options.signal,
+  }).then((value) => {
+    scanCache.set(key, { at: Date.now(), value })
+    return value
+  }).finally(() => {
+    scanInflight.delete(key)
+  })
+  scanInflight.set(key, run)
+  return run
+}
 
 /**
  * Classify one Markdown document by its path inside a feature.
@@ -76,10 +128,13 @@ export async function scanPanel(
   settings: WorkbenchSettings,
   refresh = false,
   signal?: AbortSignal,
+  options: { includeLegacy?: boolean } = {},
 ): Promise<PanelSnapshot> {
-  const cached = cache.get(root)
+  const includeLegacy = options.includeLegacy !== false
+  const cacheKey = `${root}|${includeLegacy ? 1 : 0}`
+  const cached = cache.get(cacheKey)
   if (!refresh && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
-  const scan = await scanProject(root, settings, { includeStatus: true, signal })
+  const scan = await scanProjectCached(root, settings, { includeStatus: true, includeLegacy, signal })
   const features: PanelFeature[] = scan.features.map(feature => {
     const repos: PanelRepo[] = feature.repos.map(repo => ({
       name: repo.name,
@@ -105,7 +160,7 @@ export async function scanPanel(
     scannedAt: new Date().toISOString(),
     truncated: scan.warnings.some(warning => warning.includes('truncated')),
   }
-  cache.set(root, { at: Date.now(), value })
+  cache.set(cacheKey, { at: Date.now(), value })
   return value
 }
 
@@ -114,8 +169,15 @@ export async function scanPanel(
  * @param root - project root, or every root when omitted.
  */
 export function invalidatePanel(root?: string): void {
-  if (root === undefined) cache.clear()
-  else cache.delete(root)
+  if (root === undefined) {
+    cache.clear()
+    scanCache.clear()
+    scanInflight.clear()
+    return
+  }
+  cache.delete(root)
+  for (const key of [...scanCache.keys()]) if (key.startsWith(`${root}|`)) scanCache.delete(key)
+  for (const key of [...scanInflight.keys()]) if (key.startsWith(`${root}|`)) scanInflight.delete(key)
 }
 
 /**
@@ -246,7 +308,7 @@ export async function listLocalRepositories(
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const directory = join(root, entry.name)
-    if (await pathExists(join(directory, 'FEATURE.md'))) continue
+    if (await isWorkspaceDirectory(directory)) continue
     const isRootCheckout = await repositoryRoot(directory, gitOptions) === await canonicalPath(directory)
     if (isRootCheckout) {
       await add(directory, '')

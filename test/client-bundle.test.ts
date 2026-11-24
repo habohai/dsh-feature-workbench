@@ -72,13 +72,13 @@ test('the client artifact registers a factory that applies against the host serv
   module.apply(ctx)
   assert.deepEqual(calls, [
     'tab:dsh-feature-workbench',
-    'guide:Worktrees',
+    'guide:Workspace',
     'sidebar.right.pane.tab',
     'body:sidebar.right.pane.tab',
     'sidebar.right.pane.tab.title',
     'body:sidebar.right.pane.tab.title',
     'tab:dsh-feature-workbench-admin',
-    'guide:Worktrees 管理',
+    'guide:Workspace 管理',
     'sidebar.right.pane.tab',
     'body:sidebar.right.pane.tab',
     'sidebar.right.pane.tab.title',

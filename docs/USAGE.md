@@ -9,14 +9,14 @@
 
 ## Session 绑定规则
 
-一个 Session 只有一个 cwd，因此只能绑定一组 Worktrees。再次点击「绑定」会替换旧绑定，不会叠加多个绑定。
+一个 Session 只有一个 cwd，因此只能绑定一组 Workspace。再次点击「绑定」会替换旧绑定，不会叠加多个绑定。
 点击卡片右上「解绑」只把 cwd 切回项目根目录，不删除工作树、分支或文档。
 
-## 删除 worktrees
+## 删除 Workspace
 
 面板卡片右上「删除」→ 两个选项：
 
-- **移除工作树（保留 docs）**：只 `git worktree remove` 每个仓库的目录，`docs/` 与 `FEATURE.md` 保留；分支默认保留。
+- **移除工作树（保留 docs）**：只 `git worktree remove` 每个仓库的目录，`docs/` 与 `WORKSPACE.md` 保留；分支默认保留。
 - **全部删除**：连需求目录一起删；只要有工作树移除失败就拒绝，不会留下失效的 Git 登记。
 
 有未提交改动会拒绝（面板会显示原因）；真要丢弃用工具传 `force: true`。
@@ -32,7 +32,7 @@
 
 - 面板新建表单：已选仓库每个都有独立分支输入；
 - 工具：`repos[].branch` 按仓库传；
-- 存量工作树：`feature_worktree_migrate` 加 `feature` 把多个不同分支的工作树并进同一个需求目录，
+- 存量工作树：`workspace_migrate` 加 `feature` 把多个不同分支的工作树并进同一个需求目录，
   分支不变；`paths` 限定范围，先 dry-run 看每个仓库的分支：
 
 ```json
@@ -43,19 +43,19 @@
 
 创建只补缺，不覆盖：
 
-- 已存在的同名普通目录（没有 `FEATURE.md`）→ 直接报错，不动里面文件；
+- 已存在的同名普通目录（没有 `WORKSPACE.md`）→ 直接报错，不动里面文件；
 - 已存在的 `<需求>/<仓库>` → 只在它是已登记工作树时复用，否则报错；
-- `docs/README.md`、`docs/prd.md` 只在缺失时写入，`FEATURE.md` 会重新生成；
+- `docs/README.md`、`docs/prd.md` 只在缺失时写入，`WORKSPACE.md` 会重新生成；
 - URL clone 仅在本地没有 `<项目>/<仓库>` 时发生；
 - 只有 `adopt` / `migrate` 会移动已有目录。
 
-## 会话 worktrees
+## 会话 Workspace
 
-你属于哪组 worktrees = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
+你属于哪组 Workspace = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
 
-- 面板顶部就是「本会话 worktrees」，其它需求折叠；
-- `feature_docs_write` 不传 `feature` 自动写到本需求；
-- `feature_worktree_list` 传 `{ "scope": "session" }` 只看自己的。
+- 面板顶部就是「本会话 Workspace」，其它需求折叠；
+- `workspace_docs_write` 不传 `feature` 自动写到本需求；
+- `workspace_list` 传 `{ "scope": "session" }` 只看自己的。
 
 创建时传 `enter` 即完成绑定，例如：
 
@@ -68,7 +68,7 @@
 
 ## 典型流程
 
-1. **开需求**：让 Agent 调用 `feature_worktree_create`：
+1. **开需求**：让 Agent 调用 `workspace_create`：
 
    ```json
    {
@@ -108,7 +108,7 @@
 
    写入 `docs/pr/128/review-code-review.md`；再次调用会追加一节，历史提问保留。
 
-4. **修 Bug 时**：先 `feature_worktree_list` 找到对应需求与工作树，再读
+4. **修 Bug 时**：先 `workspace_list` 找到对应需求与工作树，再读
    `docs/pr/<pr>/review-*.md` 与 `docs/bugs/*.md`，必要时把结论写回：
 
    ```json
@@ -120,7 +120,7 @@
    }
    ```
 
-5. **收尾**：合并后 `feature_worktree_remove`（`deleteBranch: true` 才会删本地分支）。
+5. **收尾**：合并后 `workspace_worktree_remove`（`deleteBranch: true` 才会删本地分支）。
    需求目录与 `docs/` 建议保留，作为后续排查依据。
 
 ## 批量迁移存量目录
@@ -136,7 +136,7 @@
 ```
 
 执行时对每个遗留工作树做 `git worktree move`，分支与未提交改动一起搬，然后把 cwd 在旧目录里的 Session 切到新路径
-（`ctx.workingDirectory.set`），最后补齐 `docs/` 与 `FEATURE.md`。
+（`ctx.workingDirectory.set`），最后补齐 `docs/` 与 `WORKSPACE.md`。
 
 - 需求名推断：分支有 `feat/`、`fix/` 等前缀时用分支；否则用「目录名去掉仓库名前缀」并标 `inferred=directory`；
   都不行就跳过，用 `groups` 指定：
@@ -163,7 +163,7 @@
 { "feature": "feat-dcu-mlu", "path": "/Users/me/code/ai-platform/taichu-infra-dcu-mlu" }
 ```
 
-`feature_worktree_adopt` 会把该工作树移动到 `feat-dcu-mlu/taichu-infra`（`repo` 默认取目录名），
+`workspace_adopt` 会把该工作树移动到 `feat-dcu-mlu/taichu-infra`（`repo` 默认取目录名），
 分支与未提交改动一起移动。目标已存在时拒绝执行。
 
 ## 命名规则
@@ -182,10 +182,10 @@
 
 - **需求卡片**：需求名、仓库数、文档数；每个仓库一行（仓库名 / 分支 / 脏标记）；目录绝对路径。
 - **文档分组**：PRD、设计、`PR <号>`（review 与 qa）、Bug、笔记。点一行在面板内读正文，`复制路径` 复制 `<需求>/docs/...`。
-- **遗留工作树**：项目根目录下仍散落的工作树，附 `feature_worktree_adopt` 提示。
+- **遗留工作树**：项目根目录下仍散落的工作树，附 `workspace_adopt` 提示。
 - **刷新**：重新扫描；Host 侧 10 秒缓存，任一写工具调用后自动失效，所以创建/收编后马上刷新就能看到。
 
-面板只读，且不依赖其他插件：文档正文由本插件自己的 Host 路由读取（`/feature-workbench/api/doc`），只允许读 `<需求>/docs/**.md`，单文件最多 512 KB。
+面板只读，且不依赖其他插件：文档正文由本插件自己的 Host 路由读取（`/workspace/api/doc`），只允许读 `<需求>/docs/**.md`，单文件最多 512 KB。
 
 ## 设置页与 Gitee PR
 
@@ -210,4 +210,4 @@ git -C feat-dcu-mlu/taichu-info worktree list   # 该仓库登记的全部工作
 git -C feat-dcu-mlu/taichu-info status          # 该工作树是否有未提交改动
 ```
 
-`feature_worktree_list` 的 `legacy` 段列出仍直接躺在项目根目录的工作树，可直接 `adopt` 收编。
+`workspace_list` 的 `legacy` 段列出仍直接躺在项目根目录的工作树，可直接 `adopt` 收编。

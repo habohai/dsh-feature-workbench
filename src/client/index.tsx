@@ -68,7 +68,7 @@ function TabTitle(props: { label?: string }): ReactNode {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
       <WorkbenchIcon size={16} />
-      <span>{props.label ?? 'Worktrees'}</span>
+      <span>{props.label ?? 'Workspace'}</span>
     </span>
   )
 }
@@ -132,18 +132,18 @@ export function registerPanel(ctx: ClientContext): () => void {
   registerTab({
     id: TAB_ID,
     kind: TAB_KIND,
-    title: '本会话',
-    guideTitle: 'Worktrees',
-    description: '本会话的 worktrees、仓库分支与 PR 文档',
+    title: 'Workspace',
+    guideTitle: 'Workspace',
+    description: '本会话的 Workspace：一组仓库工作树、分支与 PR 文档',
     order: 45,
     body: <PanelBody ctx={ctx} />,
   })
   registerTab({
     id: ADMIN_TAB_ID,
     kind: ADMIN_TAB_KIND,
-    title: '管理',
-    guideTitle: 'Worktrees 管理',
-    description: '其它需求的 worktrees、遗留工作树与清理',
+    title: 'Workspace 管理',
+    guideTitle: 'Workspace 管理',
+    description: '其它需求的 Workspace、遗留工作树与清理',
     order: 46,
     body: <AdminBody ctx={ctx} />,
   })
@@ -165,7 +165,7 @@ export function registerSettingsSection(ctx: ClientContext): () => void {
           name: 'settings.section',
           id: 'dsh-feature-workbench',
           order: 210,
-          label: () => 'Worktrees',
+          label: () => 'Workspace',
         },
         SettingsCard,
       ))

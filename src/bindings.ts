@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import type { AgentLiveLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
+import { isWorkspaceDirectory } from './docs.js'
 
 /** How many worktrees one Session remembers (most recent first). */
 export const MAX_REMEMBERED = 10
@@ -101,16 +102,24 @@ async function readStore(): Promise<StoreFile> {
   }
 }
 
+/** Serialises writes so two updates never fight over the temp file. */
+let writeChain: Promise<void> = Promise.resolve()
+
 /**
- * Write the cache atomically.
+ * Write the cache atomically, queued behind any earlier write.
  * @param store - value to persist.
  */
-async function writeStore(store: StoreFile): Promise<void> {
-  const target = bindingsFile()
-  await mkdir(dirname(target), { recursive: true })
-  const temporary = `${target}.${process.pid}.tmp`
-  await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
-  await rename(temporary, target)
+function writeStore(store: StoreFile): Promise<void> {
+  const run = async (): Promise<void> => {
+    const target = bindingsFile()
+    await mkdir(dirname(target), { recursive: true })
+    const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
+    await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
+    await rename(temporary, target)
+  }
+  const task = writeChain.then(run, run)
+  writeChain = task.catch(() => undefined)
+  return task
 }
 
 /**
@@ -173,19 +182,78 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
   if (current === undefined) return []
   const canonicalRoot = await canonicalPath(root)
   const kept: RememberedWorktree[] = []
+  const seen = new Set<string>()
+  let changed = false
   for (const entry of current.entries) {
-    const inside = entry.path === canonicalRoot || entry.path.startsWith(canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`)
-    const exists = inside && await isDirectory(entry.path)
-    if (!exists) continue
-    const featureValid = entry.feature !== '' && await pathExists(join(canonicalRoot, entry.feature, 'FEATURE.md'))
-    if (!featureValid) continue
-    kept.push({ ...entry, valid: true })
+    const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(canonicalRoot, entry.feature))
+    if (!featureValid) {
+      changed = true
+      continue
+    }
+    // Binding is feature-level: an older entry that pointed at a repository
+    // worktree collapses into its Worktrees directory.
+    const featureDir = await canonicalPath(join(canonicalRoot, entry.feature))
+    if (entry.path !== featureDir) {
+      changed = true
+    }
+    if (seen.has(featureDir)) {
+      changed = true
+      continue
+    }
+    seen.add(featureDir)
+    kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
   }
-  if (kept.length !== current.entries.length) {
+  if (changed) {
     current.entries = kept
     await writeStore(store)
   }
   return kept
+}
+
+/**
+ * Normalize the whole cache to the current model in one pass.
+ *
+ * Drops entries whose project or Workspace directory no longer exists, collapses
+ * repository-level entries into their Workspace, removes duplicates, and keeps
+ * sessions with nothing left out of the store. Safe to run on every start.
+ * @returns counts for logging.
+ */
+export async function migrateBindings(): Promise<{ sessions: number, entries: number, dropped: number }> {
+  const store = await readStore()
+  let dropped = 0
+  let entries = 0
+  for (const [sessionId, record] of Object.entries(store.sessions)) {
+    const root = record.projectRoot
+    if (root === '' || !(await isDirectory(root))) {
+      dropped += record.entries.length
+      delete store.sessions[sessionId]
+      continue
+    }
+    const kept: RememberedWorktree[] = []
+    const seen = new Set<string>()
+    for (const entry of record.entries) {
+      const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(root, entry.feature))
+      if (!featureValid) {
+        dropped += 1
+        continue
+      }
+      const featureDir = await canonicalPath(join(root, entry.feature))
+      if (seen.has(featureDir)) {
+        dropped += 1
+        continue
+      }
+      seen.add(featureDir)
+      kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
+    }
+    if (kept.length === 0) {
+      delete store.sessions[sessionId]
+      continue
+    }
+    record.entries = kept.slice(0, MAX_REMEMBERED)
+    entries += record.entries.length
+  }
+  await writeStore(store)
+  return { sessions: Object.keys(store.sessions).length, entries, dropped }
 }
 
 /**

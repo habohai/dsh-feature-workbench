@@ -11,7 +11,7 @@ import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { AgentLike, WorkbenchContext, ToolRunContext } from './dsh.js'
-import { ensureDocsTree, describeFeatureRepos, listDocs, syncFeatureIndex } from './docs.js'
+import { ensureDocsTree, describeFeatureRepos, isWorkspaceDirectory, listDocs, syncFeatureIndex } from './docs.js'
 import { dropRemembered, moveSessionsOut, sessionsUsing } from './bindings.js'
 import { boundFeatureOf } from './bound.js'
 import {
@@ -21,11 +21,13 @@ import {
   defaultBranch,
   git,
   isDirectory,
+  isDirty,
   pathExists,
   repositoryRoot,
   worktreeEntries,
 } from './git.js'
 import { branchForFeature, featurePath, requireFeatureName, requireRepositoryName } from './layout.js'
+import { mapLimit } from './async.js'
 
 /** Upper bound on repositories per feature request. */
 const MAX_REPOS = 20
@@ -58,7 +60,7 @@ export function nameFromRemote(url: string): string | undefined {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tail) ? tail : undefined
 }
 
-/** One repository requested by `feature_worktree_create`. */
+/** One repository requested by `workspace_create`. */
 export interface RepoSpecInput {
   /** Real repository name. */
   name: string
@@ -67,6 +69,8 @@ export interface RepoSpecInput {
   source?: string
   branch?: string
   base?: string
+  /** Release an existing branch from the main checkout before attaching it. */
+  release?: boolean
 }
 
 /** Normalized repository request. */
@@ -76,9 +80,11 @@ export interface RepoSpec {
   source?: string
   branch?: string
   base?: string
+  /** Release an existing branch from the main checkout before attaching it. */
+  release?: boolean
 }
 
-/** Arguments of `feature_worktree_create`. */
+/** Arguments of `workspace_create`. */
 export interface CreateArgs {
   feature: string
   repos: RepoSpecInput[]
@@ -97,9 +103,11 @@ export interface RepoOutcome {
   branch: string
   source: string
   error?: string
+  /** Worktree that already holds the requested branch, when that is the failure. */
+  occupied?: string
 }
 
-/** Result of `feature_worktree_create`. */
+/** Result of `workspace_create`. */
 export interface CreateResult {
   ok: boolean
   root: string
@@ -136,7 +144,7 @@ export interface LegacyWorktree {
   branch: string
 }
 
-/** Result of `feature_worktree_list`. */
+/** Result of `workspace_list`. */
 export interface ListResult {
   root: string
   features: ListedFeature[]
@@ -144,7 +152,7 @@ export interface ListResult {
   warnings: string[]
 }
 
-/** Result of `feature_worktree_remove`. */
+/** Result of `workspace_worktree_remove`. */
 export interface RemoveResult {
   ok: boolean
   feature: string
@@ -156,7 +164,7 @@ export interface RemoveResult {
   message: string
 }
 
-/** Result of `feature_worktree_adopt`. */
+/** Result of `workspace_adopt`. */
 export interface AdoptResult {
   ok: boolean
   feature: string
@@ -236,7 +244,14 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       throw new Error(`repos[${index}] needs a name, or a remote source URL to derive it from`)
     }
     const slot = requireRepositoryName(optional('slot') ?? name)
-    return { name, slot, source, branch: optional('branch'), base: optional('base') }
+    return {
+      name,
+      slot,
+      source,
+      branch: optional('branch'),
+      base: optional('base'),
+      ...(entry.release === true ? { release: true } : {}),
+    }
   })
 }
 
@@ -309,7 +324,37 @@ async function ensureRepoWorktree(request: {
     throw new Error(`directory already exists but is not a registered worktree of ${repository}: ${target}`)
   }
   if (await branchExists(repository, branch, options)) {
-    await git(['-C', repository, 'worktree', 'add', target, branch], options)
+    const attached = await git(['-C', repository, 'worktree', 'add', target, branch], {
+      ...options,
+      allowFailure: true,
+    })
+    if (attached.ok) {
+      return { name: spec.name, slot: spec.slot, status: 'attached', path: target, branch, source: repository }
+    }
+    const occupied = occupiedWorktree(attached.detail)
+    if (occupied === undefined) throw new Error(attached.detail)
+    if (canonical(occupied) !== canonical(repository)) {
+      throw new Error(
+        `分支 ${branch} 正被另一个工作树占用：${occupied}；可以把它移到这个 Workspace 里`
+        + '（分支不变、改动一起带走），或先移除那个工作树',
+      )
+    }
+    if (spec.release !== true) {
+      throw new Error(
+        `分支 ${branch} 正被主检出占用：${occupied}；可在表单勾选「从主检出释放这条分支」后重试`,
+      )
+    }
+    if (await isDirty(repository, options)) {
+      throw new Error(`主检出有未提交改动，无法释放分支 ${branch}；请先提交或 stash 后再试`)
+    }
+    const trunk = await defaultBranch(repository, options)
+    if (trunk === undefined || trunk === branch) {
+      throw new Error(`无法确定主检出的主干分支，无法把 ${branch} 从主检出释放出来`)
+    }
+    const released = await git(['-C', repository, 'checkout', trunk], { ...options, allowFailure: true })
+    if (!released.ok) throw new Error(`主检出切回 ${trunk} 失败：${released.detail}`)
+    const retried = await git(['-C', repository, 'worktree', 'add', target, branch], { ...options, allowFailure: true })
+    if (!retried.ok) throw new Error(`分支已从主检出释放，但挂到工作树失败：${retried.detail}`)
     return { name: spec.name, slot: spec.slot, status: 'attached', path: target, branch, source: repository }
   }
   // A repository picked from the list starts from its **default trunk**, not from
@@ -339,7 +384,7 @@ export async function createFeature(
   const slots = new Set<string>()
   for (const spec of specs) {
     if (slots.has(spec.slot)) throw new Error(`重复的 worktree slot：${spec.slot}；同一仓库的多个分支请使用不同 slot`)
-    if (spec.slot === settings.docsDir || spec.slot === 'FEATURE.md') throw new Error(`slot 与保留文档路径冲突：${spec.slot}`)
+    if (spec.slot === settings.docsDir || spec.slot === 'WORKSPACE.md' || spec.slot === 'FEATURE.md') throw new Error(`slot 与保留文档路径冲突：${spec.slot}`)
     slots.add(spec.slot)
   }
   const root = await resolveRoot(ctx, settings, exec)
@@ -347,7 +392,7 @@ export async function createFeature(
   const warnings: string[] = []
   if (await pathExists(featureDir)) {
     if (!(await isDirectory(featureDir))) throw new Error(`目标路径已存在且不是目录：${featureDir}`)
-    const managed = await pathExists(join(featureDir, 'FEATURE.md'))
+    const managed = await isWorkspaceDirectory(featureDir)
     let entries: string[] = []
     try {
       entries = (await readdir(featureDir)).filter(name => !name.startsWith('.'))
@@ -359,8 +404,8 @@ export async function createFeature(
     // worktrees layout is meant to prevent.
     if (!managed && entries.length > 0) {
       throw new Error(
-        `目录已存在且不是本插件管理的 worktrees 目录：${featureDir}；换一个需求名，`
-        + '或先用 feature_worktree_adopt / feature_worktree_migrate 收编',
+        `目录已存在且不是本插件管理的 Workspace 目录：${featureDir}；换一个需求名，`
+        + '或先用 workspace_adopt / workspace_migrate 收编',
       )
     }
   } else {
@@ -381,6 +426,7 @@ export async function createFeature(
       repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec, fetch: args.fetch === true }))
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
+      const occupied = occupiedWorktree(raw)
       repos.push({
         name: spec.name,
         slot: spec.slot,
@@ -389,6 +435,7 @@ export async function createFeature(
         branch,
         source: spec.source ?? join(root, spec.name),
         error: explainWorktreeFailure(raw, branch),
+        ...(occupied === undefined ? {} : { occupied }),
       })
     }
   }
@@ -403,7 +450,7 @@ export async function createFeature(
     ? requireRepositoryName(requested)
     : (settings.autoEnter ? repos.find(row => row.status !== 'failed')?.name : undefined)
   if (enterName === undefined && settings.autoEnter === false && repos.some(row => row.status !== 'failed')) {
-    warnings.push('本会话 worktrees 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
+    warnings.push('本会话 Workspace 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
   }
   if (enterName !== undefined) {
     const row = repos.find(candidate => candidate.name === enterName || candidate.slot === enterName)
@@ -431,6 +478,8 @@ export async function createFeature(
 /** Options for a project scan. */
 export interface ScanOptions {
   includeStatus?: boolean
+  /** Whether to look for legacy worktrees parked in the project root (default true). */
+  includeLegacy?: boolean
   signal?: AbortSignal
 }
 
@@ -474,16 +523,17 @@ export async function scanProject(
     .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
     .map(entry => entry.name)
     .sort()
-  const features: ListedFeature[] = []
-  for (const name of names.slice(0, 100)) {
+  const described = await mapLimit(names.slice(0, 100), 3, async (name): Promise<ListedFeature | undefined> => {
     const dir = join(root, name)
-    // Only directories this bundle manages are features: `FEATURE.md` is the
+    // Only directories this bundle manages are features: the index file is the
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a feature.
-    if (!(await pathExists(join(dir, 'FEATURE.md')))) continue
-    const repos = await describeFeatureRepos(dir, settings, describe)
-    const docs = await listDocs(dir, settings)
-    features.push({
+    if (!(await isWorkspaceDirectory(dir))) return undefined
+    const [repos, docs] = await Promise.all([
+      describeFeatureRepos(dir, settings, describe),
+      listDocs(dir, settings),
+    ])
+    return {
       name,
       dir,
       repos: repos.map(repo => {
@@ -492,24 +542,31 @@ export async function scanProject(
         return row
       }),
       docs,
-    })
-  }
+    }
+  })
+  const features = described.filter((feature): feature is ListedFeature => feature !== undefined)
   const featureNames = new Set(features.map(feature => feature.name))
   const legacy: LegacyWorktree[] = []
-  for (const entry of entries) {
-    if (legacy.length >= 100) break
-    if (!entry.isDirectory() || entry.name.startsWith('.') || featureNames.has(entry.name)) continue
-    const dir = join(root, entry.name)
-    const top = await repositoryRoot(dir, describe)
-    if (top === undefined || top !== await canonicalPath(dir)) continue
-    const worktrees = await worktreeEntries(dir, describe)
-    const main = worktrees[0]
-    if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) continue
-    for (const worktree of worktrees.slice(1)) {
-      if (legacy.length >= 100) break
-      if (dirname(await canonicalPath(worktree.path)) !== root) continue
-      legacy.push({ repo: entry.name, path: worktree.path, branch: worktree.branch })
-    }
+  if (options.includeLegacy !== false) {
+    const candidates = entries
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !featureNames.has(entry.name))
+      .map(entry => entry.name)
+    const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
+      const dir = join(root, name)
+      const top = await repositoryRoot(dir, describe)
+      if (top === undefined || top !== await canonicalPath(dir)) return []
+      const worktrees = await worktreeEntries(dir, describe)
+      const main = worktrees[0]
+      if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) return []
+      const rows: LegacyWorktree[] = []
+      for (const worktree of worktrees.slice(1)) {
+        if (dirname(await canonicalPath(worktree.path)) !== root) continue
+        rows.push({ repo: name, path: worktree.path, branch: worktree.branch })
+      }
+      return rows
+    })
+    for (const rows of found) legacy.push(...rows)
+    if (legacy.length > 100) legacy.length = 100
   }
   if (legacy.length >= 100) warnings.push('legacy list truncated at 100 entries')
   return { features, legacy, warnings }
@@ -705,15 +762,15 @@ export async function removeFeatureWorktrees(
   const feature = requireFeatureName(args.feature)
   const featureDir = featurePath(root, feature)
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
-  if (!(await isDirectory(featureDir))) throw new Error(`Worktrees 目录不存在：${featureDir}`)
-  if (!(await pathExists(join(featureDir, 'FEATURE.md')))) {
-    throw new Error(`目标目录不是本插件管理的 Worktrees 目录（缺 FEATURE.md）：${featureDir}`)
+  if (!(await isDirectory(featureDir))) throw new Error(`Workspace 目录不存在：${featureDir}`)
+  if (!(await isWorkspaceDirectory(featureDir))) {
+    throw new Error(`目标目录不是本插件管理的 Workspace 目录（缺 FEATURE.md）：${featureDir}`)
   }
   const others = (await sessionsUsing(ctx, root, featureDir))
     .filter(row => row.sessionId !== (exec.agent?.session.id ?? ''))
   if (others.length > 0 && args.force !== true) {
     throw new Error(
-      `还有 ${others.length} 个会话在这组 worktrees 里：${others.map(row => row.sessionId).join('、')}；`
+      `还有 ${others.length} 个会话在这个 Workspace 里：${others.map(row => row.sessionId).join('、')}；`
       + '确认要删除请传 force: true，它们会被切回项目根目录',
     )
   }
@@ -826,4 +883,26 @@ export function explainWorktreeFailure(message: string, branch: string): string 
     return `分支 ${branch} 已被另一个工作树占用：${message}`
   }
   return message
+}
+
+
+/**
+ * Path of the worktree Git reported as already using a branch.
+ * @param message - Git error text.
+ * @returns the path, or undefined when the message is something else.
+ */
+function occupiedWorktree(message: string): string | undefined {
+  const git = /is already (?:checked out|used by worktree) at '([^']+)'/u.exec(message)
+  if (git !== null) return git[1]
+  const ours = /(?:正被另一个工作树占用|正被主检出占用)：([^；]+)/u.exec(message)
+  return ours?.[1]
+}
+
+/**
+ * Compare paths that may differ only by symlink canonicalisation.
+ * @param value - absolute path.
+ * @returns comparison key.
+ */
+function canonical(value: string): string {
+  return value.replace(/\/private\/var\//u, '/var/')
 }

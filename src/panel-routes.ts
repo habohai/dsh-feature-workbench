@@ -1,5 +1,5 @@
 /**
- * Host routes serving the Web panel: `/feature-workbench/api/{features,doc}`.
+ * Host routes serving the Web panel: `/workspace/api/{features,doc}`.
  *
  * A panel is a browser view of Git state, so it asks the Host. Responses use one
  * envelope shape (`{ ok, value, error }`); HTTP is always 200 and the client
@@ -8,13 +8,37 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
-import type { WorkbenchContext } from './dsh.js'
+import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
+import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** Version of the installed Host half, read once from package.json. */
+let cachedVersion: string | undefined
+
+/**
+ * Version of the installed plugin, for the panel's diagnostics line.
+ * @returns the version string, or an empty string when it cannot be read.
+ */
+async function pluginVersion(): Promise<string> {
+  if (cachedVersion !== undefined) return cachedVersion
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const raw = await readFile(join(here, '..', 'package.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { version?: unknown }
+    cachedVersion = typeof parsed.version === 'string' ? parsed.version : ''
+  } catch {
+    cachedVersion = ''
+  }
+  return cachedVersion
+}
 import { boundWorkspaceOf } from './bound.js'
 
 /** Prefix of every route this bundle serves. */
-export const PANEL_API_PATH = '/feature-workbench/api'
+export const PANEL_API_PATH = '/workspace/api'
 
 /** One route registration the Host web server accepts. */
 export interface PanelRoute {
@@ -118,6 +142,97 @@ export async function resolveRouteRoot(
  * @param res - HTTP response.
  * @returns whether the request belonged to this module.
  */
+/**
+ * Read Session titles through the session-query seam, in one batch.
+ *
+ * The Session header carries only an id, so titles must be read separately. The
+ * seam is optional: without it the panel falls back to short ids.
+ * @param ctx - plugin context.
+ * @param ids - Session ids to read.
+ * @returns id → title for the sessions that have one.
+ */
+async function resolveSessionTitles(
+  ctx: WorkbenchContext,
+  ids: readonly string[],
+): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'overviewCache' | 'none' }> {
+  const wanted = [...new Set(ids.filter(id => id !== ''))]
+  if (wanted.length === 0) return { titles: {}, source: 'none' }
+  const fromQuery = await readTitlesFromQuery(ctx, wanted)
+  if (Object.keys(fromQuery).length > 0) return { titles: fromQuery, source: 'sessionQuery' }
+  // The seam is absent in some profiles; the projection cache still knows titles.
+  try {
+    const all = await titlesFromOverviewCache()
+    const picked: Record<string, string> = {}
+    for (const id of wanted) if (all[id] !== undefined) picked[id] = all[id]
+    return Object.keys(picked).length === 0 ? { titles: {}, source: 'none' } : { titles: picked, source: 'overviewCache' }
+  } catch {
+    return { titles: {}, source: 'none' }
+  }
+}
+
+/**
+ * Describe why a title could or could not be resolved.
+ * @param ctx - plugin context.
+ * @returns probe data for the panel payload.
+ */
+async function probeTitleSeams(ctx: WorkbenchContext): Promise<{
+  hasSessionQuery: boolean
+  sessionQueryMethods: string[]
+  hasSessionTitle: boolean
+  overviewCacheEntries: number
+  error?: string
+}> {
+  const probe: {
+    hasSessionQuery: boolean
+    sessionQueryMethods: string[]
+    hasSessionTitle: boolean
+    overviewCacheEntries: number
+    error?: string
+  } = {
+    hasSessionQuery: false,
+    sessionQueryMethods: [],
+    hasSessionTitle: false,
+    overviewCacheEntries: 0,
+  }
+  try {
+    const query = typeof ctx.get === 'function' ? ctx.get('sessionQuery') : undefined
+    if (query !== undefined && query !== null && typeof query === 'object') {
+      probe.hasSessionQuery = true
+      probe.sessionQueryMethods = Object.getOwnPropertyNames(Object.getPrototypeOf(query))
+        .filter(name => name !== 'constructor')
+        .slice(0, 12)
+    }
+    probe.hasSessionTitle = typeof ctx.get === 'function' && ctx.get('sessionTitle') !== undefined
+    probe.overviewCacheEntries = Object.keys(await titlesFromOverviewCache()).length
+  } catch (error) {
+    probe.error = error instanceof Error ? error.message : String(error)
+  }
+  return probe
+}
+
+/**
+ * Ask the Host's session-query seam for titles.
+ * @param ctx - plugin context.
+ * @param wanted - Session ids.
+ * @returns id → title for the sessions that have one.
+ */
+async function readTitlesFromQuery(ctx: WorkbenchContext, wanted: readonly string[]): Promise<Record<string, string>> {
+  const query = typeof ctx.get === 'function' ? ctx.get('sessionQuery') as SessionQueryServiceLike | undefined : undefined
+  if (query === undefined) return {}
+  try {
+    const snapshots = await query.readTitleSnapshots(wanted)
+    const titles: Record<string, string> = {}
+    for (const id of wanted) {
+      const snapshot: TitleSnapshotLike | undefined = snapshots instanceof Map ? snapshots.get(id) : snapshots[id]
+      const title = snapshot?.title
+      if (typeof title === 'string' && title.trim() !== '') titles[id] = title.trim()
+    }
+    return titles
+  } catch {
+    return {}
+  }
+}
+
 export async function handlePanelRequest(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
@@ -137,7 +252,7 @@ export async function handlePanelRequest(
     const root = await resolveRouteRoot(ctx, settings, sessionId)
     if (pathname === `${PANEL_API_PATH}/features`) {
       const refresh = url.searchParams.get('refresh') === '1'
-      const snapshot = await scanPanel(root, settings, refresh)
+      const snapshot = await scanPanel(root, settings, refresh, undefined, { includeLegacy: url.searchParams.get('legacy') !== '0' })
       const sessions = optionalService(() => ctx.sessions)
       let session
       try {
@@ -146,31 +261,86 @@ export async function handlePanelRequest(
         session = undefined
       }
       const bound = await boundWorkspaceOf(ctx, root, session)
-      // Which Sessions are working inside each feature, for the management view.
-      const live = optionalService(() => ctx.agents)?.list() ?? []
-      const features = await Promise.all(snapshot.features.map(async (feature) => {
-        const canonicalFeature = await canonicalPath(feature.dir)
-        const sessions: string[] = []
-        for (const agent of live) {
-          let cwd = ''
-          try {
-            cwd = ctx.workingDirectory.get(agent.session)
-          } catch {
-            continue
+      const record = session as Record<string, unknown> | undefined
+      const header = record?.header !== null && typeof record?.header === 'object'
+        ? record.header as Record<string, unknown>
+        : undefined
+      let label = [record?.title, header?.title, record?.name]
+        .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
+      let titleSource: 'sessionQuery' | 'sessionTitle' | 'sessionLog' | 'overviewCache' | 'record' | 'none' =
+        label === undefined ? 'none' : 'record'
+      const resolved = await resolveSessionTitles(ctx, [sessionId])
+      const titles = resolved.titles
+      if (titles[sessionId] !== undefined) {
+        label = titles[sessionId]
+        titleSource = resolved.source
+      }
+      if (label === undefined) {
+        try {
+          const seam = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
+          // The seam folds the Session log, so it needs the live Session object.
+          const fromService = seam?.get(session)
+          const title = fromService?.title
+          if (typeof title === 'string' && title.trim() !== '') {
+            label = title.trim()
+            titleSource = 'sessionTitle'
           }
-          if (cwd === '') continue
-          const canonicalCwd = await canonicalPath(cwd)
-          if (canonicalCwd === canonicalFeature || canonicalCwd.startsWith(`${canonicalFeature}/`)) {
-            sessions.push(agent.session.id ?? '')
-          }
+        } catch {
+          // The title seam is optional; a failure must not break the panel.
         }
-        return sessions.length === 0 ? feature : { ...feature, sessions }
+      }
+      if (label === undefined) {
+        // Titles are durable session/title events; the log is the last resort.
+        const fromLog = await titleFromSessionLog(sessionId)
+        if (fromLog !== undefined) {
+          label = fromLog
+          titleSource = 'sessionLog'
+        }
+      }
+      // Which Sessions are working inside each feature and worktree. Read once,
+      // then test each path against the list.
+      const live = optionalService(() => ctx.agents)?.list() ?? []
+      const sessionCwds: Array<{ id: string, cwd: string }> = []
+      for (const agent of live) {
+        let cwd = ''
+        try {
+          cwd = ctx.workingDirectory.get(agent.session)
+        } catch {
+          continue
+        }
+        if (cwd === '') continue
+        sessionCwds.push({ id: agent.session.id ?? '', cwd: await canonicalPath(cwd) })
+      }
+      const sessionsIn = async (path: string): Promise<string[]> => {
+        const base = await canonicalPath(path)
+        return sessionCwds
+          .filter(row => row.cwd === base || row.cwd.startsWith(`${base}/`))
+          .map(row => row.id)
+          .filter(id => id !== '')
+      }
+      const features = await Promise.all(snapshot.features.map(async (feature) => {
+        const sessions = await sessionsIn(feature.dir)
+        const repos = await Promise.all(feature.repos.map(async (repo) => {
+          const inside = await sessionsIn(repo.path)
+          return inside.length === 0 ? repo : { ...repo, sessions: inside }
+        }))
+        return { ...feature, repos, ...(sessions.length === 0 ? {} : { sessions }) }
       }))
+      const liveIds = [...new Set(features.flatMap(feature => [
+        ...(feature.sessions ?? []),
+        ...feature.repos.flatMap(repo => repo.sessions ?? []),
+      ]))]
+      const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
       writeJson(res, {
         ok: true,
         value: {
           ...snapshot,
           features,
+          ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
+          titleSource,
+          titleDebug: await probeTitleSeams(ctx),
+          pluginVersion: await pluginVersion(),
+          ...(label === undefined ? {} : { sessionLabel: label.trim() }),
           boundFeature: bound?.feature ?? '',
           boundRepo: bound?.repo ?? '',
         },

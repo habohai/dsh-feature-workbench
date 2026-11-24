@@ -26,7 +26,7 @@ const BRANCH_KIND: Readonly<Record<string, string>> = {
   docs: 'docs',
 }
 
-/** Document kinds accepted by `feature_docs_write`. */
+/** Document kinds accepted by `workspace_docs_write`. */
 export type DocKind = 'prd' | 'design' | 'pr-review' | 'qa' | 'bug' | 'note'
 
 /** Every accepted document kind, in the order the tool advertises them. */
