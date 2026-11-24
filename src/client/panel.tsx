@@ -1066,7 +1066,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
             目录已创建：<span style={{ fontFamily: MONO }}>{result.featureDir}</span>
             <br />
-            下面这些仓库没有建成工作树：
+            下面这些仓库的分支已经被别的目录占用，可以直接把那个目录**移进**这个需求里
+            （分支不变、未提交改动一起带走），等于把分支从旧位置解绑、挂到新位置：
           </div>
           {result.repos.map(row => {
             const statusText = row.status === 'failed' ? '失败'
@@ -1095,8 +1096,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 {row.status === 'failed' && row.occupied !== undefined && (
                   <button
                     type="button"
-                    style={{ ...ghostButton(), marginTop: 4 }}
-                    title={`把这个已有工作树移进 ${result.feature}/`}
+                    style={{ ...buttonStyle(), marginTop: 6 }}
+                    title={`把 ${row.occupied} 移进 ${result.feature}/${row.slot ?? row.name}`}
                     onClick={() => {
                       void adoptIntoFeature(sessionId, {
                         feature: result.feature,
@@ -1107,12 +1108,33 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                       })
                     }}
                   >
-                    收编已有工作树（{row.occupied}）
+                    移到 {result.feature}/{row.slot ?? row.name}（保留改动）
                   </button>
                 )}
               </div>
             )
           })}
+          {result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length > 1 && (
+            <button
+              type="button"
+              style={{ ...primaryButton(), marginBottom: 8 }}
+              onClick={() => {
+                const rows = result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined)
+                void rows.reduce<Promise<unknown>>(
+                  (chain, row) => chain.then(() => adoptIntoFeature(sessionId, {
+                    feature: result.feature,
+                    path: row.occupied ?? '',
+                    slot: row.slot ?? row.name,
+                  })),
+                  Promise.resolve(),
+                ).then(onCreated, (reason: unknown) => {
+                  setError(reason instanceof Error ? reason.message : String(reason))
+                })
+              }}
+            >
+              全部移到 {result.feature}（{result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length} 个）
+            </button>
+          )}
           {result.warnings.map(warning => (
             <div key={warning} style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>{warning}</div>
           ))}

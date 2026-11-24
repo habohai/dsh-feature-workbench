@@ -334,8 +334,8 @@ async function ensureRepoWorktree(request: {
     if (occupied === undefined) throw new Error(attached.detail)
     if (canonical(occupied) !== canonical(repository)) {
       throw new Error(
-        `分支 ${branch} 正被另一个工作树占用：${occupied}；请先移除那个工作树，`
-        + '或在表单里为它新建分支',
+        `分支 ${branch} 正被另一个工作树占用：${occupied}；可以把它移到这组 worktrees 里`
+        + '（分支不变、改动一起带走），或先移除那个工作树',
       )
     }
     if (spec.release !== true) {
