@@ -7,6 +7,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
@@ -54,13 +55,33 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
   if (sessionId === '') return
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
   if (bound === undefined) return
-  const branch = await currentBranch(target, { timeoutMs: 10_000 }).catch(() => '')
+  const featureDir = await canonicalPath(join(root, bound.feature))
+  const branch = bound.repo === '' ? '' : await currentBranch(target, { timeoutMs: 10_000 }).catch(() => '')
   await rememberWorktree(sessionId, root, {
-    path: target,
+    path: featureDir,
     feature: bound.feature,
-    slot: bound.repo,
+    slot: '',
     branch,
   })
+}
+
+/**
+ * Resolve any path inside a Worktrees directory to that directory itself.
+ *
+ * Binding is feature-level: a Session belongs to one Worktrees directory, even
+ * when its working directory is a repository worktree inside it.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param raw - user-supplied path.
+ * @returns the canonical feature directory.
+ */
+async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: string): Promise<string> {
+  const target = await canonicalPath(raw)
+  if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
+  if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+  const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
+  if (bound === undefined) throw new Error('目标不在任何 worktrees 目录内；请选择一组 Worktrees')
+  return canonicalPath(join(root, bound.feature))
 }
 
 /**
@@ -210,10 +231,8 @@ export async function handleSettingsRequest(
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作目录')
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
-      const target = await canonicalPath(raw)
       const canonicalRoot = await canonicalPath(root)
-      if (!isInside(target, canonicalRoot)) throw new Error('目标路径不在项目目录内')
-      if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      const target = await resolveFeatureDir(ctx, canonicalRoot, raw)
       await claimDirectory(ctx, canonicalRoot, target, agent.session.id ?? sessionId, body.takeover === true)
       const before = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
@@ -309,8 +328,7 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
       const raw = url.searchParams.get('path') ?? ''
       if (raw === '') throw new Error('path 不能为空')
-      const target = await canonicalPath(raw)
-      if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
+      const target = await resolveFeatureDir(ctx, root, raw)
       const sessions = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== sessionId)
       writeJson(res, { ok: true, value: { sessions } })
       return true
@@ -347,9 +365,7 @@ export async function handleSettingsRequest(
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作树')
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
-      const target = await canonicalPath(raw)
-      if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
-      if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      const target = await resolveFeatureDir(ctx, root, raw)
       await claimDirectory(ctx, root, target, agent.session.id ?? sessionId, body.takeover === true)
       const previous = await boundWorkspaceOf(ctx, root, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
@@ -377,7 +393,7 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
-      await forgetWorktree(sessionId, raw)
+      await forgetWorktree(sessionId, await resolveFeatureDir(ctx, root, raw))
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
       return true
     }

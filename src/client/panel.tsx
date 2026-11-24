@@ -321,11 +321,10 @@ function RepoRow(props: {
   pulls?: PanelFeaturePulls['repos'][number]
   duplicate: boolean
   last: boolean
-  onBind?: (path: string) => void
   onRemove: (slot: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onBind, onRemove, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, docsOf } = props
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
   return (
@@ -357,11 +356,6 @@ function RepoRow(props: {
           />
         )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.55, transition: 'opacity 120ms' }}>
-          {onBind !== undefined && (
-            <button type="button" style={ghostButton()} title="把本会话的工作目录切换到这个工作树" onClick={() => onBind(repo.path)}>
-              切到此
-            </button>
-          )}
           <button type="button" style={ghostButton()} title="移除这个 worktree（默认保留分支）" onClick={() => onRemove(repo.name)}>
             移除
           </button>
@@ -421,10 +415,8 @@ function FeatureCard(props: {
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
-  /** Whether repository rows offer a per-worktree switch; hidden on the bound card. */
-  showRepoBind?: boolean
 }) {
-  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, showRepoBind = true } = props
+  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind } = props
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
@@ -598,7 +590,6 @@ function FeatureCard(props: {
                   pulls={pullsByRepo.get(repo.name)}
                   duplicate={duplicateRepos.has(repo.repository ?? repo.name)}
                   last={index === feature.repos.length - 1 && !hasDocs}
-                  onBind={showRepoBind ? onBind : undefined}
                   onRemove={setRemovingSlot}
                   docsOf={docCountOf}
                 />
@@ -1786,7 +1777,6 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
             onBind={path => void bind(path, bound.name)}
-            showRepoBind={false}
             onAdd={() => addWorktree(bound)}
             onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
             onUnbind={() => void unbind()}

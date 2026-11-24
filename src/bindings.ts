@@ -173,15 +173,28 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
   if (current === undefined) return []
   const canonicalRoot = await canonicalPath(root)
   const kept: RememberedWorktree[] = []
+  const seen = new Set<string>()
+  let changed = false
   for (const entry of current.entries) {
-    const inside = entry.path === canonicalRoot || entry.path.startsWith(canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`)
-    const exists = inside && await isDirectory(entry.path)
-    if (!exists) continue
     const featureValid = entry.feature !== '' && await pathExists(join(canonicalRoot, entry.feature, 'FEATURE.md'))
-    if (!featureValid) continue
-    kept.push({ ...entry, valid: true })
+    if (!featureValid) {
+      changed = true
+      continue
+    }
+    // Binding is feature-level: an older entry that pointed at a repository
+    // worktree collapses into its Worktrees directory.
+    const featureDir = await canonicalPath(join(canonicalRoot, entry.feature))
+    if (entry.path !== featureDir) {
+      changed = true
+    }
+    if (seen.has(featureDir)) {
+      changed = true
+      continue
+    }
+    seen.add(featureDir)
+    kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
   }
-  if (kept.length !== current.entries.length) {
+  if (changed) {
     current.entries = kept
     await writeStore(store)
   }

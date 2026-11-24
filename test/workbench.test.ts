@@ -1089,6 +1089,7 @@ describe('taking over a worktree another Session uses', () => {
       const built = install(root, {})
       await call(built, 'feature_worktree_create', { feature: 'feat-shared', repos: [{ name: 'taichu-info' }] }, root)
       const worktree = await canonicalPath(join(root, 'feat-shared', 'taichu-info'))
+      const featureDir = await canonicalPath(join(root, 'feat-shared'))
       built.addSession('session-other', worktree)
       const settings = normalizeConfig({})
 
@@ -1115,8 +1116,8 @@ describe('taking over a worktree another Session uses', () => {
       }), takeover.res)
       const payload = JSON.parse(takeover.read()) as { ok: boolean, value: { cwd: string } }
       assert.equal(payload.ok, true, takeover.read().slice(0, 300))
-      assert.equal(payload.value.cwd, worktree)
-      assert.equal(built.sessionCwd('session-under-test'), worktree)
+      assert.equal(payload.value.cwd, featureDir)
+      assert.equal(built.sessionCwd('session-under-test'), featureDir)
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
     } finally {
       delete process.env.DSH_FEATURE_WORKBENCH_HOME
@@ -1216,12 +1217,16 @@ describe('session bindings cache', () => {
       const list = await listRemembered('s1', root)
       assert.equal(list.length, 1)
       assert.equal(list[0].valid, true)
-      assert.equal(list[0].path, await canonicalPath(worktree))
+      // Binding is feature-level: the entry points at the Worktrees directory.
+      assert.equal(list[0].path, await canonicalPath(join(root, 'feat-a')))
+      assert.equal(list[0].slot, '')
 
-      await rm(worktree, { recursive: true, force: true })
+      await rm(join(root, 'feat-a'), { recursive: true, force: true })
       assert.deepEqual(await listRemembered('s1', root), [])
 
-      await forgetWorktree('s1', worktree)
+      await rememberWorktree('s1', root, { path: worktree, feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
+      await forgetWorktree('s1', await canonicalPath(join(root, 'feat-a')))
+      assert.deepEqual(await listRemembered('s1', root), [])
     } finally {
       delete process.env.DSH_FEATURE_WORKBENCH_HOME
     }
@@ -1273,16 +1278,19 @@ describe('session bindings cache', () => {
       const second = await canonicalPath(join(root, 'feat-b', 'taichu-info'))
       const settings = normalizeConfig({})
 
+      const firstFeature = await canonicalPath(join(root, 'feat-a'))
+      const secondFeature = await canonicalPath(join(root, 'feat-b'))
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', { path: first }), fakeResponse().res)
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/switch?sessionId=s1', { path: second }), fakeResponse().res)
-      assert.equal(built.cwd(), second)
+      // Binding a repository worktree normalizes to its Worktrees directory.
+      assert.equal(built.cwd(), secondFeature)
 
       const listed = fakeResponse()
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/feature-workbench/settings-api/bindings?sessionId=s1'), listed.res)
       const snapshot = JSON.parse(listed.read()) as { ok: boolean, value: { active?: { path: string }, entries: Array<{ path: string }> } }
       assert.equal(snapshot.ok, true, listed.read().slice(0, 200))
-      assert.equal(snapshot.value.active?.path, second)
-      assert.deepEqual(snapshot.value.entries.map(entry => entry.path).sort(), [first, second].sort())
+      assert.equal(snapshot.value.active?.path, secondFeature)
+      assert.deepEqual(snapshot.value.entries.map(entry => entry.path).sort(), [firstFeature, secondFeature].sort())
 
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/unbind?sessionId=s1'), fakeResponse().res)
       const afterUnbind = fakeResponse()
@@ -1294,7 +1302,7 @@ describe('session bindings cache', () => {
       const forgotten = fakeResponse()
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/forget?sessionId=s1', { path: first }), forgotten.res)
       const afterForget = JSON.parse(forgotten.read()) as { value: { entries: Array<{ path: string }> } }
-      assert.deepEqual(afterForget.value.entries.map(entry => entry.path), [second])
+      assert.deepEqual(afterForget.value.entries.map(entry => entry.path), [secondFeature])
     } finally {
       delete process.env.DSH_FEATURE_WORKBENCH_HOME
     }
@@ -1349,9 +1357,9 @@ describe('session bindings cache', () => {
       }, root)
       const list = await listRemembered('s1', root)
       assert.equal(list.length, 1)
-      assert.equal(list[0].path, await canonicalPath(join(root, 'feat-monitor', 'taichu-infra')))
+      assert.equal(list[0].path, await canonicalPath(join(root, 'feat-monitor')))
       assert.equal(list[0].feature, 'feat-monitor')
-      assert.equal(list[0].slot, 'taichu-infra')
+      assert.equal(list[0].slot, '')
     } finally {
       delete process.env.DSH_FEATURE_WORKBENCH_HOME
     }
@@ -1495,7 +1503,8 @@ describe('session workspace', () => {
     assert.equal(reboundPayload.value.boundFeature, 'feat-other')
     assert.equal(reboundPayload.value.previousFeature, 'feat-ui')
     assert.equal(reboundPayload.value.previousRepo, '')
-    assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-other', 'taichu-info')))
+    // Binding a specific worktree still normalizes to the Worktrees directory.
+    assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-other')))
 
     const unbound = fakeResponse()
     await handleSettingsRequest(
