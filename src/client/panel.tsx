@@ -18,7 +18,7 @@ import type {
   PanelPulls,
   PanelSnapshot,
 } from '../panel-types.js'
-import { bindWorkspace, createWorkspace, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls } from './api.js'
+import { bindWorkspace, createWorkspace, deleteWorktrees, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, unbindWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
 import type { ClientContext } from './types.js'
@@ -212,9 +212,12 @@ function FeatureCard(props: {
   badge?: string
   onOpen: (feature: PanelFeature, doc: PanelDoc) => void
   onBind: (path: string) => void
+  onDelete?: (mode: 'worktrees' | 'all') => void
+  onUnbind?: () => void
 }) {
-  const { feature, pulls, badge, onOpen, onBind } = props
+  const { feature, pulls, badge, onOpen, onBind, onDelete, onUnbind } = props
   const [open, setOpen] = useState(true)
+  const [confirming, setConfirming] = useState(false)
   const groups = useMemo(() => groupDocs(feature.docs), [feature.docs])
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
@@ -234,37 +237,94 @@ function FeatureCard(props: {
   }
   return (
     <section style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 9, marginBottom: 10, overflow: 'hidden' }}>
-      <button
-        type="button"
-        onClick={() => setOpen(current => !current)}
-        style={{
-          display: 'flex',
-          alignItems: 'baseline',
-          gap: 8,
-          width: '100%',
-          textAlign: 'left',
-          appearance: 'none',
-          border: 'none',
-          background: TOKEN.surface,
-          color: TOKEN.text,
-          padding: '7px 10px',
-          cursor: 'pointer',
-          font: 'inherit',
-        }}
-      >
-        <span aria-hidden="true" style={{ color: TOKEN.muted, fontFamily: MONO, flex: 'none', fontSize: 11 }}>
-          {open ? '▾' : '▸'}
-        </span>
-        <strong style={{ fontFamily: MONO, fontSize: 12.5 }}>{feature.name}</strong>
-        {badge !== undefined && (
-          <span style={{ color: TOKEN.text, fontSize: 10.5, border: `1px solid ${TOKEN.border}`, borderRadius: 999, padding: '0 6px' }}>
-            {badge}
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, background: TOKEN.surface, padding: '7px 10px' }}>
+        <button
+          type="button"
+          onClick={() => setOpen(current => !current)}
+          style={{
+            display: 'flex',
+            alignItems: 'baseline',
+            gap: 8,
+            flex: '1 1 auto',
+            minWidth: 0,
+            textAlign: 'left',
+            appearance: 'none',
+            border: 'none',
+            background: 'transparent',
+            color: TOKEN.text,
+            padding: 0,
+            cursor: 'pointer',
+            font: 'inherit',
+          }}
+        >
+          <span aria-hidden="true" style={{ color: TOKEN.muted, fontFamily: MONO, flex: 'none', fontSize: 11 }}>
+            {open ? '▾' : '▸'}
           </span>
+          <strong style={{ fontFamily: MONO, fontSize: 12.5 }}>{feature.name}</strong>
+          {badge !== undefined && (
+            <span style={{ color: TOKEN.text, fontSize: 10.5, border: `1px solid ${TOKEN.border}`, borderRadius: 999, padding: '0 6px' }}>
+              {badge}
+            </span>
+          )}
+          <span style={{ color: TOKEN.muted, fontSize: 11 }}>
+            {feature.repos.length} 仓库 · {feature.docs.length} 文档
+          </span>
+        </button>
+        {onUnbind !== undefined && badge !== undefined && (
+          <button
+            type="button"
+            title="把本会话的工作目录切回项目根目录（不动任何文件）"
+            onClick={(event) => {
+              event.stopPropagation()
+              onUnbind()
+            }}
+            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
+          >
+            解绑
+          </button>
         )}
-        <span style={{ color: TOKEN.muted, fontSize: 11 }}>
-          {feature.repos.length} 仓库 · {feature.docs.length} 文档
-        </span>
-      </button>
+        {onDelete !== undefined && (
+          <button
+            type="button"
+            title="删除这组 worktrees"
+            onClick={(event) => {
+              event.stopPropagation()
+              setConfirming(current => !current)
+            }}
+            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
+          >
+            删除
+          </button>
+        )}
+      </div>
+      {confirming && (
+        <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '6px 10px', fontSize: 11.5 }}>
+          <div>删除 <code style={{ fontFamily: MONO }}>{feature.name}</code>？未提交改动会被拒绝，分支默认保留。</div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+            <button
+              type="button"
+              style={buttonStyle()}
+              onClick={() => {
+                setConfirming(false)
+                onDelete?.('worktrees')
+              }}
+            >
+              移除工作树（保留 docs）
+            </button>
+            <button
+              type="button"
+              style={buttonStyle()}
+              onClick={() => {
+                setConfirming(false)
+                onDelete?.('all')
+              }}
+            >
+              全部删除
+            </button>
+            <button type="button" style={buttonStyle()} onClick={() => setConfirming(false)}>取消</button>
+          </div>
+        </div>
+      )}
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
           {feature.repos.length > 0 && (
@@ -637,6 +697,27 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
     }
   }, [sessionId, load])
 
+  const removeWorktrees = useCallback(async (feature: PanelFeature, mode: 'worktrees' | 'all'): Promise<void> => {
+    setError(undefined)
+    try {
+      await deleteWorktrees(sessionId, { feature: feature.name, mode })
+      await load(true)
+      await loadPulls(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, load, loadPulls])
+
+  const unbind = useCallback(async (): Promise<void> => {
+    setError(undefined)
+    try {
+      await unbindWorkspace(sessionId)
+      await load(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, load])
+
   const openDoc = useCallback(async (feature: PanelFeature, doc: PanelDoc) => {
     setError(undefined)
     try {
@@ -720,6 +801,8 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
               badge="本会话"
               onOpen={(row, doc) => void openDoc(row, doc)}
               onBind={path => void bind(path)}
+              onDelete={mode => void removeWorktrees(bound, mode)}
+              onUnbind={() => void unbind()}
             />
           </div>
         )}
@@ -747,6 +830,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
                     pulls={pullsOf(feature)}
                     onOpen={(row, doc) => void openDoc(row, doc)}
                     onBind={path => void bind(path)}
+                    onDelete={mode => void removeWorktrees(feature, mode)}
                   />
                 ))}
               </div>

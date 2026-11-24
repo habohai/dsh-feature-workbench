@@ -262,6 +262,7 @@ describe('feature workspace', () => {
       'feature_worktree_list',
       'feature_worktree_migrate',
       'feature_worktree_remove',
+      'feature_worktrees_remove',
     ])
     assert.deepEqual(built.sections, ['feature-workbench:conventions'])
     assert.deepEqual(built.routes.map(route => route.path), [
@@ -841,6 +842,64 @@ describe('legacy migration', () => {
 })
 
 
+describe('removing worktrees directories', () => {
+  test('mode worktrees removes every worktree but keeps docs', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-info-api'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', {
+      feature: 'feat-drop',
+      repos: [{ name: 'taichu-info' }, { name: 'taichu-info-api' }],
+    }, root)
+
+    const result = await call(built, 'feature_worktrees_remove', { feature: 'feat-drop' }, root)
+    assert.equal(result.ok, true)
+    assert.equal(result.keptDocs, true)
+    assert.equal(result.deleted, false)
+    assert.equal(result.removed.length, 2)
+    await assert.rejects(stat(join(root, 'feat-drop', 'taichu-info')))
+    await assert.rejects(stat(join(root, 'feat-drop', 'taichu-info-api')))
+    assert.equal((await stat(join(root, 'feat-drop', 'docs', 'prd.md'))).isFile(), true)
+    assert.equal((await stat(join(root, 'feat-drop', 'FEATURE.md'))).isFile(), true)
+  })
+
+  test('mode all deletes the directory', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-drop', repos: [{ name: 'taichu-info' }] }, root)
+
+    const result = await call(built, 'feature_worktrees_remove', { feature: 'feat-drop', mode: 'all' }, root)
+    assert.equal(result.deleted, true)
+    await assert.rejects(stat(join(root, 'feat-drop')))
+    const listed = await call(built, 'feature_worktree_list', {}, root)
+    assert.deepEqual(listed.features, [])
+  })
+
+  test('refuses a dirty worktree unless forced, then removes everything', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-drop', repos: [{ name: 'taichu-info' }] }, root)
+    await writeFile(join(root, 'feat-drop', 'taichu-info', 'dirty.txt'), 'x', 'utf8')
+
+    await assert.rejects(
+      call(built, 'feature_worktrees_remove', { feature: 'feat-drop', mode: 'all' }, root),
+      /未提交改动/u,
+    )
+    assert.equal((await stat(join(root, 'feat-drop', 'taichu-info'))).isDirectory(), true)
+
+    const forced = await call(built, 'feature_worktrees_remove', {
+      feature: 'feat-drop',
+      mode: 'all',
+      force: true,
+    }, root)
+    assert.equal(forced.deleted, true)
+    await assert.rejects(stat(join(root, 'feat-drop')))
+  })
+})
+
 describe('session workspace', () => {
   test('binds the session to the feature its working directory is in', { timeout: 60_000 }, async () => {
     const root = await tempProject()
@@ -951,6 +1010,19 @@ describe('session workspace', () => {
     assert.equal(boundPayload.ok, true, bound.read().slice(0, 200))
     assert.equal(boundPayload.value.boundFeature, 'feat-ui')
     assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-ui')))
+
+    const unbound = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/unbind?sessionId=s1'),
+      unbound.res,
+    )
+    const unboundPayload = JSON.parse(unbound.read()) as { ok: boolean; value: { cwd: string } }
+    assert.equal(unboundPayload.ok, true, unbound.read().slice(0, 200))
+    assert.equal(built.cwd(), await canonicalPath(root))
+    assert.equal(unboundPayload.value.cwd, await canonicalPath(root))
   })
 
   test('a plain folder of checkouts is not a feature, but its repositories are offered', { timeout: 60_000 }, async () => {

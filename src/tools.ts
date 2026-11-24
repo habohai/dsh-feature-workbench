@@ -22,14 +22,17 @@ import type { MigrateArgs, MigrateResult } from './migrate.js'
 import { ensureDocsTree, syncFeatureIndex, writeDoc } from './docs.js'
 import { DOC_KINDS, requireFeatureName } from './layout.js'
 import { invalidatePanel } from './panel-data.js'
+import { invalidatePulls } from './pulls.js'
 import type { DocKind } from './layout.js'
 import {
   adoptWorktree,
   createFeature,
   listFeatures,
+  removeFeatureWorktrees,
   removeWorktree,
   resolveRoot,
 } from './workspaces.js'
+import type { RemoveFeatureArgs, RemoveFeatureResult } from './workspaces.js'
 import { boundFeatureOf } from './bound.js'
 import type {
   AdoptResult,
@@ -495,6 +498,74 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
     execute: async (args, exec) => {
       const result = await adoptWorktree(ctx, settings, exec, args)
       invalidatePanel()
+      return result
+    },
+  }))
+
+  ctx.tools.register(tool<RemoveFeatureArgs, RemoveFeatureResult>({
+    name: 'feature_worktrees_remove',
+    description:
+      'Remove a whole Worktrees directory. mode "worktrees" (default) removes every repository worktree but keeps '
+      + 'docs/ and FEATURE.md, so PR review history survives; mode "all" additionally deletes the directory. '
+      + 'A worktree with uncommitted changes is refused unless force is true, branches are kept unless deleteBranch '
+      + 'is true, and mode "all" is refused when any worktree could not be removed. It never touches the main checkout.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        feature: { type: 'string', description: 'Worktrees directory name.' },
+        mode: {
+          type: 'string',
+          enum: ['worktrees', 'all'],
+          description: 'worktrees keeps docs and the index (default); all deletes the directory too.',
+        },
+        force: { type: 'boolean', description: 'Remove even when a worktree has uncommitted changes.' },
+        deleteBranch: { type: 'boolean', description: 'Delete each local branch after removing its worktree. Defaults to false.' },
+      },
+      required: ['feature'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          feature: { type: 'string' },
+          featureDir: { type: 'string' },
+          removed: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                repo: { type: 'string' },
+                path: { type: 'string' },
+                branch: { type: 'string' },
+              },
+              required: ['repo', 'path', 'branch'],
+            },
+          },
+          keptDocs: { type: 'boolean' },
+          deleted: { type: 'boolean' },
+          warnings: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['ok', 'feature', 'featureDir', 'removed', 'keptDocs', 'deleted', 'warnings'],
+      },
+      render: value => {
+        const lines = [
+          value.deleted
+            ? `deleted ${value.featureDir}`
+            : `removed ${value.removed.length} worktree(s) from ${value.featureDir}${value.keptDocs ? '（保留 docs）' : ''}`,
+        ]
+        for (const row of value.removed) lines.push(`  ${row.repo} [${row.branch}] ${row.path}`)
+        for (const warning of value.warnings) lines.push(`warning: ${warning}`)
+        return lines.join('\n')
+      },
+    },
+    execute: async (args, exec) => {
+      const result = await removeFeatureWorktrees(ctx, settings, exec, args)
+      invalidatePanel()
+      invalidatePulls()
       return result
     },
   }))

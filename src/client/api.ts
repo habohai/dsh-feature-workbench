@@ -200,3 +200,37 @@ export function bindWorkspace(
     { path },
   )
 }
+
+
+/** Outcome of deleting a Worktrees directory. */
+export interface DeletedWorktrees {
+  ok: boolean
+  feature: string
+  featureDir: string
+  removed: Array<{ repo: string; path: string; branch: string }>
+  keptDocs: boolean
+  deleted: boolean
+  warnings: string[]
+}
+
+/**
+ * Remove every worktree of a Worktrees directory, optionally the directory too.
+ * @param sessionId - Session whose project is used.
+ * @param input - feature, mode, and whether to discard uncommitted changes.
+ * @returns what was removed and what was kept.
+ */
+export function deleteWorktrees(
+  sessionId: string | undefined,
+  input: { feature: string; mode: 'worktrees' | 'all'; force?: boolean },
+): Promise<DeletedWorktrees> {
+  return callSettings<DeletedWorktrees>('POST', `delete?sessionId=${encodeURIComponent(sessionId ?? '')}`, input)
+}
+
+/**
+ * Drop this Session's binding by moving its working directory to the project root.
+ * @param sessionId - Session to unbind.
+ * @returns the new working directory.
+ */
+export function unbindWorkspace(sessionId: string | undefined): Promise<{ cwd: string }> {
+  return callSettings<{ cwd: string }>('POST', `unbind?sessionId=${encodeURIComponent(sessionId ?? '')}`, {})
+}

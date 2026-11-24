@@ -7,10 +7,10 @@
  */
 
 import type { Dirent } from 'node:fs'
-import { mkdir, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { WorkbenchContext, ToolRunContext } from './dsh.js'
+import type { AgentLike, WorkbenchContext, ToolRunContext } from './dsh.js'
 import { ensureDocsTree, describeFeatureRepos, listDocs, syncFeatureIndex } from './docs.js'
 import { boundFeatureOf } from './bound.js'
 import {
@@ -607,4 +607,124 @@ export async function adoptWorktree(
   await ensureDocsTree(featureDir, settings, feature)
   await syncFeatureIndex(featureDir, settings, feature, options)
   return { ok: true, feature, repo, from, to, branch, message: '' }
+}
+
+/** Arguments of the feature-level removal. */
+export interface RemoveFeatureArgs {
+  feature: string
+  /** `worktrees` removes every worktree but keeps docs; `all` also deletes the directory. */
+  mode?: 'worktrees' | 'all'
+  /** Required when any worktree has uncommitted changes. */
+  force?: boolean
+  /** Also delete each local branch after removing its worktree. */
+  deleteBranch?: boolean
+}
+
+/** Result of removing one Worktrees directory. */
+export interface RemoveFeatureResult {
+  ok: boolean
+  feature: string
+  featureDir: string
+  removed: Array<{ repo: string; path: string; branch: string }>
+  /** Whether `docs/` and `FEATURE.md` were kept. */
+  keptDocs: boolean
+  /** Whether the feature directory itself was deleted. */
+  deleted: boolean
+  warnings: string[]
+}
+
+/**
+ * Remove every worktree of one Worktrees directory, optionally the directory itself.
+ *
+ * `mode: 'worktrees'` is the recoverable half: worktrees go, `docs/` and the
+ * index stay. `mode: 'all'` deletes the directory, and is refused when any
+ * worktree could not be removed, so Git never keeps a registration pointing at
+ * a path this call already deleted.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param exec - tool execution context.
+ * @param args - feature, mode, force, and deleteBranch.
+ * @returns what was removed and what was kept.
+ */
+export async function removeFeatureWorktrees(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+  args: RemoveFeatureArgs,
+): Promise<RemoveFeatureResult> {
+  const root = await resolveRoot(ctx, settings, exec)
+  const feature = requireFeatureName(args.feature)
+  const featureDir = featurePath(root, feature)
+  const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
+  if (!(await isDirectory(featureDir))) throw new Error(`Worktrees 目录不存在：${featureDir}`)
+  if (!(await pathExists(join(featureDir, 'FEATURE.md')))) {
+    throw new Error(`目标目录不是本插件管理的 Worktrees 目录（缺 FEATURE.md）：${featureDir}`)
+  }
+  const repos = await describeFeatureRepos(featureDir, settings, { ...options, includeStatus: true })
+  const dirty = repos.filter(repo => repo.dirty === true).map(repo => repo.name)
+  if (dirty.length > 0 && args.force !== true) {
+    throw new Error(`有未提交改动，拒绝删除：${dirty.join('、')}；确认丢弃请传 force: true`)
+  }
+  const mode = args.mode === 'all' ? 'all' : 'worktrees'
+  const removed: RemoveFeatureResult['removed'] = []
+  const warnings: string[] = []
+  let failures = 0
+  for (const repo of repos) {
+    const entries = await worktreeEntries(repo.path, options)
+    const main = entries[0]
+    if (main === undefined || await canonicalPath(main.path) === await canonicalPath(repo.path)) {
+      warnings.push(`${repo.name}: 主检出，跳过`)
+      failures += 1
+      continue
+    }
+    const command = ['-C', main.path, 'worktree', 'remove']
+    if (args.force === true) command.push('--force')
+    command.push(repo.path)
+    const removal = await git(command, { ...options, allowFailure: true })
+    if (!removal.ok) {
+      warnings.push(`${repo.name}: ${removal.detail}`)
+      failures += 1
+      continue
+    }
+    if (args.deleteBranch === true && repo.branch !== '') {
+      const deletion = await git(['-C', main.path, 'branch', '-D', repo.branch], { ...options, allowFailure: true })
+      if (!deletion.ok) warnings.push(`${repo.name}: 分支 ${repo.branch} 删除失败：${deletion.detail}`)
+    }
+    removed.push({ repo: repo.name, path: repo.path, branch: repo.branch })
+  }
+  if (mode === 'all') {
+    if (failures > 0) {
+      throw new Error(`有 ${failures} 个工作树未能移除，已保留目录以免留下失效的 Git 登记；请先处理：${warnings.join('；')}`)
+    }
+    await rm(featureDir, { recursive: true, force: true })
+  } else {
+    await syncFeatureIndex(featureDir, settings, feature, options)
+  }
+  return {
+    ok: failures === 0,
+    feature,
+    featureDir,
+    removed,
+    keptDocs: mode !== 'all',
+    deleted: mode === 'all',
+    warnings,
+  }
+}
+
+/**
+ * Point a Session's working directory back at the project root, dropping the
+ * Worktrees binding without touching any file.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param agent - live agent of the Session to unbind.
+ * @param signal - cancellation for the directory switch.
+ * @returns the new working directory.
+ */
+export async function unbindSession(
+  ctx: WorkbenchContext,
+  root: string,
+  agent: AgentLike,
+  signal?: AbortSignal,
+): Promise<string> {
+  return ctx.workingDirectory.set(agent, root, signal)
 }
