@@ -151,9 +151,18 @@ export async function handleSettingsRequest(
       const canonicalRoot = await canonicalPath(root)
       if (!isInside(target, canonicalRoot)) throw new Error('目标路径不在项目目录内')
       if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      const before = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
-      writeJson(res, { ok: true, value: { cwd, boundFeature: bound?.feature ?? '' } })
+      writeJson(res, {
+        ok: true,
+        value: {
+          cwd,
+          boundFeature: bound?.feature ?? '',
+          previousFeature: before?.feature ?? '',
+          previousRepo: before?.repo ?? '',
+        },
+      })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/delete`) {

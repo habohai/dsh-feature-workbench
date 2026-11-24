@@ -1042,10 +1042,32 @@ describe('session workspace', () => {
       fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', { path: join(root, 'feat-ui') }),
       bound.res,
     )
-    const boundPayload = JSON.parse(bound.read()) as { ok: boolean; value: { cwd: string; boundFeature: string } }
+    const boundPayload = JSON.parse(bound.read()) as { ok: boolean; value: { cwd: string; boundFeature: string; previousFeature: string } }
     assert.equal(boundPayload.ok, true, bound.read().slice(0, 200))
     assert.equal(boundPayload.value.boundFeature, 'feat-ui')
+    assert.equal(boundPayload.value.previousFeature, 'feat-ui')
     assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-ui')))
+
+    // A Session has exactly one binding: binding another worktree replaces the
+    // current cwd, it never accumulates a second binding.
+    await call(built, 'feature_worktree_create', {
+      feature: 'feat-other',
+      repos: [{ name: 'taichu-info', branch: 'feat/other' }],
+    }, root)
+    const rebound = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', { path: join(root, 'feat-other', 'taichu-info') }),
+      rebound.res,
+    )
+    const reboundPayload = JSON.parse(rebound.read()) as { ok: boolean; value: { boundFeature: string; previousFeature: string; previousRepo: string } }
+    assert.equal(reboundPayload.ok, true, rebound.read().slice(0, 200))
+    assert.equal(reboundPayload.value.boundFeature, 'feat-other')
+    assert.equal(reboundPayload.value.previousFeature, 'feat-ui')
+    assert.equal(reboundPayload.value.previousRepo, '')
+    assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-other', 'taichu-info')))
 
     const unbound = fakeResponse()
     await handleSettingsRequest(

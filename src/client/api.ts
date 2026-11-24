@@ -193,8 +193,8 @@ export function createWorkspace(
 export function bindWorkspace(
   sessionId: string | undefined,
   path: string,
-): Promise<{ cwd: string; boundFeature: string }> {
-  return callSettings<{ cwd: string; boundFeature: string }>(
+): Promise<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }> {
+  return callSettings<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }>(
     'POST',
     `bind?sessionId=${encodeURIComponent(sessionId ?? '')}`,
     { path },
