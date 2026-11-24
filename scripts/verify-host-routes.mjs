@@ -105,6 +105,20 @@ class Sessions extends Service {
   }
 }
 
+class SessionQuery extends Service {
+  constructor(ctx) {
+    super(ctx, 'sessionQuery')
+  }
+
+  async listSessions() {
+    return [{ header: { id: 's1', cwd: project } }]
+  }
+
+  async readTitleSnapshots(ids) {
+    return new Map(ids.map(id => [id, { title: '示例会话标题' }]))
+  }
+}
+
 class Agents extends Service {
   constructor(ctx) {
     super(ctx, 'agents')
@@ -164,7 +178,7 @@ class Credentials extends Service {
 }
 
 const root = new Context()
-for (const plugin of [Tools, SystemPrompt, WorkingDirectory, WebServer, Sessions, Agents, ConfigEditor, Credentials]) await root.plugin(plugin)
+for (const plugin of [Tools, SystemPrompt, WorkingDirectory, WebServer, Sessions, Agents, SessionQuery, ConfigEditor, Credentials]) await root.plugin(plugin)
 
 const pluginModule = await import(new URL('../lib/index.js', import.meta.url).href)
 const fiber = root.plugin({ name: pluginModule.name, inject: pluginModule.inject, apply: pluginModule.apply }, { root: project })
@@ -187,6 +201,8 @@ assert.equal(snapshot.value.features.length, 1)
 assert.ok(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'))
 // A route fiber that forgets to inject `agents` silently reports no usage.
 assert.ok(snapshot.value.features[0].sessions?.includes('s1'), 'panel reports which Sessions use the feature')
+assert.equal(snapshot.value.sessionLabel, '示例会话标题', 'panel reads the Session title through sessionQuery')
+assert.equal(snapshot.value.sessionTitles?.s1, '示例会话标题')
 
 response.body = ''
 await routeOf('/workspace/api').handler({

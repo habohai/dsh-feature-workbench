@@ -149,7 +149,18 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   let current = root
   const ctx: WorkbenchContext = {
     get(name: string) {
-      return name === 'sessionTitle' ? { get: () => '会话标题：dcu-mlu 监控' } : undefined
+      if (name === 'sessionQuery') {
+        return {
+          async listSessions() {
+            return [{ header: { id: 'session-under-test', cwd: root } }]
+          },
+          async readTitleSnapshots(ids: readonly string[]) {
+            return new Map(ids.map(id => [id, { title: '会话标题：dcu-mlu 监控' }]))
+          },
+        }
+      }
+      if (name === 'sessionTitle') return { get: () => '备用标题' }
+      return undefined
     },
     configEditor: editor.service,
     credentials: credentials.service,
@@ -1566,6 +1577,7 @@ describe('session workspace', () => {
         boundFeature: string
         boundRepo: string
         sessionLabel?: string
+        sessionTitles?: Record<string, string>
         features: Array<{ name: string, sessions?: string[], repos: Array<{ name: string, sessions?: string[] }> }>
       }
     }
@@ -1573,6 +1585,7 @@ describe('session workspace', () => {
     assert.equal(snapshot.value.boundFeature, 'feat-demo')
     assert.equal(snapshot.value.boundRepo, 'taichu-info')
     assert.equal(snapshot.value.sessionLabel, '会话标题：dcu-mlu 监控')
+    assert.equal(snapshot.value.sessionTitles?.['session-under-test'], '会话标题：dcu-mlu 监控')
     assert.deepEqual(snapshot.value.features[0]?.sessions, ['session-under-test'])
     assert.deepEqual(snapshot.value.features[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
 

@@ -91,6 +91,25 @@ export interface SessionRecordLike {
   readonly cwd?: string
 }
 
+/** One Session record as the session-query service lists it. */
+export interface QueriedSessionLike {
+  readonly header: { readonly id?: string, readonly origin?: string, readonly cwd?: string }
+}
+
+/** Title snapshot returned by `readTitleSnapshots`. */
+export interface TitleSnapshotLike {
+  readonly title?: string
+}
+
+/**
+ * Session query seam (`ctx.sessionQuery`): lists Sessions and reads their
+ * titles in bulk. Titles are not part of the Session header.
+ */
+export interface SessionQueryServiceLike {
+  listSessions(): Promise<readonly QueriedSessionLike[]>
+  readTitleSnapshots(ids: readonly string[]): Promise<Map<string, TitleSnapshotLike | undefined> | Record<string, TitleSnapshotLike | undefined>>
+}
+
 /**
  * Optional session-title seam (`ctx.sessionTitle`).
  *

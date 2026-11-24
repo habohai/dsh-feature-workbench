@@ -43,6 +43,12 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 
 仍未改名（不可见或会牵动 profile）：npm 包名与安装目录 `dsh-feature-workbench`、配置行 id `feature-workbench`、页签 id。
 
+## 会话标题
+
+面板第一行显示 `会话 <id> · <标题>`。标题不在 Session header 里，而是通过 Host 的
+`ctx.sessionQuery.readTitleSnapshots(ids)` 批量读取（可选服务，缺失时只用短 id）。
+每次面板请求都会重新读一次，所以会话改名后切换会话或刷新即可看到新标题。
+
 ## 界面
 
 右侧栏有两个页签，职责分开：

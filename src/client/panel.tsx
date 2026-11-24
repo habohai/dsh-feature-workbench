@@ -400,6 +400,7 @@ function RepoRow(props: {
 /** One feature node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
   feature: PanelFeature
+  titles?: Record<string, string>
   pulls?: PanelFeaturePulls
   badge?: string
   onOpen: (feature: PanelFeature, doc: PanelDoc) => void
@@ -408,7 +409,8 @@ function FeatureCard(props: {
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
 }) {
-  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind } = props
+  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, titles } = props
+  const sessionName = (id: string): string => titles?.[id] ?? shortSession(id)
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
@@ -510,7 +512,7 @@ function FeatureCard(props: {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
           <span
-            title={feature.sessions === undefined || feature.sessions.length === 0 ? undefined : `绑定：${feature.sessions.join('、')}`}
+            title={feature.sessions === undefined || feature.sessions.length === 0 ? undefined : `绑定：${feature.sessions.map(sessionName).join('、')}`}
             style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
           >
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
@@ -1669,7 +1671,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         <div style={CONTENT}>
           <div style={{ color: TOKEN.danger, fontSize: 12, lineHeight: 1.8, marginBottom: 10 }}>
             这个 Workspace 正被 {claiming.sessions.length} 个会话使用：
-            {claiming.sessions.map(row => row.sessionId).join('、')}。
+            {claiming.sessions.map(row => snapshot?.sessionTitles?.[row.sessionId] ?? row.sessionId).join('、')}。
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
             一个会话同时只绑定一个 Workspace。继续会先把这些会话**解绑回项目根目录**，再把本会话绑定过来；
@@ -1718,7 +1720,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                     style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                     title={feature.sessions?.join('、')}
                   >
-                    {feature.sessions?.length} 会话在用（{feature.sessions?.slice(0, 2).map(shortSession).join('、')}）
+                    {feature.sessions?.length} 会话在用（{feature.sessions?.slice(0, 2).map(id => snapshot?.sessionTitles?.[id] ?? shortSession(id)).join('、')}）
                   </span>
                 )}
                 <button type="button" style={buttonStyle()} onClick={() => void bind(feature.dir, feature.name)}>
@@ -1810,6 +1812,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {session && bound !== undefined && (
           <FeatureCard
             feature={bound}
+            titles={snapshot?.sessionTitles}
             pulls={pullsOf(bound)}
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
@@ -1834,6 +1837,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                 <FeatureCard
                   key={feature.dir}
                   feature={feature}
+                  titles={snapshot?.sessionTitles}
                   pulls={pullsOf(feature)}
                   badge={feature.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}

@@ -56,6 +56,8 @@ export interface PanelSnapshot {
   root: string
   /** Best-effort human name of the Session the panel reflects, when the Host exposes one. */
   sessionLabel?: string
+  /** id → title for the Sessions shown on the panel, when the Host exposes titles. */
+  sessionTitles?: Record<string, string>
   features: PanelFeature[]
   legacy: PanelLegacy[]
   warnings: string[]

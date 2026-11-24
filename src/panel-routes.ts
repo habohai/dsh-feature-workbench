@@ -8,7 +8,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
-import type { SessionTitleServiceLike, WorkbenchContext } from './dsh.js'
+import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
 import { boundWorkspaceOf } from './bound.js'
@@ -118,6 +118,34 @@ export async function resolveRouteRoot(
  * @param res - HTTP response.
  * @returns whether the request belonged to this module.
  */
+/**
+ * Read Session titles through the session-query seam, in one batch.
+ *
+ * The Session header carries only an id, so titles must be read separately. The
+ * seam is optional: without it the panel falls back to short ids.
+ * @param ctx - plugin context.
+ * @param ids - Session ids to read.
+ * @returns id → title for the sessions that have one.
+ */
+async function readSessionTitles(ctx: WorkbenchContext, ids: readonly string[]): Promise<Record<string, string>> {
+  const wanted = [...new Set(ids.filter(id => id !== ''))]
+  if (wanted.length === 0) return {}
+  const query = typeof ctx.get === 'function' ? ctx.get('sessionQuery') as SessionQueryServiceLike | undefined : undefined
+  if (query === undefined) return {}
+  try {
+    const snapshots = await query.readTitleSnapshots(wanted)
+    const titles: Record<string, string> = {}
+    for (const id of wanted) {
+      const snapshot: TitleSnapshotLike | undefined = snapshots instanceof Map ? snapshots.get(id) : snapshots[id]
+      const title = snapshot?.title
+      if (typeof title === 'string' && title.trim() !== '') titles[id] = title.trim()
+    }
+    return titles
+  } catch {
+    return {}
+  }
+}
+
 export async function handlePanelRequest(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
@@ -146,23 +174,23 @@ export async function handlePanelRequest(
         session = undefined
       }
       const bound = await boundWorkspaceOf(ctx, root, session)
-      // Prefer the Host's session-title service; fall back to whatever fields the
-      // Session record happens to carry.
       const record = session as Record<string, unknown> | undefined
       const header = record?.header !== null && typeof record?.header === 'object'
         ? record.header as Record<string, unknown>
         : undefined
       let label = [record?.title, header?.title, record?.name]
         .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
-      try {
-        const titles = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
-        // The title seam folds the session log, so hand it the live session when
-        // one exists; the registry record alone is not enough for it.
-        const live = typeof ctx.agents?.get === 'function' ? ctx.agents.get(sessionId)?.session : undefined
-        const fromService = titles?.get(live ?? session)
-        if (typeof fromService === 'string' && fromService.trim() !== '') label = fromService.trim()
-      } catch {
-        // The title seam is optional; a failure must not break the panel.
+      const titles = await readSessionTitles(ctx, [sessionId])
+      if (titles[sessionId] !== undefined) label = titles[sessionId]
+      if (label === undefined) {
+        try {
+          const seam = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
+          const live = typeof ctx.agents?.get === 'function' ? ctx.agents.get(sessionId)?.session : undefined
+          const fromService = seam?.get(live ?? session)
+          if (typeof fromService === 'string' && fromService.trim() !== '') label = fromService.trim()
+        } catch {
+          // The title seam is optional; a failure must not break the panel.
+        }
       }
       // Which Sessions are working inside each feature and worktree. Read once,
       // then test each path against the list.
@@ -193,11 +221,17 @@ export async function handlePanelRequest(
         }))
         return { ...feature, repos, ...(sessions.length === 0 ? {} : { sessions }) }
       }))
+      const liveIds = [...new Set(features.flatMap(feature => [
+        ...(feature.sessions ?? []),
+        ...feature.repos.flatMap(repo => repo.sessions ?? []),
+      ]))]
+      const sessionTitles = await readSessionTitles(ctx, liveIds)
       writeJson(res, {
         ok: true,
         value: {
           ...snapshot,
           features,
+          ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
           boundFeature: bound?.feature ?? '',
           boundRepo: bound?.repo ?? '',
