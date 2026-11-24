@@ -145,3 +145,67 @@ test('the panel renders and opens the create form', async () => {
   }
   assert.deepEqual(errors.filter(message => !message.includes('act(')), [], 'no React errors')
 })
+test('a crashing panel reports the error instead of rendering blank', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'http://localhost:1234/',
+    pretendToBeVisual: true,
+  })
+  const { window } = dom
+  globalThis.window = window
+  globalThis.document = window.document
+  globalThis.HTMLElement = window.HTMLElement
+  globalThis.Node = window.Node
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window)
+  globalThis.fetch = async () => envelope({
+    root: '/tmp/project',
+    features: [],
+    legacy: [],
+    warnings: [],
+    boundFeature: '',
+    boundRepo: '',
+    scannedAt: '',
+    truncated: false,
+  })
+
+  let loaded
+  window.__ModuleLoader__ = { load(definition) { loaded = definition } }
+  const code = await readFile(resolve(root, 'lib', 'client.js'), 'utf8')
+  new Function('window', 'document', code)(window, window.document)
+  const module = loaded.factory(require)
+
+  const registered = new Map()
+  const ctx = {
+    effect(callback) { callback() },
+    slots: {
+      inject(_name, factory) { return factory() },
+      register(spec, component) {
+        registered.set(`${spec.name}:${spec.key ?? spec.id ?? ''}`, component)
+        return () => {}
+      },
+    },
+    sidebarRightTabs: { register() { return () => {} } },
+    sidebarRight: {
+      mounted: {
+        subscribe() { return () => {} },
+        getSnapshot() { throw new Error('snapshot exploded') },
+      },
+    },
+  }
+  module.apply(ctx)
+  const Body = registered.get('sidebar.right.pane.tab:dsh-feature-workbench')
+
+  const { createRoot } = await import('react-dom/client')
+  const container = document.getElementById('root')
+  const rootReact = createRoot(container)
+  const originalError = console.error
+  console.error = () => {}
+  try {
+    rootReact.render(React.createElement(Body))
+    await new Promise(resolveNext => setTimeout(resolveNext, 80))
+    assert.match(container.textContent, /渲染失败/u, `boundary text: ${container.textContent}`)
+    assert.match(container.textContent, /snapshot exploded/u)
+  } finally {
+    console.error = originalError
+    rootReact.unmount()
+  }
+})

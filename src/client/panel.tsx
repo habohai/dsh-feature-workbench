@@ -19,6 +19,7 @@ import type {
   PanelSnapshot,
 } from '../panel-types.js'
 import { bindWorkspace, createWorkspace, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls } from './api.js'
+import { ErrorBoundary } from './boundary.js'
 import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
 import type { ClientContext } from './types.js'
 
@@ -537,7 +538,16 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
 }
 
 /** The panel body registered into `sidebar.right.pane.tab`. */
-export function PanelBody({ ctx }: { ctx: ClientContext }) {
+export function PanelBody(props: { ctx: ClientContext }) {
+  return (
+    <ErrorBoundary label="需求工作台">
+      <PanelBodyInner {...props} />
+    </ErrorBoundary>
+  )
+}
+
+/** Panel implementation; the exported component adds the error boundary. */
+function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
   const sessionId = useSessionId(ctx)
   const [snapshot, setSnapshot] = useState<PanelSnapshot>()
   const [pulls, setPulls] = useState<PanelPulls>()

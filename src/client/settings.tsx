@@ -11,6 +11,7 @@ import type { ReactNode } from 'react'
 import type { GiteeTokenStatus, SettingsSnapshot, WorkbenchConfigValues } from '../panel-types.js'
 import { clearGiteeToken, fetchSettings, saveGiteeToken, saveSettings } from './api.js'
 import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
+import { ErrorBoundary } from './boundary.js'
 
 /** Feedback shown under the form. */
 interface Message {
@@ -71,6 +72,15 @@ function TokenHostRow(props: {
 
 /** The settings card registered into the `settings.section` slot. */
 export function SettingsCard(): ReactNode {
+  return (
+    <ErrorBoundary label="需求工作台设置">
+      <SettingsCardInner />
+    </ErrorBoundary>
+  )
+}
+
+/** Settings implementation; the exported component adds the error boundary. */
+function SettingsCardInner(): ReactNode {
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>()
   const [values, setValues] = useState<WorkbenchConfigValues>()
   const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({})
