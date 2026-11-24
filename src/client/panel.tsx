@@ -1723,8 +1723,13 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ fontSize: 12.5 }}>{session ? '本会话 worktrees' : 'Worktrees 管理'}</strong>
-        <span style={{ flex: '1 1 auto' }} />
+        <strong style={{ fontSize: 12.5, flex: 'none' }}>{session ? '本会话' : '管理'}</strong>
+        <span
+          title={sessionId === undefined ? '侧栏没有正在显示的会话' : sessionId}
+          style={{ color: TOKEN.muted, fontSize: 10, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        >
+          {sessionId === undefined ? '无会话' : `会话 ${shortSession(sessionId)}`}
+        </span>
         {session && (
           <button type="button" style={ghostButton()} onClick={() => setPicking(true)}>绑定已有</button>
         )}
@@ -1811,7 +1816,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         )}
         {!session && others.length > 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 6 }}>
-            {others.length} 组不属于当前会话
+            另有 {others.length} 组不属于会话 {shortSession(sessionId ?? '')}
           </div>
         )}
 
