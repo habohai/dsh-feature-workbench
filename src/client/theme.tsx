@@ -17,6 +17,9 @@ export const TOKEN = {
   warning: 'var(--dsw-alias-border-inverted, rgba(200,120,0,0.55))',
 } as const
 
+/** Brand accent of the plugin artwork. */
+export const ACCENT = '#2F55E8'
+
 /** Monospace stack used for paths, branches, and document text. */
 export const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
@@ -65,4 +68,52 @@ export const INPUT: CSSProperties = {
   padding: '4px 8px',
   fontSize: 12.5,
   fontFamily: MONO,
+}
+/**
+ * Borderless action button used inside list rows.
+ * @param active - whether the pointer or state highlights it.
+ * @returns style object.
+ */
+export function ghostButton(active = false): CSSProperties {
+  return {
+    appearance: 'none',
+    border: 'none',
+    background: active ? TOKEN.hover : 'transparent',
+    color: TOKEN.muted,
+    borderRadius: 5,
+    padding: '1px 6px',
+    fontSize: 10.5,
+    lineHeight: 1.6,
+    cursor: 'pointer',
+    flex: 'none',
+  }
+}
+
+/** Small section caption inside a card. */
+export function sectionLabel(text: string): ReactNode {
+  return (
+    <div style={{ color: TOKEN.muted, fontSize: 10, letterSpacing: 0.4, textTransform: 'uppercase', padding: '6px 0 2px' }}>
+      {text}
+    </div>
+  )
+}
+
+/**
+ * Primary action button, using the plugin's brand colour.
+ * @param disabled - render as inactive.
+ * @returns style object.
+ */
+export function primaryButton(disabled = false): CSSProperties {
+  return {
+    appearance: 'none',
+    border: 'none',
+    background: disabled ? TOKEN.surface : ACCENT,
+    color: disabled ? TOKEN.muted : '#fff',
+    borderRadius: 6,
+    padding: '3px 10px',
+    fontSize: 12,
+    fontWeight: 500,
+    cursor: disabled ? 'default' : 'pointer',
+    flex: 'none',
+  }
 }

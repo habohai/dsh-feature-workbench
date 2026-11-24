@@ -167,22 +167,27 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /读取中|Git 仓库|本地仓库/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    // The branch picker must be usable before the checkbox: focusing it and
-    // typing filters options, and choosing one selects the repository.
-    const branchInputs = [...container.querySelectorAll('input[placeholder="feat/<需求>"]')]
-    assert.ok(branchInputs.length > 0, 'branch picker rendered')
-    const branchInput = branchInputs.at(-1)
-    branchInput.focus()
-    branchInput.value = 'long'
+    // The branch is reachable before the checkbox: clicking the branch shortcut
+    // selects the repository and opens the picker.
+    const shortcut = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.startsWith('自动 feat/'))
+    assert.ok(shortcut !== undefined, 'branch shortcut rendered')
+    shortcut.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    const branchInputs = [...container.querySelectorAll('input')]
+      .filter(input => input.placeholder?.startsWith('feat/') && input.readOnly === false)
+    assert.ok(branchInputs.length > 0, 'branch picker opened')
+    const branchInput = branchInputs[0]
+    branchInput.value = 'some-long'
     branchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
-    await new Promise(resolveNext => setTimeout(resolveNext, 30))
+    await new Promise(resolveNext => setTimeout(resolveNext, 40))
     assert.match(container.textContent, /feat\/some-long-feature/u, 'filtered branch option shown')
     const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
     assert.ok(option !== undefined, 'branch option present')
     option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
-    await new Promise(resolveNext => setTimeout(resolveNext, 30))
-    const repoCheckbox = [...container.querySelectorAll('input[type="checkbox"]')].find(box => box.checked === true)
-    assert.ok(repoCheckbox !== undefined, 'choosing a branch selects the repository')
+    await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    const checkedBoxes = [...container.querySelectorAll('input[type="checkbox"]')].filter(box => box.checked)
+    assert.ok(checkedBoxes.length >= 1, 'choosing a branch keeps the repository selected')
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
 

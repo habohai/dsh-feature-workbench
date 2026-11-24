@@ -6,7 +6,7 @@
  * root. Choosing a document loads its text into the same panel.
  */
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import type {
   LocalRepository,
@@ -16,12 +16,13 @@ import type {
   PanelFeaturePulls,
   PanelPull,
   PanelPulls,
+  PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
 import { bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, unbindWorkspace } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
-import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
+import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
 import type { ClientContext } from './types.js'
 
 /** Base style of the panel column. */
@@ -111,8 +112,8 @@ function clockTime(iso: string): string {
 }
 
 /** One clickable document row. */
-function DocRow(props: { doc: PanelDoc; depth?: number; onOpen: (doc: PanelDoc) => void }) {
-  const { doc, depth = 0, onOpen } = props
+function DocRow(props: { doc: PanelDoc; depth?: number; label?: string; onOpen: (doc: PanelDoc) => void }) {
+  const { doc, depth = 0, label, onOpen } = props
   const [hover, setHover] = useState(false)
   return (
     <button
@@ -137,7 +138,9 @@ function DocRow(props: { doc: PanelDoc; depth?: number; onOpen: (doc: PanelDoc) 
         cursor: 'pointer',
       }}
     >
-      <span style={{ flex: 'none' }}>{doc.label}</span>
+      <span style={{ flex: 'none', fontFamily: label === undefined ? undefined : MONO, fontSize: label === undefined ? undefined : 11 }}>
+        {label ?? doc.label}
+      </span>
       <span style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
         {doc.path}
       </span>
@@ -206,6 +209,92 @@ function TreeGlyph(props: { last: boolean }): ReactNode {
   )
 }
 
+/** One repository row: label, branch chip, actions, then its PRs. */
+function RepoRow(props: {
+  repo: PanelRepo
+  pulls?: PanelFeaturePulls['repos'][number]
+  duplicate: boolean
+  last: boolean
+  onBind: (path: string) => void
+  onRemove: (slot: string) => void
+  docsOf: (pr: number) => number
+}): ReactNode {
+  const { repo, pulls, duplicate, last, onBind, onRemove, docsOf } = props
+  const [hover, setHover] = useState(false)
+  const label = repo.repository ?? repo.name
+  return (
+    <div
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        borderRadius: 6,
+        background: hover ? TOKEN.surface : 'transparent',
+        padding: '4px',
+        marginBottom: 2,
+        transition: 'background 120ms',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, minWidth: 0 }}>
+        <TreeGlyph last={last} />
+        <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
+          {label}
+        </span>
+        {duplicate && (
+          <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }} title="同仓多个 worktree 时的目录名">
+            · {repo.name}
+          </span>
+        )}
+        {repo.dirty && (
+          <span
+            title="有未提交改动"
+            style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block', flex: 'none' }}
+          />
+        )}
+        <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.55, transition: 'opacity 120ms' }}>
+          <button type="button" style={ghostButton()} title="把本会话绑定到这个工作树" onClick={() => onBind(repo.path)}>
+            绑定
+          </button>
+          <button type="button" style={ghostButton()} title="移除这个 worktree（默认保留分支）" onClick={() => onRemove(repo.name)}>
+            移除
+          </button>
+        </span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 16, marginTop: 1, minWidth: 0 }}>
+        <span
+          title={repo.branch === '' ? 'detached HEAD' : `分支 ${repo.branch}`}
+          style={{
+            fontFamily: MONO,
+            fontSize: 10.5,
+            color: TOKEN.muted,
+            background: TOKEN.surface,
+            borderRadius: 999,
+            padding: '0 7px',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {repo.branch === '' ? '(detached)' : repo.branch}
+        </span>
+        {(pulls?.pulls.length ?? 0) > 0 && (
+          <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{pulls?.pulls.length} PR</span>
+        )}
+      </div>
+      {(pulls?.pulls.length ?? 0) > 0 || pulls?.error !== undefined ? (
+        <div style={{ borderLeft: `1px solid ${TOKEN.border}`, marginLeft: 5, paddingLeft: 8, marginTop: 2 }}>
+          {pulls?.pulls.map(pull => (
+            <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} />
+          ))}
+          {pulls?.error !== undefined && (
+            <div style={{ color: TOKEN.muted, fontSize: 11, padding: '1px 6px', lineHeight: 1.5 }}>{pulls.error}</div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /** One feature node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
   feature: PanelFeature
@@ -245,91 +334,101 @@ function FeatureCard(props: {
   }
   return (
     <section style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 9, marginBottom: 10, overflow: 'hidden' }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, background: TOKEN.surface, padding: '7px 10px' }}>
-        <button
-          type="button"
-          onClick={() => setOpen(current => !current)}
-          style={{
-            display: 'flex',
-            alignItems: 'baseline',
-            gap: 8,
-            flex: '1 1 auto',
-            minWidth: 0,
-            textAlign: 'left',
-            appearance: 'none',
-            border: 'none',
-            background: 'transparent',
-            color: TOKEN.text,
-            padding: 0,
-            cursor: 'pointer',
-            font: 'inherit',
-          }}
-        >
-          <span aria-hidden="true" style={{ color: TOKEN.muted, fontFamily: MONO, flex: 'none', fontSize: 11 }}>
-            {open ? '▾' : '▸'}
-          </span>
-          <strong style={{ fontFamily: MONO, fontSize: 12.5 }}>{feature.name}</strong>
-          {badge !== undefined && (
-            <span style={{ color: TOKEN.text, fontSize: 10.5, border: `1px solid ${TOKEN.border}`, borderRadius: 999, padding: '0 6px' }}>
-              {badge}
+      <div style={{
+        display: 'grid',
+        gap: 1,
+        background: TOKEN.surface,
+        padding: '7px 10px 6px',
+        borderLeft: badge === undefined ? 'none' : `2px solid ${ACCENT}`,
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <button
+            type="button"
+            onClick={() => setOpen(current => !current)}
+            title={feature.dir}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              flex: '1 1 auto',
+              minWidth: 0,
+              textAlign: 'left',
+              appearance: 'none',
+              border: 'none',
+              background: 'transparent',
+              color: TOKEN.text,
+              padding: 0,
+              cursor: 'pointer',
+              font: 'inherit',
+            }}
+          >
+            <span aria-hidden="true" style={{ color: TOKEN.muted, fontFamily: MONO, flex: 'none', fontSize: 11 }}>
+              {open ? '▾' : '▸'}
             </span>
-          )}
-          <span style={{ color: TOKEN.muted, fontSize: 11 }}>
+            <strong style={{
+              fontFamily: MONO,
+              fontSize: 12.5,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              minWidth: 0,
+            }}>
+              {feature.name}
+            </strong>
+            {badge !== undefined && (
+              <span style={{ color: ACCENT, fontSize: 10, border: `1px solid ${ACCENT}`, borderRadius: 999, padding: '0 6px', flex: 'none' }}>
+                {badge}
+              </span>
+            )}
+          </button>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
+          <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}>
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
           </span>
-        </button>
-        {onUnbind !== undefined && badge !== undefined && (
-          <button
-            type="button"
-            title="把本会话的工作目录切回项目根目录（不动任何文件）"
-            onClick={(event) => {
-              event.stopPropagation()
-              onUnbind()
-            }}
-            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
-          >
-            解绑
-          </button>
-        )}
-        {badge === undefined && onBind !== undefined && (
-          <button
-            type="button"
-            title="把本会话绑定到这组 Worktrees"
-            onClick={(event) => {
-              event.stopPropagation()
-              onBind(feature.dir)
-            }}
-            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
-          >
-            绑定 Worktrees
-          </button>
-        )}
-        {onAdd !== undefined && (
-          <button
-            type="button"
-            title="给这组 worktrees 添加仓库或契约仓 slot"
-            onClick={(event) => {
-              event.stopPropagation()
-              onAdd()
-            }}
-            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
-          >
-            添加仓库
-          </button>
-        )}
-        {onDelete !== undefined && (
-          <button
-            type="button"
-            title="删除这组 worktrees"
-            onClick={(event) => {
-              event.stopPropagation()
-              setConfirming(current => !current)
-            }}
-            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
-          >
-            删除
-          </button>
-        )}
+          <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
+            {onUnbind !== undefined && badge !== undefined && (
+              <button
+                type="button"
+                title="把本会话的工作目录切回项目根目录（不动任何文件）"
+                onClick={() => onUnbind()}
+                style={ghostButton()}
+              >
+                解绑
+              </button>
+            )}
+            {badge === undefined && onBind !== undefined && (
+              <button
+                type="button"
+                title="把本会话绑定到这组 Worktrees"
+                onClick={() => onBind(feature.dir)}
+                style={ghostButton()}
+              >
+                绑定
+              </button>
+            )}
+            {onAdd !== undefined && (
+              <button
+                type="button"
+                title="给这组 worktrees 添加仓库或契约仓 slot"
+                onClick={() => onAdd()}
+                style={ghostButton()}
+              >
+                添加仓库
+              </button>
+            )}
+            {onDelete !== undefined && (
+              <button
+                type="button"
+                title="删除这组 worktrees"
+                onClick={() => setConfirming(current => !current)}
+                style={ghostButton()}
+              >
+                删除
+              </button>
+            )}
+          </span>
+        </div>
       </div>
       {removingSlot !== undefined && (
         <div style={{ padding: '8px 10px', fontSize: 11.5 }}>
@@ -370,73 +469,24 @@ function FeatureCard(props: {
         <div style={{ padding: '4px 10px 8px' }}>
           {feature.repos.length > 0 && (
             <>
-              <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 0' }}>仓库 / slot</div>
-              {feature.repos.map((repo, index) => {
-                const repoPulls = pullsByRepo.get(repo.name)
-                const last = index === feature.repos.length - 1 && !hasDocs
-                return (
-                  <div key={repo.path} style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 12, padding: '2px 0' }}>
-                      <TreeGlyph last={last} />
-                      <span style={{ fontFamily: MONO }}>{repo.repository ?? repo.name}</span>
-                      {duplicateRepos.has(repo.repository ?? repo.name) && (
-                        <span style={{ color: TOKEN.muted, fontSize: 10 }}>{repo.name}</span>
-                      )}
-                      <span style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 11 }}>
-                        {repo.branch === '' ? '(detached)' : repo.branch}
-                      </span>
-                      {repo.dirty && (
-                        <span
-                          title="有未提交改动"
-                          style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block' }}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        title="把本会话的工作目录切到这个工作树"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          onBind(repo.path)
-                        }}
-                        style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
-                      >
-                        绑定
-                      </button>
-                      <button
-                        type="button"
-                        title="移除这个 worktree slot（默认保留分支）"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setRemovingSlot(repo.name)
-                        }}
-                        style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
-                      >
-                        移除
-                      </button>
-                      {repoPulls !== undefined && repoPulls.pulls.length > 0 && (
-                        <span style={{ color: TOKEN.muted, fontSize: 11 }}>{repoPulls.pulls.length} PR</span>
-                      )}
-                    </div>
-                    {(repoPulls?.pulls.length ?? 0) > 0 || repoPulls?.error !== undefined ? (
-                      <div style={treeStyle}>
-                        {repoPulls?.pulls.map(pull => (
-                          <PullRow key={pull.number} pull={pull} docs={docCountOf(pull.number)} depth={1} />
-                        ))}
-                        {repoPulls?.error !== undefined && (
-                          <div style={{ color: TOKEN.muted, fontSize: 11, padding: '1px 6px', lineHeight: 1.5 }}>
-                            {repoPulls.error}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                )
-              })}
+              {sectionLabel(`仓库 · ${feature.repos.length}`)}
+              {feature.repos.map((repo, index) => (
+                <RepoRow
+                  key={repo.path}
+                  repo={repo}
+                  pulls={pullsByRepo.get(repo.name)}
+                  duplicate={duplicateRepos.has(repo.repository ?? repo.name)}
+                  last={index === feature.repos.length - 1 && !hasDocs}
+                  onBind={onBind}
+                  onRemove={setRemovingSlot}
+                  docsOf={docCountOf}
+                />
+              ))}
             </>
           )}
           {hasDocs && (
             <>
-              <div style={{ color: TOKEN.muted, fontSize: 11, padding: '4px 0 2px' }}>文档</div>
+              {sectionLabel(`文档 · ${feature.docs.length}`)}
               <div style={treeStyle}>
                 {groups.overview.map(doc => (
                   <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(feature, row)} />
@@ -445,7 +495,13 @@ function FeatureCard(props: {
                   <div key={`pr-${group.pr}`} style={{ marginTop: 2 }}>
                     <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>PR {group.pr}</div>
                     {group.docs.map(doc => (
-                      <DocRow key={doc.path} doc={doc} depth={2} onOpen={row => onOpen(feature, row)} />
+                      <DocRow
+                        key={doc.path}
+                        doc={doc}
+                        depth={2}
+                        label={doc.author ?? doc.label}
+                        onOpen={row => onOpen(feature, row)}
+                      />
                     ))}
                   </div>
                 ))}
@@ -536,16 +592,27 @@ function BranchPicker(props: {
   value: string
   options: BranchOption[]
   placeholder: string
+  autoFocus?: boolean
   onChange: (value: string) => void
 }): ReactNode {
-  const { value, options, placeholder, onChange } = props
+  const { value, options, placeholder, autoFocus = false, onChange } = props
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!autoFocus) return
+    setQuery(value)
+    setOpen(true)
+    inputRef.current?.focus()
+    // Opening once per request; the value at mount is what the user wants to see.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFocus])
   const filtered = options.filter(option => query === ''
     || `${option.label} ${option.hint ?? ''}`.toLowerCase().includes(query.toLowerCase()))
   return (
     <div style={{ display: 'grid', gap: 4 }}>
       <input
+        ref={inputRef}
         type="text"
         value={open ? query : value}
         placeholder={placeholder}
@@ -663,6 +730,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<CreatedWorkspace>()
+  const [focusBranch, setFocusBranch] = useState<string>()
 
   const loadRepos = useCallback((withFetch: boolean): void => {
     setRefreshing(true)
@@ -861,50 +929,66 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   background: checked ? TOKEN.surface : 'transparent',
                 }}
               >
-                <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
-                  />
-                  <span style={{ fontFamily: MONO, fontSize: 12 }}>{repo.name}</span>
-                  {repo.group !== '' && duplicateNames.has(repo.name) && (
-                    <span style={{ color: TOKEN.muted, fontSize: 10 }}>{repo.group}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', minWidth: 0, flex: '1 1 auto' }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
+                    />
+                    <span style={{ fontFamily: MONO, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {repo.name}
+                    </span>
+                    {repo.group !== '' && duplicateNames.has(repo.name) && (
+                      <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>{repo.group}</span>
+                    )}
+                    {repo.dirty && (
+                      <span style={{ color: TOKEN.warning, fontSize: 10, flex: 'none' }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
+                    )}
+                    {repo.behind !== undefined && repo.behind > 0 && (
+                      <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }} title="落后默认主干（勾选「先 fetch」可刷新）">落后 {repo.behind}</span>
+                    )}
+                  </label>
+                  {!checked && (
+                    <button
+                      type="button"
+                      title="选择分支并加入这组 worktrees"
+                      onClick={() => {
+                        setPicked(current => ({ ...current, [repo.path]: true }))
+                        setFocusBranch(repo.path)
+                      }}
+                      style={{ ...ghostButton(), fontFamily: MONO, maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    >
+                      {branch === '' ? `自动 ${autoBranch}` : branch}
+                    </button>
                   )}
-                  {repo.dirty && (
-                    <span style={{ color: TOKEN.warning, fontSize: 10 }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
-                  )}
-                  {repo.behind !== undefined && repo.behind > 0 && (
-                    <span style={{ color: TOKEN.muted, fontSize: 10 }} title="落后默认主干（勾选「先 fetch」可刷新）">落后 {repo.behind}</span>
-                  )}
-                </label>
-                {/* The picker is always visible: choosing a branch selects the
-                    repository, so the branch is reachable before any click on the
-                    checkbox. */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 140px)', gap: 8, marginTop: 8 }}>
-                    <FormLabel text="分支" hint={branch === '' ? '留空自动新建' : '复用已有'}>
+                </div>
+                {checked && (
+                  <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+                    <FormLabel text="分支" hint={branch === '' ? '留空自动新建' : '复用已有分支'}>
                       <BranchPicker
                         value={branch}
                         options={branchOptions(repo)}
                         placeholder={autoBranch}
+                        autoFocus={focusBranch === repo.path}
                         onChange={(value) => {
                           setBranches(current => ({ ...current, [repo.path]: value }))
                           setPicked(current => (current[repo.path] === true ? current : { ...current, [repo.path]: true }))
                         }}
                       />
                     </FormLabel>
-                    <FormLabel text="worktree 名" hint="默认仓库名">
-                      <input
-                        type="text"
-                        value={slots[repo.path] ?? ''}
-                        placeholder={repo.name}
-                        onChange={event => setSlots(current => ({ ...current, [repo.path]: event.target.value }))}
-                        style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
-                      />
-                    </FormLabel>
-                    {branch === '' && (
-                      <div style={{ gridColumn: '1 / -1' }}>
-                        <FormLabel text="基线" hint="新分支从这条分支拉出">
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
+                      <FormLabel text="worktree 名" hint="默认仓库名">
+                        <input
+                          type="text"
+                          value={slots[repo.path] ?? ''}
+                          placeholder={repo.name}
+                          onChange={event => setSlots(current => ({ ...current, [repo.path]: event.target.value }))}
+                          style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
+                        />
+                      </FormLabel>
+                      {branch === '' && (
+                        <FormLabel text="基线" hint="新分支的起点">
                           <BranchPicker
                             value={baseOf(repo)}
                             options={baseOptions(repo)}
@@ -915,9 +999,10 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                             }}
                           />
                         </FormLabel>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
+                )}
               </div>
             )
           })}
@@ -972,7 +1057,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         )}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-          <button type="button" style={buttonStyle()} disabled={busy} onClick={() => void submit()}>
+          <button type="button" style={primaryButton(busy || total === 0)} disabled={busy || total === 0} onClick={() => void submit()}>
             {busy ? '创建中…' : total === 0 ? '选择仓库后创建' : `创建 ${total} 个 worktree`}
           </button>
           <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 11.5, color: TOKEN.muted }}>
@@ -1124,18 +1209,14 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ flex: 'none' }}>Worktrees</strong>
-        <span
-          style={{ color: TOKEN.muted, fontSize: 11, fontFamily: MONO, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-          title={snapshot?.root}
-        >
-          {snapshot?.root ?? ''}
-        </span>
-        <button type="button" style={buttonStyle()} onClick={() => { setCreatingFeature(undefined); setCreating(true) }}>＋ 新建</button>
+        <strong style={{ fontSize: 12.5 }}>Worktrees</strong>
+        <span style={{ flex: '1 1 auto' }} />
+        <button type="button" style={primaryButton()} onClick={() => { setCreatingFeature(undefined); setCreating(true) }}>＋ 新建</button>
         <button
           type="button"
-          style={buttonStyle()}
+          style={ghostButton()}
           disabled={loading}
+          title={snapshot?.root ?? ''}
           onClick={() => {
             void load(true)
             void loadPulls(true)
@@ -1238,7 +1319,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
             {legacy.length > 30 && <div style={{ color: TOKEN.muted, fontSize: 11 }}>… 其余 {legacy.length - 30} 条略</div>}
           </section>
         )}
-        {snapshot !== undefined && (
+        {snapshot !== undefined && snapshot.scannedAt !== '' && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}
             {snapshot.truncated ? ' · 结果已截断' : ''}
