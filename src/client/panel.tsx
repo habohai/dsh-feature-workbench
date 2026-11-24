@@ -1696,11 +1696,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            选一组已有 worktrees 绑定到当前会话。若它正被别的会话使用，会先让你确认是否把它们解绑。
+            选一个已有 Workspace 绑定到当前会话。若它正被别的会话使用，会先让你确认是否把它们解绑。
           </div>
           {candidates.length === 0 && (
             <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>
-              没有可绑定的其它 worktrees；用「＋ 新建」建一组。
+              没有可绑定的其它 Workspace；用「＋ 新建」建一个。
             </div>
           )}
           <div style={{ display: 'grid', gap: 6 }}>
@@ -1742,7 +1742,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ fontSize: 12.5, flex: 'none' }}>{session ? '本会话' : '管理'}</strong>
+        <strong style={{ fontSize: 12.5, flex: 'none' }}>{session ? 'Workspace' : 'Workspace 管理'}</strong>
         <span
           title={sessionId === undefined ? '侧栏没有正在显示的会话' : sessionId}
           style={{ color: TOKEN.muted, fontSize: 10, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -1778,7 +1778,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 
         {session && snapshot !== undefined && bound === undefined && (
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8 }}>
-            当前会话没有绑定 worktrees。
+            当前会话没有绑定 Workspace。
             <br />
             用「＋ 新建」建一组，或点「绑定已有」选一组已经存在的。
           </div>
@@ -1809,13 +1809,13 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 
         {!session && features.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
-            项目里还没有 worktrees。用「＋ 新建」建一组，或在会话里让 Agent 调
+            项目里还没有 Workspace。用「＋ 新建」建一个，或在会话里让 Agent 调
             <code style={{ fontFamily: MONO }}> workspace_create</code>。
           </div>
         )}
         {!session && features.length > 0 && (
           <>
-            {sectionLabel(`项目 worktrees · ${features.length}`)}
+            {sectionLabel(`项目 Workspace · ${features.length}`)}
             <div style={{ display: 'grid', gap: 8 }}>
               {features.map(feature => (
                 <FeatureCard

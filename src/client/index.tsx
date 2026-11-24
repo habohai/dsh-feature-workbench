@@ -132,7 +132,7 @@ export function registerPanel(ctx: ClientContext): () => void {
   registerTab({
     id: TAB_ID,
     kind: TAB_KIND,
-    title: '本会话',
+    title: 'Workspace',
     guideTitle: 'Workspace',
     description: '本会话的 Workspace：一组仓库工作树、分支与 PR 文档',
     order: 45,
@@ -141,7 +141,7 @@ export function registerPanel(ctx: ClientContext): () => void {
   registerTab({
     id: ADMIN_TAB_ID,
     kind: ADMIN_TAB_KIND,
-    title: '管理',
+    title: 'Workspace 管理',
     guideTitle: 'Workspace 管理',
     description: '其它需求的 Workspace、遗留工作树与清理',
     order: 46,
