@@ -344,6 +344,40 @@ describe('feature workspace', () => {
     assert.equal((await stat(join(root, 'feat-other', 'FEATURE.md'))).isFile(), true)
   })
 
+  test('creates multiple slots from the same repository', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-contract'))
+    const built = install(root, {})
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-api',
+      repos: [
+        { name: 'taichu-contract', slot: 'contract-user', branch: 'feat/contract-user' },
+        { name: 'taichu-contract', slot: 'contract-order', branch: 'feat/contract-order' },
+      ],
+    }, root)
+    assert.equal(created.ok, true)
+    assert.deepEqual(created.repos.map((repo: { slot: string; name: string }) => [repo.slot, repo.name]), [
+      ['contract-user', 'taichu-contract'],
+      ['contract-order', 'taichu-contract'],
+    ])
+    assert.equal((await stat(join(root, 'feat-api', 'contract-user'))).isDirectory(), true)
+    assert.equal((await stat(join(root, 'feat-api', 'contract-order'))).isDirectory(), true)
+    const listed = await call(built, 'feature_worktree_list', { feature: 'feat-api' }, root)
+    assert.deepEqual(listed.features[0].repos.map((repo: { name: string; repository?: string }) => [repo.name, repo.repository]), [
+      ['contract-order', 'taichu-contract'],
+      ['contract-user', 'taichu-contract'],
+    ])
+    const conflict = await call(built, 'feature_worktree_create', {
+      feature: 'feat-api',
+      repos: [{ name: 'taichu-contract', slot: 'contract-user', branch: 'feat/another' }],
+    }, root)
+    assert.equal(conflict.ok, false)
+    assert.match(conflict.repos[0].error, /不能当作/u)
+    await call(built, 'feature_worktree_remove', { feature: 'feat-api', repo: 'contract-user' }, root)
+    await assert.rejects(stat(join(root, 'feat-api', 'contract-user')))
+    assert.equal((await stat(join(root, 'feat-api', 'contract-order'))).isDirectory(), true)
+  })
+
   test('puts several repositories on different branches into one directory', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))

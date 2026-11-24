@@ -50,7 +50,8 @@ const REPO_SCHEMA: JsonSchemaNode = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    name: { type: 'string', description: 'Repository directory name.' },
+    name: { type: 'string', description: 'Real repository name.' },
+    slot: { type: 'string', description: 'Worktree directory name inside the feature.' },
     status: { type: 'string', enum: [...REPO_STATUSES], description: 'What happened to this worktree.' },
     path: { type: 'string', description: 'Absolute worktree path.' },
     branch: { type: 'string', description: 'Branch checked out in the worktree.' },
@@ -114,8 +115,8 @@ function tool<Args, Value>(spec: ToolSpec<Args, Value>): ToolDefinitionLike {
 function renderCreate(value: CreateResult): string {
   const lines = [`feature ${value.feature} → ${value.featureDir}`]
   for (const repo of value.repos) {
-    if (repo.status === 'failed') lines.push(`failed ${repo.name}: ${repo.error ?? 'unknown error'}`)
-    else lines.push(`${repo.status} ${repo.name} → ${repo.branch} (${repo.path})`)
+    if (repo.status === 'failed') lines.push(`failed ${repo.slot} (${repo.name}): ${repo.error ?? 'unknown error'}`)
+    else lines.push(`${repo.status} ${repo.slot} (${repo.name}) → ${repo.branch} (${repo.path})`)
   }
   lines.push(`docs: ${value.docs.files.length} file(s) under ${value.docs.dir}`)
   lines.push(`index: ${value.featureFile}`)
@@ -211,7 +212,8 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
             type: 'object',
             additionalProperties: false,
             properties: {
-              name: { type: 'string', description: 'Repository name, also the worktree directory name. May be omitted when source is a URL, then it comes from the URL tail.' },
+              name: { type: 'string', description: 'Real repository name. May be omitted when source is a URL, then it comes from the URL tail.' },
+              slot: { type: 'string', description: 'Worktree directory name inside the feature. Defaults to name. Use this for multiple worktrees from one repository.' },
               source: { type: 'string', description: 'Existing main checkout path or a Git URL (https/ssh/git/file). A URL without a local checkout at <project>/<name> is cloned there first. Defaults to <project>/<name>.' },
               branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<feature without prefix>.' },
               base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to HEAD.' },
@@ -297,6 +299,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
                     additionalProperties: false,
                     properties: {
                       name: { type: 'string' },
+                      repository: { type: 'string', description: 'Real repository behind the worktree slot.' },
                       path: { type: 'string' },
                       branch: { type: 'string' },
                       dirty: { type: 'boolean' },

@@ -177,7 +177,7 @@ export function createWorkspace(
   sessionId: string | undefined,
   input: {
     feature: string
-    repos: Array<{ name?: string; source?: string; branch?: string; base?: string }>
+    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string }>
     enter: boolean
   },
 ): Promise<CreatedWorkspace> {

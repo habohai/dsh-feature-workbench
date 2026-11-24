@@ -339,6 +339,9 @@ function FeatureCard(props: {
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 12, padding: '2px 0' }}>
                       <TreeGlyph last={last} />
                       <span style={{ fontFamily: MONO }}>{repo.name}</span>
+                      {repo.repository !== undefined && repo.repository !== repo.name && (
+                        <span style={{ color: TOKEN.muted, fontSize: 10.5 }}>({repo.repository})</span>
+                      )}
                       <span style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 11 }}>
                         {repo.branch === '' ? '(detached)' : repo.branch}
                       </span>
@@ -475,6 +478,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
   const [extra, setExtra] = useState('')
   const [feature, setFeature] = useState('')
   const [branches, setBranches] = useState<Record<string, string>>({})
+  const [slots, setSlots] = useState<Record<string, string>>({})
   const [enter, setEnter] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -493,12 +497,12 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
   }, [sessionId])
 
   const extraSources = extra.split('\n').map(line => line.trim()).filter(line => line !== '')
-  const chosen = (repos ?? []).filter(repo => picked[repo.name] === true)
+  const chosen = (repos ?? []).filter(repo => picked[repo.path] === true)
   // Every entry carries its own branch: repositories of one requirement often
   // live on different branches, so there is no meaningful "shared branch".
   const entries = [
     ...chosen.map(repo => ({ key: `local:${repo.name}`, label: repo.name, name: repo.name, source: repo.path })),
-    ...extraSources.map(source => ({ key: `src:${source}`, label: source, name: undefined, source })),
+    ...extraSources.map((source, index) => ({ key: `src:${index}:${source}`, label: source, name: undefined, source })),
   ]
   const total = entries.length
 
@@ -518,8 +522,10 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
         feature: feature.trim(),
         repos: entries.map(entry => {
           const branch = (branches[entry.key] ?? '').trim()
+          const slot = (slots[entry.key] ?? '').trim()
           return {
             ...(entry.name === undefined ? {} : { name: entry.name }),
+            ...(slot === '' ? {} : { slot }),
             source: entry.source,
             ...(branch === '' ? {} : { branch }),
           }
@@ -615,8 +621,8 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, padding: '1px 0', paddingLeft: repo.group === '' ? 0 : 8 }}>
                   <input
                     type="checkbox"
-                    checked={picked[repo.name] === true}
-                    onChange={event => setPicked(current => ({ ...current, [repo.name]: event.target.checked }))}
+                    checked={picked[repo.path] === true}
+                    onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
                   />
                   <span style={{ fontFamily: MONO }}>{repo.name}</span>
                   {repo.origin !== '' && (
@@ -648,6 +654,13 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
                   <span style={{ fontFamily: MONO, fontSize: 11.5, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.source}>
                     {entry.label}
                   </span>
+                  <input
+                    type="text"
+                    value={slots[entry.key] ?? ''}
+                    placeholder="slot（默认仓库名）"
+                    onChange={event => setSlots(current => ({ ...current, [entry.key]: event.target.value }))}
+                    style={{ ...INPUT, maxWidth: 170 }}
+                  />
                   <input
                     type="text"
                     value={branches[entry.key] ?? ''}

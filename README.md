@@ -9,6 +9,27 @@
 给每个需求一个目录：`<项目>/<需求>/<仓库>` 放各仓库自己的 Git 工作树，分支与仓库名保持不变；
 PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，排查问题时不用再翻会话记录。
 
+## 契约仓：同一需求内的多个分支
+
+`repos[].slot` 指定工作树目录，省略时仍用仓库名。一个仓库可有多个 slot，各自指定不同分支：
+
+```json
+{
+  "feature": "feat-api",
+  "repos": [
+    { "name": "taichu-contract", "slot": "contract-user", "branch": "feat/contract-user" },
+    { "name": "taichu-contract", "slot": "contract-order", "branch": "feat/contract-order" }
+  ],
+  "enter": "contract-user"
+}
+```
+
+结果分别放在 `feat-api/contract-user`、`feat-api/contract-order`，共享同一个主仓库的 Git 数据，提交与 PR 独立。
+面板的新建表单支持 slot 输入；要一次加入同仓多个分支，可在地址栏重复粘贴同一个本地路径或 URL（一行一个），逐行填不同 slot 和分支。也可以先建一个，后续对相同需求名追加第二个 slot。
+
+单独移除时，`feature_worktree_remove` 的 `repo` 传 **slot 目录名**，不会删除其它 slot。Session 仍只绑定一组需求。
+PR 按各 slot 的 origin 与分支查询。合并主干、打 tag 仍是显式的仓库发布操作，本插件不自动合并或打 tag，也尚未提供 tag 状态追踪。
+
 ## 目录布局
 
 ```

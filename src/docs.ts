@@ -7,9 +7,9 @@
  */
 
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { canonicalPath, currentBranch, isDirty, pathExists, repositoryRoot } from './git.js'
+import { canonicalPath, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { authorLabel, docRelativePath } from './layout.js'
 import type { DocKind } from './layout.js'
 
@@ -22,7 +22,10 @@ export interface DescribeOptions {
 
 /** One repository worktree inside a feature directory. */
 export interface FeatureRepo {
+  /** Worktree slot/directory name. */
   name: string
+  /** Real repository name inferred from its Git root. */
+  repository?: string
   path: string
   branch: string
   dirty?: boolean
@@ -103,8 +106,8 @@ function prdTemplate(feature: string): string {
  */
 function featureIndex(feature: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
   const repoRows = repos.length === 0
-    ? '| — | — | — |'
-    : repos.map(repo => `| \`${repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
+    ? '| — | — | — | — |'
+    : repos.map(repo => `| \`${repo.name}\` | \`${repo.repository ?? repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
   const docLines = docs.length === 0
     ? '- （尚未写入文档）'
     : docs.map(path => `- [\`${path}\`](${path.split(sep).join('/')})`).join('\n')
@@ -112,13 +115,13 @@ function featureIndex(feature: string, repos: FeatureRepo[], docs: string[], doc
 
 <!-- 本文件由 dsh-feature-workbench 生成：写入文档或创建/移除工作树时会刷新，手改会被覆盖。 -->
 
-> 一个需求一个目录：\`${feature}/<仓库名>\` 是各仓库的工作树，分支与仓库名保持不变；
+> 一个需求一个目录：\`${feature}/<worktree-slot>\` 是各仓库的工作树；同一真实仓库可以有多个 slot，分支与仓库名保持不变；
 > 文档统一放在 \`${docsDir}/\`，评审与提问、Bug 详情都能从这里查到。
 
 ## 仓库工作树
 
-| 仓库 | 分支 | 目录 |
-| --- | --- | --- |
+| Worktree | 真实仓库 | 分支 | 目录 |
+| --- | --- | --- | --- |
 ${repoRows}
 
 ## 文档
@@ -254,6 +257,7 @@ export async function describeFeatureRepos(
     if (top !== await canonicalPath(directory)) continue
     const repo: FeatureRepo = {
       name: entry.name,
+      repository: basename((await worktreeEntries(directory, { signal, timeoutMs }))[0]?.path ?? top),
       path: directory,
       branch: await currentBranch(directory, { signal, timeoutMs }),
     }

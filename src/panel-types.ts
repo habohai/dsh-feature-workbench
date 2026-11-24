@@ -23,7 +23,10 @@ export interface PanelDoc {
 
 /** One repository worktree of a feature. */
 export interface PanelRepo {
+  /** Worktree slot/directory name. */
   name: string
+  /** Real repository name when the slot differs. */
+  repository?: string
   path: string
   branch: string
   dirty: boolean

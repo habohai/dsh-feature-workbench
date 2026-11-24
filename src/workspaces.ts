@@ -59,7 +59,10 @@ export function nameFromRemote(url: string): string | undefined {
 
 /** One repository requested by `feature_worktree_create`. */
 export interface RepoSpecInput {
+  /** Real repository name. */
   name: string
+  /** Worktree directory inside the feature; defaults to name. Allows the same repo more than once. */
+  slot?: string
   source?: string
   branch?: string
   base?: string
@@ -68,6 +71,7 @@ export interface RepoSpecInput {
 /** Normalized repository request. */
 export interface RepoSpec {
   name: string
+  slot: string
   source?: string
   branch?: string
   base?: string
@@ -84,6 +88,7 @@ export interface CreateArgs {
 /** Per-repository outcome of a create call. */
 export interface RepoOutcome {
   name: string
+  slot: string
   status: 'created' | 'attached' | 'exists' | 'failed'
   path: string
   branch: string
@@ -107,6 +112,7 @@ export interface CreateResult {
 /** One listed repository. */
 export interface ListedRepo {
   name: string
+  repository?: string
   path: string
   branch: string
   dirty?: boolean
@@ -226,7 +232,8 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
     if (name === undefined) {
       throw new Error(`repos[${index}] needs a name, or a remote source URL to derive it from`)
     }
-    return { name, source, branch: optional('branch'), base: optional('base') }
+    const slot = requireRepositoryName(optional('slot') ?? name)
+    return { name, slot, source, branch: optional('branch'), base: optional('base') }
   })
 }
 
@@ -245,7 +252,7 @@ async function ensureRepoWorktree(request: {
 }): Promise<RepoOutcome> {
   const { feature, featureDir, root, settings, spec, exec } = request
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
-  const target = join(featureDir, spec.name)
+  const target = join(featureDir, spec.slot)
   let source: string
   let repository: string | undefined
   if (spec.source !== undefined && isRemoteSource(spec.source)) {
@@ -275,8 +282,10 @@ async function ensureRepoWorktree(request: {
   const canonicalTarget = await canonicalPath(target)
   for (const entry of registered) {
     if (await canonicalPath(entry.path) !== canonicalTarget) continue
+    if (entry.branch !== branch) throw new Error(`slot ${spec.slot} 已使用分支 ${entry.branch}，不能当作 ${branch} 复用；请使用新的 slot`)
     return {
       name: spec.name,
+      slot: spec.slot,
       status: 'exists',
       path: entry.path,
       branch: entry.branch === '' ? branch : entry.branch,
@@ -288,10 +297,10 @@ async function ensureRepoWorktree(request: {
   }
   if (await branchExists(repository, branch, options)) {
     await git(['-C', repository, 'worktree', 'add', target, branch], options)
-    return { name: spec.name, status: 'attached', path: target, branch, source: repository }
+    return { name: spec.name, slot: spec.slot, status: 'attached', path: target, branch, source: repository }
   }
   await git(['-C', repository, 'worktree', 'add', '-b', branch, target, spec.base ?? 'HEAD'], options)
-  return { name: spec.name, status: 'created', path: target, branch, source: repository }
+  return { name: spec.name, slot: spec.slot, status: 'created', path: target, branch, source: repository }
 }
 
 /**
@@ -310,6 +319,12 @@ export async function createFeature(
 ): Promise<CreateResult> {
   const feature = requireFeatureName(args.feature)
   const specs = normalizeRepoSpecs(args.repos)
+  const slots = new Set<string>()
+  for (const spec of specs) {
+    if (slots.has(spec.slot)) throw new Error(`重复的 worktree slot：${spec.slot}；同一仓库的多个分支请使用不同 slot`)
+    if (spec.slot === settings.docsDir || spec.slot === 'FEATURE.md') throw new Error(`slot 与保留文档路径冲突：${spec.slot}`)
+    slots.add(spec.slot)
+  }
   const root = await resolveRoot(ctx, settings, exec)
   const featureDir = featurePath(root, feature)
   const warnings: string[] = []
@@ -351,8 +366,9 @@ export async function createFeature(
       const raw = error instanceof Error ? error.message : String(error)
       repos.push({
         name: spec.name,
+        slot: spec.slot,
         status: 'failed',
-        path: join(featureDir, spec.name),
+        path: join(featureDir, spec.slot),
         branch,
         source: spec.source ?? join(root, spec.name),
         error: explainWorktreeFailure(raw, branch),
@@ -373,7 +389,7 @@ export async function createFeature(
     warnings.push('本会话 worktrees 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
   }
   if (enterName !== undefined) {
-    const row = repos.find(candidate => candidate.name === enterName)
+    const row = repos.find(candidate => candidate.name === enterName || candidate.slot === enterName)
     if (row === undefined || row.status === 'failed') {
       warnings.push(`cannot enter ${enterName}: no usable worktree in this feature`)
     } else if (exec.agent !== undefined) {
@@ -454,7 +470,7 @@ export async function scanProject(
       name,
       dir,
       repos: repos.map(repo => {
-        const row: ListedRepo = { name: repo.name, path: repo.path, branch: repo.branch }
+        const row: ListedRepo = { name: repo.name, repository: repo.repository, path: repo.path, branch: repo.branch }
         if (repo.dirty !== undefined) row.dirty = repo.dirty
         return row
       }),

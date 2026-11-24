@@ -83,6 +83,7 @@ export async function scanPanel(
   const features: PanelFeature[] = scan.features.map(feature => {
     const repos: PanelRepo[] = feature.repos.map(repo => ({
       name: repo.name,
+      repository: repo.repository,
       path: repo.path,
       branch: repo.branch,
       dirty: repo.dirty === true,
