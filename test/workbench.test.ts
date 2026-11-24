@@ -877,6 +877,25 @@ describe('removing worktrees directories', () => {
     assert.deepEqual(listed.features, [])
   })
 
+  test('removes a clean worktree but keeps its branch and warns about unmerged commits', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-keep', repos: [{ name: 'taichu-info' }] }, root)
+
+    const worktree = join(root, 'feat-keep', 'taichu-info')
+    await writeFile(join(worktree, 'feature.txt'), 'done', 'utf8')
+    await run('git', ['add', 'feature.txt'], { cwd: worktree })
+    await run('git', ['commit', '-qm', 'feat: work'], { cwd: worktree })
+
+    const result = await call(built, 'feature_worktrees_remove', { feature: 'feat-keep' }, root)
+    assert.equal(result.ok, true)
+    await assert.rejects(stat(worktree))
+    assert.ok(result.warnings.some((warning: string) => warning.includes('未合入')), JSON.stringify(result.warnings))
+    const branch = await run('git', ['rev-parse', '--verify', 'refs/heads/feat/keep'], { cwd: join(root, 'taichu-info') })
+    assert.match(branch.stdout, /[0-9a-f]{7,}/u)
+  })
+
   test('refuses a dirty worktree unless forced, then removes everything', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))

@@ -17,6 +17,7 @@ import {
   branchExists,
   canonicalPath,
   currentBranch,
+  defaultBranch,
   git,
   isDirectory,
   pathExists,
@@ -685,6 +686,19 @@ export async function removeFeatureWorktrees(
       warnings.push(`${repo.name}: ${removal.detail}`)
       failures += 1
       continue
+    }
+    if (repo.branch !== '') {
+      const base = await defaultBranch(main.path, options)
+      if (base !== undefined && base !== repo.branch) {
+        const ahead = await git(['-C', main.path, 'rev-list', '--count', `${base}..${repo.branch}`], {
+          ...options,
+          allowFailure: true,
+        })
+        const count = Number.parseInt(ahead.stdout.trim(), 10)
+        if (Number.isFinite(count) && count > 0) {
+          warnings.push(`${repo.name}: 分支 ${repo.branch} 有 ${count} 个提交未合入 ${base}（分支已保留）`)
+        }
+      }
     }
     if (args.deleteBranch === true && repo.branch !== '') {
       const deletion = await git(['-C', main.path, 'branch', '-D', repo.branch], { ...options, allowFailure: true })

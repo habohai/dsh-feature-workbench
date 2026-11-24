@@ -226,3 +226,35 @@ export async function isDirty(path: string, options: GitOptions = {}): Promise<b
   const result = await git(['-C', path, 'status', '--porcelain'], { ...options, allowFailure: true })
   return result.ok && result.stdout.trim() !== ''
 }
+
+/**
+ * Name of the repository's default branch, for "is this work merged?" checks.
+ *
+ * Prefers `origin/HEAD`, then `main`, then `master`. Returns undefined when the
+ * checkout has no recognisable default branch.
+ * @param repository - any checkout of the repository.
+ * @param options - cancellation and timeout.
+ * @returns the branch name, without the remote prefix.
+ */
+export async function defaultBranch(
+  repository: string,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<string | undefined> {
+  const remoteHead = await git(['-C', repository, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], {
+    ...options,
+    allowFailure: true,
+  })
+  if (remoteHead.ok) {
+    const value = remoteHead.stdout.trim()
+    const slash = value.indexOf('/')
+    return slash >= 0 ? value.slice(slash + 1) : value
+  }
+  for (const candidate of ['main', 'master']) {
+    const local = await git(['-C', repository, 'rev-parse', '--verify', '--quiet', `refs/heads/${candidate}`], {
+      ...options,
+      allowFailure: true,
+    })
+    if (local.ok) return candidate
+  }
+  return undefined
+}
