@@ -738,6 +738,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [slots, setSlots] = useState<Record<string, string>>({})
   const [bases, setBases] = useState<Record<string, string>>({})
+  const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -791,16 +792,24 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     }
     return options
   }
+  const repoEntries = chosen.flatMap((repo) => {
+    const count = 1 + (extraCounts[repo.path] ?? 0)
+    return Array.from({ length: count }, (_, index) => {
+      const key = index === 0 ? repo.path : `${repo.path}#${index}`
+      return {
+        key,
+        label: index === 0 ? repo.name : `${repo.name} · 第 ${index + 1} 条`,
+        name: repo.name,
+        source: repo.path,
+        branch: (branches[key] ?? '').trim(),
+        // 第一条用默认目录名；后续自动加序号（同仓库多分支 = 多个工作树）
+        slot: index === 0 ? (slots[repo.path] ?? '').trim() : `${repo.name}-${index + 1}`,
+        base: bases[key] ?? baseOf(repo),
+      }
+    })
+  })
   const entries = [
-    ...chosen.map(repo => ({
-      key: repo.path,
-      label: repo.name,
-      name: repo.name,
-      source: repo.path,
-      branch: (branches[repo.path] ?? '').trim(),
-      slot: (slots[repo.path] ?? '').trim(),
-      base: baseOf(repo),
-    })),
+    ...repoEntries,
     ...extraSources.map((source, index) => {
       const key = `src:${index}:${source}`
       return {
@@ -958,9 +967,6 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 <span style={{ fontFamily: MONO, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
                   {repo.name}
                 </span>
-                {repo.group !== '' && duplicateNames.has(repo.name) && (
-                  <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>{repo.group}</span>
-                )}
                 {repo.dirty && (
                   <span style={{ color: TOKEN.warning, fontSize: 10, flex: 'none' }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
                 )}
@@ -981,20 +987,32 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           </div>
         )}
         <div style={{ display: 'grid', gap: 8 }}>
-          {chosen.map(repo => {
-            const branch = branches[repo.path] ?? ''
+          {chosen.flatMap(repo => {
+            const count = 1 + (extraCounts[repo.path] ?? 0)
+            return Array.from({ length: count }, (_, index) => {
+            const key = index === 0 ? repo.path : `${repo.path}#${index}`
+            const branch = branches[key] ?? ''
             return (
-              <div key={repo.path} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '8px 10px' }}>
+              <div key={key} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '8px 10px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, minWidth: 0 }}>
                   <span style={{ fontFamily: MONO, fontSize: 12, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {repo.name}
+                    {repo.name}{index > 0 ? ` · 第 ${index + 1} 条` : ''}
                   </span>
+                  {index > 0 && (
+                    <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>目录 {repo.name}-{index + 1}</span>
+                  )}
                   <button
                     type="button"
                     style={ghostButton()}
-                    onClick={() => setPicked(current => ({ ...current, [repo.path]: false }))}
+                    onClick={() => {
+                      if (index > 0) {
+                        setExtraCounts(current => ({ ...current, [repo.path]: Math.max(0, (current[repo.path] ?? 0) - 1) }))
+                        return
+                      }
+                      setPicked(current => ({ ...current, [repo.path]: false }))
+                    }}
                   >
-                    取消选择
+                    {index > 0 ? '移除这条' : '取消选择'}
                   </button>
                 </div>
                 <FormLabel text="分支" hint={branch === '' ? '留空 = 自动新建' : '使用已有分支'}>
@@ -1002,32 +1020,37 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     value={branch}
                     options={branchOptions(repo)}
                     placeholder={autoBranch}
-                    onChange={value => setBranches(current => ({ ...current, [repo.path]: value }))}
+                    onChange={value => setBranches(current => ({ ...current, [key]: value }))}
                   />
                 </FormLabel>
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8, marginTop: 8 }}>
-                  <FormLabel text="目录名" hint="默认仓库名">
-                    <input
-                      type="text"
-                      value={slots[repo.path] ?? ''}
-                      placeholder={repo.name}
-                      onChange={event => setSlots(current => ({ ...current, [repo.path]: event.target.value }))}
+                {branch === '' && (
+                  <FormLabel text="起始分支" hint="新分支从这拉">
+                    <select
+                      value={bases[key] ?? baseOf(repo)}
+                      onChange={event => setBases(current => ({ ...current, [key]: event.target.value }))}
                       style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
-                    />
+                    >
+                      {baseOptions(repo).map(option => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}{option.hint === undefined ? '' : `（${option.hint}）`}
+                        </option>
+                      ))}
+                    </select>
                   </FormLabel>
-                  {branch === '' && (
-                    <FormLabel text="起始分支" hint="新分支从这拉">
-                      <BranchPicker
-                        value={baseOf(repo)}
-                        options={baseOptions(repo)}
-                        placeholder="HEAD"
-                        onChange={value => setBases(current => ({ ...current, [repo.path]: value }))}
-                      />
-                    </FormLabel>
-                  )}
-                </div>
+                )}
+                {index === count - 1 && (
+                  <button
+                    type="button"
+                    style={{ ...ghostButton(), marginTop: 8 }}
+                    onClick={() => setExtraCounts(current => ({ ...current, [repo.path]: (current[repo.path] ?? 0) + 1 }))}
+                    title="同一仓库需要第二条开发分支时（例如契约仓：合并 PR 并打 tag 后继续改）"
+                  >
+                    ＋ 再加一个分支（同仓库第二个工作树）
+                  </button>
+                )}
               </div>
             )
+            })
           })}
         </div>
 
