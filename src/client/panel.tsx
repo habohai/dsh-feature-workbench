@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot } from './api.js'
+import { adoptIntoFeature, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, OccupiedSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -1475,7 +1475,13 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
   const [bindings, setBindings] = useState<BindingsSnapshot>()
+  const [picking, setPicking] = useState(false)
+  const [claiming, setClaiming] = useState<{ path: string, feature: string, sessions: OccupiedSession[] }>()
   const boundName = snapshot?.boundFeature ?? ''
+  const features = snapshot?.features ?? []
+  const legacy = snapshot?.legacy ?? []
+  const bound = features.find(feature => feature.name === boundName)
+  const others = features.filter(feature => feature.name !== boundName)
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
@@ -1514,17 +1520,33 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     void loadBindings()
   }, [load, loadPulls, loadBindings])
 
-  const bind = useCallback(async (path: string): Promise<void> => {
+  const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
     try {
-      await bindWorkspace(sessionId, path)
+      await bindWorkspace(sessionId, path, takeover ? { takeover: true } : {})
       setCreating(false)
+      setPicking(false)
+      setClaiming(undefined)
       await load(true)
       await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, load])
+  }, [sessionId, load, loadBindings])
+
+  const bind = useCallback(async (path: string, feature: string): Promise<void> => {
+    setError(undefined)
+    try {
+      const occupancy = await fetchOccupancy(sessionId, path)
+      if (occupancy.sessions.length > 0) {
+        setClaiming({ path, feature, sessions: occupancy.sessions })
+        return
+      }
+      await doBind(path, false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, doBind])
 
   const addWorktree = useCallback((feature: PanelFeature): void => {
     setCreatingFeature(feature.name)
@@ -1607,14 +1629,80 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     )
   }
 
+  if (claiming !== undefined) {
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>接管 {claiming.feature}</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.danger, fontSize: 12, lineHeight: 1.8, marginBottom: 10 }}>
+            这组 worktrees 正被 {claiming.sessions.length} 个会话使用：
+            {claiming.sessions.map(row => row.sessionId).join('、')}。
+          </div>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
+            一个会话同时只绑定一个工作树。继续会先把这些会话**解绑回项目根目录**，再把本会话绑定过来；
+            它们记得的工作树列表不会丢。
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" style={primaryButton()} onClick={() => void doBind(claiming.path, true)}>
+              解绑它们并绑定到本会话
+            </button>
+            <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (picking) {
+    const candidates = features.filter(feature => feature.name !== boundName)
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>绑定已有 worktrees</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setPicking(false)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
+            选一组已有 worktrees 绑定到当前会话。若它正被别的会话使用，会先让你确认是否把它们解绑。
+          </div>
+          {candidates.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>
+              没有可绑定的其它 worktrees；用「＋ 新建」建一组。
+            </div>
+          )}
+          <div style={{ display: 'grid', gap: 6 }}>
+            {candidates.map(feature => (
+              <div
+                key={feature.dir}
+                style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '7px 9px', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
+              >
+                <span style={{ fontFamily: MONO, fontSize: 12, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {feature.name}
+                </span>
+                <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{feature.repos.length} 仓库</span>
+                {(feature.sessions?.length ?? 0) > 0 && (
+                  <span style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none' }}>
+                    {feature.sessions?.length} 会话在用
+                  </span>
+                )}
+                <button type="button" style={buttonStyle()} onClick={() => void bind(feature.dir, feature.name)}>
+                  绑定
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (view !== undefined) {
     return <DocumentView feature={view.feature} doc={view.doc} onBack={() => setView(undefined)} />
   }
 
-  const features = snapshot?.features ?? []
-  const legacy = snapshot?.legacy ?? []
-  const bound = features.find(feature => feature.name === boundName)
-  const others = features.filter(feature => feature.name !== boundName)
   const pullsOf = (feature: PanelFeature): PanelFeaturePulls | undefined =>
     pulls?.features.find(candidate => candidate.feature === feature.name)
   const session = mode === 'session'
@@ -1623,6 +1711,9 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       <div style={HEADER}>
         <strong style={{ fontSize: 12.5 }}>{session ? '本会话 worktrees' : 'Worktrees 管理'}</strong>
         <span style={{ flex: '1 1 auto' }} />
+        {session && (
+          <button type="button" style={ghostButton()} onClick={() => setPicking(true)}>绑定已有</button>
+        )}
         <button type="button" style={primaryButton()} onClick={() => { setCreatingFeature(undefined); setCreating(true) }}>＋ 新建</button>
         <button
           type="button"
@@ -1651,7 +1742,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8 }}>
             当前会话没有绑定 worktrees。
             <br />
-            用上面的「＋ 新建」建一组，或切到「管理」页签，在已有的一组上点「绑定」。
+            用「＋ 新建」建一组，或点「绑定已有」选一组已经存在的。
           </div>
         )}
         {session && (bindings?.entries?.length ?? 0) > 0 && (
@@ -1671,7 +1762,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             pulls={pullsOf(bound)}
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
-            onBind={path => void bind(path)}
+            onBind={path => void bind(path, bound.name)}
             showRepoBind={false}
             onAdd={() => addWorktree(bound)}
             onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
@@ -1696,7 +1787,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   pulls={pullsOf(feature)}
                   badge={feature.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
-                  onBind={path => void bind(path)}
+                  onBind={path => void bind(path, feature.name)}
                   onAdd={() => addWorktree(feature)}
                   onDelete={(mode, slot) => void removeWorktrees(feature, mode, slot)}
                   onUnbind={feature.name === boundName ? () => void unbind() : undefined}

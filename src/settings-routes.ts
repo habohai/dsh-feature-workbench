@@ -15,7 +15,7 @@ import { canonicalPath, isDirectory } from './git.js'
 import { isInside } from './git.js'
 import { listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
-import { forgetWorktree, listRemembered, rememberWorktree } from './bindings.js'
+import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
 import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
 import {
@@ -63,6 +63,34 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
   })
 }
 
+/**
+ * Refuse to take a directory that live Sessions are working in, unless the
+ * caller explicitly takes it over; a takeover unbinds those Sessions to the
+ * project root first.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param target - directory about to be bound.
+ * @param sessionId - Session doing the binding.
+ * @param takeover - whether the caller agreed to unbind the others.
+ */
+async function claimDirectory(
+  ctx: WorkbenchContext,
+  root: string,
+  target: string,
+  sessionId: string,
+  takeover: boolean,
+): Promise<void> {
+  const others = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== '' && row.sessionId !== sessionId)
+  if (others.length === 0) return
+  if (!takeover) {
+    throw new Error(
+      `这个目录正被 ${others.length} 个会话使用：${others.map(row => row.sessionId).join('、')}；`
+      + '确认要接管请传 takeover: true，它们会先被解绑回项目根目录',
+    )
+  }
+  await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
+}
+
 export async function handleSettingsRequest(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
@@ -85,6 +113,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/bindings`
     || pathname === `${SETTINGS_API_PATH}/switch`
     || pathname === `${SETTINGS_API_PATH}/forget`
+    || pathname === `${SETTINGS_API_PATH}/occupancy`
     || pathname === `${SETTINGS_API_PATH}/adopt`
   if (!owned) return false
   try {
@@ -185,6 +214,7 @@ export async function handleSettingsRequest(
       const canonicalRoot = await canonicalPath(root)
       if (!isInside(target, canonicalRoot)) throw new Error('目标路径不在项目目录内')
       if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      await claimDirectory(ctx, canonicalRoot, target, agent.session.id ?? sessionId, body.takeover === true)
       const before = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
@@ -270,6 +300,21 @@ export async function handleSettingsRequest(
       writeJson(res, { ok: true, value: result })
       return true
     }
+    if (pathname === `${SETTINGS_API_PATH}/occupancy`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const raw = url.searchParams.get('path') ?? ''
+      if (raw === '') throw new Error('path 不能为空')
+      const target = await canonicalPath(raw)
+      if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
+      const sessions = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== sessionId)
+      writeJson(res, { ok: true, value: { sessions } })
+      return true
+    }
     if (pathname === `${SETTINGS_API_PATH}/bindings`) {
       if (method !== 'GET') {
         writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
@@ -305,6 +350,7 @@ export async function handleSettingsRequest(
       const target = await canonicalPath(raw)
       if (!isInside(target, root)) throw new Error('目标路径不在项目目录内')
       if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      await claimDirectory(ctx, root, target, agent.session.id ?? sessionId, body.takeover === true)
       const previous = await boundWorkspaceOf(ctx, root, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       await rememberPath(ctx, sessionId, root, await canonicalPath(cwd))

@@ -199,11 +199,31 @@ export function createWorkspace(
 export function bindWorkspace(
   sessionId: string | undefined,
   path: string,
+  options: { takeover?: boolean } = {},
 ): Promise<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }> {
   return callSettings<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }>(
     'POST',
     `bind?sessionId=${encodeURIComponent(sessionId ?? '')}`,
-    { path },
+    { path, ...options },
+  )
+}
+
+/** One live Session that already sits inside a directory. */
+export interface OccupiedSession {
+  sessionId: string
+  cwd: string
+}
+
+/**
+ * Live Sessions (other than this one) whose working directory is inside a path.
+ * @param sessionId - asking Session.
+ * @param path - feature or worktree directory.
+ * @returns the occupying Sessions.
+ */
+export function fetchOccupancy(sessionId: string | undefined, path: string): Promise<{ sessions: OccupiedSession[] }> {
+  return callSettings<{ sessions: OccupiedSession[] }>(
+    'GET',
+    `occupancy?sessionId=${encodeURIComponent(sessionId ?? '')}&path=${encodeURIComponent(path)}`,
   )
 }
 
@@ -285,11 +305,12 @@ export function fetchBindings(sessionId: string | undefined): Promise<BindingsSn
 export function switchWorktree(
   sessionId: string | undefined,
   path: string,
+  options: { takeover?: boolean } = {},
 ): Promise<BindingsSnapshot & { cwd: string }> {
   return callSettings<BindingsSnapshot & { cwd: string }>(
     'POST',
     `switch?sessionId=${encodeURIComponent(sessionId ?? '')}`,
-    { path },
+    { path, ...options },
   )
 }
 

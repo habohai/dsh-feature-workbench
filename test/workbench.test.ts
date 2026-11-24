@@ -1078,6 +1078,52 @@ describe('adopting an occupied branch into a feature', () => {
   })
 })
 
+describe('taking over a worktree another Session uses', () => {
+  test('reports occupancy, refuses by default, and unbinds the other Session on takeover', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'feature_worktree_create', { feature: 'feat-shared', repos: [{ name: 'taichu-info' }] }, root)
+      const worktree = await canonicalPath(join(root, 'feat-shared', 'taichu-info'))
+      built.addSession('session-other', worktree)
+      const settings = normalizeConfig({})
+
+      const occupancy = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest(
+        'GET',
+        `/feature-workbench/settings-api/occupancy?sessionId=s1&path=${encodeURIComponent(worktree)}`,
+      ), occupancy.res)
+      const occupied = JSON.parse(occupancy.read()) as { ok: boolean, value: { sessions: Array<{ sessionId: string }> } }
+      assert.equal(occupied.ok, true, occupancy.read().slice(0, 200))
+      assert.deepEqual(occupied.value.sessions.map(row => row.sessionId), ['session-other'])
+
+      const refused = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', { path: worktree }), refused.res)
+      const refusal = JSON.parse(refused.read()) as { ok: boolean, error: string }
+      assert.equal(refusal.ok, false)
+      assert.match(refusal.error, /正被 1 个会话使用/u)
+      assert.equal(await canonicalPath(built.sessionCwd('session-under-test') ?? ''), await canonicalPath(root))
+
+      const takeover = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', {
+        path: worktree,
+        takeover: true,
+      }), takeover.res)
+      const payload = JSON.parse(takeover.read()) as { ok: boolean, value: { cwd: string } }
+      assert.equal(payload.ok, true, takeover.read().slice(0, 300))
+      assert.equal(payload.value.cwd, worktree)
+      assert.equal(built.sessionCwd('session-under-test'), worktree)
+      assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+    } finally {
+      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+    }
+  })
+})
+
 describe('releasing a branch from the main checkout', () => {
   /**
    * Repository whose main checkout sits on a feature branch.
