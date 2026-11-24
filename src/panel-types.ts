@@ -54,6 +54,8 @@ export interface PanelLegacy {
 /** One scan of a project root. */
 export interface PanelSnapshot {
   root: string
+  /** Best-effort human name of the Session the panel reflects, when the Host exposes one. */
+  sessionLabel?: string
   features: PanelFeature[]
   legacy: PanelLegacy[]
   warnings: string[]

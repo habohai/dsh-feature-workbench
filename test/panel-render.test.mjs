@@ -62,6 +62,7 @@ test('the panel renders and opens the create form', async () => {
     warnings: [],
     boundFeature: 'feat-demo',
     boundRepo: 'taichu-info',
+    sessionLabel: 'dcu-mlu 监控',
     scannedAt: new Date().toISOString(),
     truncated: false,
   }
@@ -129,7 +130,7 @@ test('the panel renders and opens the create form', async () => {
   try {
     rootReact.render(React.createElement(Body))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
-    assert.match(container.textContent, /Workspace/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
+    assert.match(container.textContent, /会话/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
     // Two remembered worktrees of the same requirement collapse into one row.
     assert.match(container.textContent, /已绑定 · 1/u)
     // The Workspace directory itself must be visible on the card.
@@ -246,6 +247,7 @@ test('a crashing panel reports the error instead of rendering blank', async () =
     warnings: [],
     boundFeature: 'feat-demo',
     boundRepo: 'taichu-info',
+    sessionLabel: 'dcu-mlu 监控',
     scannedAt: '',
     truncated: false,
   })

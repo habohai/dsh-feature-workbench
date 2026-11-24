@@ -91,6 +91,16 @@ export interface SessionRecordLike {
   readonly cwd?: string
 }
 
+/**
+ * Optional session-title seam (`ctx.sessionTitle`).
+ *
+ * The Host mounts it only when the session-title plugin is present, so it is
+ * read through `ctx.get('sessionTitle')` rather than an `inject` dependency.
+ */
+export interface SessionTitleServiceLike {
+  get(session: unknown): string | undefined
+}
+
 /** Session registry used to resolve the project directory of a browser panel. */
 export interface SessionsServiceLike {
   get(id: string): SessionRecordLike | undefined
@@ -167,6 +177,8 @@ export interface WorkbenchContext {
   readonly credentials?: CredentialsServiceLike
   /** Live agents; the migration tool re-points their working directories. */
   readonly agents?: AgentsServiceLike
+  /** Read an optional service without declaring it as a dependency. */
+  readonly get?: (name: string) => unknown
   /** Cordis effect scope; registrations are removed with the plugin. */
   effect?(callback: () => (() => void) | void, label?: string): void
   /**

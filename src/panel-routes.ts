@@ -8,7 +8,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
-import type { WorkbenchContext } from './dsh.js'
+import type { SessionTitleServiceLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
 import { boundWorkspaceOf } from './bound.js'
@@ -146,6 +146,24 @@ export async function handlePanelRequest(
         session = undefined
       }
       const bound = await boundWorkspaceOf(ctx, root, session)
+      // Prefer the Host's session-title service; fall back to whatever fields the
+      // Session record happens to carry.
+      const record = session as Record<string, unknown> | undefined
+      const header = record?.header !== null && typeof record?.header === 'object'
+        ? record.header as Record<string, unknown>
+        : undefined
+      let label = [record?.title, header?.title, record?.name]
+        .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
+      try {
+        const titles = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
+        // The title seam folds the session log, so hand it the live session when
+        // one exists; the registry record alone is not enough for it.
+        const live = typeof ctx.agents?.get === 'function' ? ctx.agents.get(sessionId)?.session : undefined
+        const fromService = titles?.get(live ?? session)
+        if (typeof fromService === 'string' && fromService.trim() !== '') label = fromService.trim()
+      } catch {
+        // The title seam is optional; a failure must not break the panel.
+      }
       // Which Sessions are working inside each feature and worktree. Read once,
       // then test each path against the list.
       const live = optionalService(() => ctx.agents)?.list() ?? []
@@ -180,6 +198,7 @@ export async function handlePanelRequest(
         value: {
           ...snapshot,
           features,
+          ...(label === undefined ? {} : { sessionLabel: label.trim() }),
           boundFeature: bound?.feature ?? '',
           boundRepo: bound?.repo ?? '',
         },

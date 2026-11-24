@@ -148,6 +148,9 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   const liveOf = (id: string): AgentLike => ({ session: { id, header: { cwd: sessions.get(id) ?? root } } })
   let current = root
   const ctx: WorkbenchContext = {
+    get(name: string) {
+      return name === 'sessionTitle' ? { get: () => '会话标题：dcu-mlu 监控' } : undefined
+    },
     configEditor: editor.service,
     credentials: credentials.service,
     agents: {
@@ -1562,12 +1565,14 @@ describe('session workspace', () => {
       value: {
         boundFeature: string
         boundRepo: string
+        sessionLabel?: string
         features: Array<{ name: string, sessions?: string[], repos: Array<{ name: string, sessions?: string[] }> }>
       }
     }
     assert.equal(snapshot.ok, true)
     assert.equal(snapshot.value.boundFeature, 'feat-demo')
     assert.equal(snapshot.value.boundRepo, 'taichu-info')
+    assert.equal(snapshot.value.sessionLabel, '会话标题：dcu-mlu 监控')
     assert.deepEqual(snapshot.value.features[0]?.sessions, ['session-under-test'])
     assert.deepEqual(snapshot.value.features[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
 

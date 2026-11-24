@@ -1742,13 +1742,26 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ fontSize: 12.5, flex: 'none' }}>{session ? 'Workspace' : 'Workspace 管理'}</strong>
+        {/* The tab chip already names the plugin, so the first line is the Session
+            identity only: short id plus a human name when the Host exposes one. */}
+        <span style={{ fontSize: 12.5, fontWeight: 600, flex: 'none' }}>会话</span>
         <span
           title={sessionId === undefined ? '侧栏没有正在显示的会话' : sessionId}
-          style={{ color: TOKEN.muted, fontSize: 10, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          style={{ fontFamily: MONO, fontSize: 11, color: TOKEN.muted, flex: 'none' }}
         >
-          {sessionId === undefined ? '无会话' : `会话 ${shortSession(sessionId)}`}
+          {sessionId === undefined ? '（无）' : shortSession(sessionId)}
         </span>
+        {snapshot?.sessionLabel !== undefined && snapshot.sessionLabel !== '' && (
+          <span
+            title={snapshot.sessionLabel}
+            style={{ color: TOKEN.text, fontSize: 11.5, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          >
+            · {snapshot.sessionLabel}
+          </span>
+        )}
+        {sessionId !== undefined && (snapshot?.sessionLabel === undefined || snapshot.sessionLabel === '') && (
+          <span style={{ flex: '1 1 auto' }} />
+        )}
         {session && (
           <button type="button" style={ghostButton()} onClick={() => setPicking(true)}>绑定已有</button>
         )}
