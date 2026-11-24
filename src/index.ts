@@ -6,6 +6,7 @@
  */
 
 import { normalizeConfig } from './config.js'
+import { migrateBindings } from './bindings.js'
 import type { WorkbenchContext } from './dsh.js'
 import { registerWorkbenchRoutes } from './routes.js'
 import { registerSettingsRoutes } from './settings-routes.js'
@@ -48,6 +49,9 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   }
   const registerPanel = (scoped: WorkbenchContext): void => registerWorkbenchRoutes(scoped, settings)
   const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
+  // Normalize the remembered-worktrees cache once per start: drop vanished
+  // projects, collapse repository-level entries into their Workspace.
+  void migrateBindings().catch(() => undefined)
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
     ctx.inject(['webServer', 'sessions', 'workingDirectory', 'agents'], registerPanel)

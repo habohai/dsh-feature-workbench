@@ -28,16 +28,21 @@ import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/pa
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath } from '../src/git.js'
-import { forgetWorktree, listRemembered, MAX_REMEMBERED, rememberWorktree } from '../src/bindings.js'
+import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
 import { branchForFeature, docRelativePath, requireFeatureName, slugify } from '../src/layout.js'
 
 const run = promisify(execFile)
+
+/** Cache directory used by every test unless a test overrides it. */
+const SUITE_CACHE = join(tmpdir(), `feature-workbench-suite-${process.pid}`)
+process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
 
 /** Temporary project directories to delete after the run. */
 const temporary: string[] = []
 
 after(async () => {
   await Promise.all(temporary.map(directory => rm(directory, { recursive: true, force: true })))
+  await rm(SUITE_CACHE, { recursive: true, force: true })
 })
 
 /**
@@ -1123,7 +1128,7 @@ describe('taking over a worktree another Session uses', () => {
       assert.equal(built.sessionCwd('session-under-test'), featureDir)
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
     } finally {
-      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })
@@ -1201,6 +1206,52 @@ describe('releasing a branch from the main checkout', () => {
     }, root)
     assert.equal(created.ok, false)
     assert.match(created.repos[0].error, /另一个工作树/u)
+  })
+})
+
+describe('bindings cache migration', () => {
+  test('normalizes old entries and drops vanished projects', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { feature: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-migrate-'))
+    temporary.push(cache)
+    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    try {
+      const featureDir = await canonicalPath(join(root, 'feat-a'))
+      const legacy = {
+        version: 1,
+        sessions: {
+          'session-live': {
+            projectRoot: root,
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            entries: [
+              { path: join(featureDir, 'taichu-info'), feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a', lastUsedAt: '2026-01-02T00:00:00.000Z' },
+              { path: featureDir, feature: 'feat-a', slot: '', branch: '', lastUsedAt: '2026-01-01T00:00:00.000Z' },
+              { path: join(root, 'feat-gone'), feature: 'feat-gone', slot: '', branch: '', lastUsedAt: '2025-01-01T00:00:00.000Z' },
+            ],
+          },
+          'session-stale': {
+            projectRoot: '/tmp/does-not-exist-feature-workbench',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            entries: [{ path: '/tmp/does-not-exist-feature-workbench/feat-x', feature: 'feat-x', slot: '', branch: '', lastUsedAt: '' }],
+          },
+        },
+      }
+      await writeFile(bindingsFile(), JSON.stringify(legacy, null, 2), 'utf8')
+      const stats = await migrateBindings()
+      assert.equal(stats.sessions, 1)
+      assert.equal(stats.entries, 1)
+      assert.ok(stats.dropped >= 2)
+
+      const entries = await listRemembered('session-live', root)
+      assert.deepEqual(entries.map(entry => [entry.feature, entry.slot, entry.path]), [['feat-a', '', featureDir]])
+      assert.deepEqual(await listRemembered('session-stale', root), [])
+    } finally {
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+    }
   })
 })
 
@@ -1353,7 +1404,7 @@ describe('session bindings cache', () => {
       await forgetWorktree('s1', await canonicalPath(join(root, 'feat-a')))
       assert.deepEqual(await listRemembered('s1', root), [])
     } finally {
-      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1381,7 +1432,7 @@ describe('session bindings cache', () => {
       assert.equal(list.length, MAX_REMEMBERED)
       assert.equal(list[0].feature, `feat-${MAX_REMEMBERED + 2}`)
     } finally {
-      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1429,7 +1480,7 @@ describe('session bindings cache', () => {
       const afterForget = JSON.parse(forgotten.read()) as { value: { entries: Array<{ path: string }> } }
       assert.deepEqual(afterForget.value.entries.map(entry => entry.path), [secondFeature])
     } finally {
-      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1460,7 +1511,7 @@ describe('session bindings cache', () => {
       await assert.rejects(stat(worktree))
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
     } finally {
-      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1486,7 +1537,7 @@ describe('session bindings cache', () => {
       assert.equal(list[0].feature, 'feat-monitor')
       assert.equal(list[0].slot, '')
     } finally {
-      delete process.env.DSH_FEATURE_WORKBENCH_HOME
+      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })

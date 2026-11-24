@@ -21,6 +21,11 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 在「设置 → Workspace」里各填一个 host 列表，再为每个 host 填 token；GitHub 用 Personal Access Token（只读 `repo` 即可）。
 `github.com 不在 PR 实例列表里` 这类提示表示该 host 没有出现在两个列表中。
 
+### 绑定缓存的自愈
+
+缓存（`~/.dsh/dsh-feature-workbench/sessions.json`）在每次插件启动时会归一一次：删掉项目已不存在的会话、把指向仓库工作树的旧条目折叠到 Workspace 目录、去重、裁剪到上限。
+所以升级后不需要手动清理；写文件是排队 + 原子替换的，不会因为并发写坏掉。
+
 ### 从旧名字迁移
 
 只有本插件自己用过这些名字，所以 0.11 做了彻底重命名：
