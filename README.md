@@ -278,9 +278,18 @@ token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到
 ```bash
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 28 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加在 jsdom 里真实渲染面板（点文档、点新建、故意崩溃看错误边界）的两个用例
+pnpm test             # 49 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加在 jsdom 里真实渲染面板（点文档、点新建、故意崩溃看错误边界）的两个用例
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由（需在 DSH shell 内运行）
 ```
+
+**在 worktree 里开发时额外一步**：DSH 通过 profile 里的 `link:` 指向某一个检出，界面加载的是那个目录的产物：
+
+```bash
+ln -sfn "$PWD" ~/.dsh/profiles/desktop/node_modules/dsh-feature-workbench
+pnpm build
+```
+
+漏了这一步，代码改了界面也不会变（profile 的 `package.json` 仍写着原路径，重新 `pnpm install` 会把它改回去）。
 
 `verify:routes` 存在的原因：插件只能读取自己 `inject` 声明过的服务，未声明的服务读到 `undefined`，路由会静默消失、面板 404。脚本提供 `webServer` / `sessions` / `configEditor` / `credentials` 后加载插件，断言两条路由（面板、设置）均已注册，并实际调用 features / doc / settings / token。
 
