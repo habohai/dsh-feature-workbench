@@ -51,7 +51,7 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
     ctx.inject(['webServer', 'sessions', 'workingDirectory'], registerPanel)
-    ctx.inject(['webServer', 'sessions', 'configEditor', 'credentials'], registerSettings)
+    ctx.inject(['webServer', 'sessions', 'configEditor', 'credentials', 'agents', 'workingDirectory'], registerSettings)
   } else {
     registerMigration(ctx)
     registerPanel(ctx)

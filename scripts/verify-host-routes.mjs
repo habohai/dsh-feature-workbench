@@ -215,6 +215,15 @@ assert.equal(saved.value.config.autoEnter, true)
 
 response.body = ''
 await routeOf('/feature-workbench/settings-api').handler({
+  method: 'GET',
+  url: '/feature-workbench/settings-api/repos?sessionId=s1',
+}, response)
+const repos = JSON.parse(response.body)
+assert.equal(repos.ok, true, `repos route failed: ${response.body.slice(0, 200)}`)
+assert.deepEqual(repos.value, [])
+
+response.body = ''
+await routeOf('/feature-workbench/settings-api').handler({
   method: 'POST',
   url: '/feature-workbench/settings-api/token',
   async *[Symbol.asyncIterator]() {

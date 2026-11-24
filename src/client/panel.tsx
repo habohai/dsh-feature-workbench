@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import type {
+  LocalRepository,
   PanelDoc,
   PanelDocument,
   PanelFeature,
@@ -17,8 +18,8 @@ import type {
   PanelPulls,
   PanelSnapshot,
 } from '../panel-types.js'
-import { fetchDocument, fetchFeatures, fetchPulls } from './api.js'
-import { buttonStyle, MONO, TOKEN } from './theme.js'
+import { bindWorkspace, createWorkspace, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls } from './api.js'
+import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
 import type { ClientContext } from './types.js'
 
 /** Base style of the panel column. */
@@ -209,8 +210,9 @@ function FeatureCard(props: {
   pulls?: PanelFeaturePulls
   badge?: string
   onOpen: (feature: PanelFeature, doc: PanelDoc) => void
+  onBind: (path: string) => void
 }) {
-  const { feature, pulls, badge, onOpen } = props
+  const { feature, pulls, badge, onOpen, onBind } = props
   const [open, setOpen] = useState(true)
   const groups = useMemo(() => groupDocs(feature.docs), [feature.docs])
   const docCountOf = useCallback((number: number): number => {
@@ -284,6 +286,17 @@ function FeatureCard(props: {
                           style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block' }}
                         />
                       )}
+                      <button
+                        type="button"
+                        title="把本会话的工作目录切到这个工作树"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onBind(repo.path)
+                        }}
+                        style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
+                      >
+                        绑定
+                      </button>
                       {repoPulls !== undefined && repoPulls.pulls.length > 0 && (
                         <span style={{ color: TOKEN.muted, fontSize: 11 }}>{repoPulls.pulls.length} PR</span>
                       )}
@@ -392,6 +405,137 @@ function DocumentView(props: {
   )
 }
 
+/** Inline form that creates a workspace and optionally enters it. */
+function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreated: () => void }) {
+  const { sessionId, onCancel, onCreated } = props
+  const [repos, setRepos] = useState<LocalRepository[]>()
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const [extra, setExtra] = useState('')
+  const [feature, setFeature] = useState('')
+  const [branch, setBranch] = useState('')
+  const [enter, setEnter] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+
+  useEffect(() => {
+    let alive = true
+    fetchLocalRepositories(sessionId).then((list) => {
+      if (alive) setRepos(list)
+    }, (reason: unknown) => {
+      if (alive) setError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => {
+      alive = false
+    }
+  }, [sessionId])
+
+  const extraSources = extra.split('\n').map(line => line.trim()).filter(line => line !== '')
+  const chosen = (repos ?? []).filter(repo => picked[repo.name] === true)
+  const total = chosen.length + extraSources.length
+
+  const submit = async (): Promise<void> => {
+    if (feature.trim() === '') {
+      setError('先填需求名，例如 feat-dcu-mlu')
+      return
+    }
+    if (total === 0) {
+      setError('至少选一个本地仓库，或粘贴一个 git URL / 本地路径')
+      return
+    }
+    setBusy(true)
+    setError(undefined)
+    try {
+      const branchField = branch.trim() === '' ? {} : { branch: branch.trim() }
+      await createWorkspace(sessionId, {
+        feature: feature.trim(),
+        repos: [
+          ...chosen.map(repo => ({ name: repo.name, source: repo.path, ...branchField })),
+          ...extraSources.map(source => ({ source, ...branchField })),
+        ],
+        enter,
+      })
+      onCreated()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <div style={{ ...HEADER }}>
+        <strong style={{ flex: '1 1 auto' }}>新建工作区</strong>
+        <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
+      </div>
+      <div style={CONTENT}>
+        <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
+          选仓库（或粘贴 Gitee/本地地址）→ 填需求名 → 创建。分支留空时自动建
+          <code style={{ fontFamily: MONO }}> feat/&lt;需求&gt;</code>，填了则复用已有分支。
+        </div>
+        {fieldRow('需求名', '如 feat-dcu-mlu', (
+          <input
+            type="text"
+            value={feature}
+            placeholder="feat-dcu-mlu"
+            onChange={event => setFeature(event.target.value)}
+            style={{ ...INPUT, maxWidth: 260 }}
+          />
+        ))}
+        <div style={{ color: TOKEN.muted, fontSize: 11, margin: '2px 0 4px' }}>本地仓库</div>
+        <div style={{ maxHeight: 180, overflow: 'auto', border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: 6 }}>
+          {repos === undefined && <div style={{ color: TOKEN.muted, fontSize: 11 }}>读取中…</div>}
+          {repos !== undefined && repos.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11 }}>项目根目录下没有可用的主检出，直接粘贴地址吧。</div>
+          )}
+          {(repos ?? []).map(repo => (
+            <label key={repo.path} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, padding: '1px 0' }}>
+              <input
+                type="checkbox"
+                checked={picked[repo.name] === true}
+                onChange={event => setPicked(current => ({ ...current, [repo.name]: event.target.checked }))}
+              />
+              <span style={{ fontFamily: MONO }}>{repo.name}</span>
+              {repo.origin !== '' && (
+                <span style={{ color: TOKEN.muted, fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {repo.origin}
+                </span>
+              )}
+            </label>
+          ))}
+        </div>
+        <div style={{ color: TOKEN.muted, fontSize: 11, margin: '8px 0 4px' }}>或粘贴地址 / 路径（一行一个，缺本地时自动 clone）</div>
+        <textarea
+          rows={2}
+          value={extra}
+          placeholder={'https://gitee.com/acme/taichu-info.git\ngit@gitee.com:acme/taichu-info-api.git'}
+          onChange={event => setExtra(event.target.value)}
+          style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
+        />
+        {fieldRow('分支', '留空 = 自动新建 feat/<需求>', (
+          <input
+            type="text"
+            value={branch}
+            placeholder="feat/dcu-mlu（已有分支）"
+            onChange={event => setBranch(event.target.value)}
+            style={{ ...INPUT, maxWidth: 260 }}
+          />
+        ))}
+        <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5, margin: '4px 0 8px' }}>
+          <input type="checkbox" checked={enter} onChange={event => setEnter(event.target.checked)} />
+          创建后进入第一个工作树（绑定到本会话）
+        </label>
+        {error === undefined ? null : (
+          <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6, marginBottom: 6 }}>{error}</div>
+        )}
+        <button type="button" style={buttonStyle()} disabled={busy} onClick={() => void submit()}>
+          {busy ? '创建中…' : total === 0 ? '创建' : `创建（${total} 个仓库）`}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** The panel body registered into `sidebar.right.pane.tab`. */
 export function PanelBody({ ctx }: { ctx: ClientContext }) {
   const sessionId = useSessionId(ctx)
@@ -400,6 +544,7 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
   const [view, setView] = useState<{ feature: string; doc: PanelDocument }>()
+  const [creating, setCreating] = useState(false)
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
@@ -429,6 +574,17 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
     void loadPulls(false)
   }, [load, loadPulls])
 
+  const bind = useCallback(async (path: string): Promise<void> => {
+    setError(undefined)
+    try {
+      await bindWorkspace(sessionId, path)
+      setCreating(false)
+      await load(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, load])
+
   const openDoc = useCallback(async (feature: PanelFeature, doc: PanelDoc) => {
     setError(undefined)
     try {
@@ -438,6 +594,22 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [sessionId])
+
+  if (creating) {
+    return (
+      <div style={PANEL}>
+        <CreatePanel
+          sessionId={sessionId}
+          onCancel={() => setCreating(false)}
+          onCreated={() => {
+            setCreating(false)
+            void load(true)
+            void loadPulls(true)
+          }}
+        />
+      </div>
+    )
+  }
 
   if (view !== undefined) {
     return <DocumentView feature={view.feature} doc={view.doc} onBack={() => setView(undefined)} />
@@ -466,6 +638,7 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
         >
           {snapshot?.root ?? ''}
         </span>
+        <button type="button" style={buttonStyle()} onClick={() => setCreating(true)}>＋ 新建</button>
         <button
           type="button"
           style={buttonStyle()}
@@ -501,13 +674,14 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
               pulls={pullsOf(bound)}
               badge="本会话"
               onOpen={(row, doc) => void openDoc(row, doc)}
+              onBind={path => void bind(path)}
             />
           </div>
         )}
         {snapshot !== undefined && boundName === '' && features.length > 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-            当前会话未绑定工作区：用 <code style={{ fontFamily: MONO }}>feature_worktree_create</code> 指定仓库（本地路径或 git URL）与分支建一个，
-            或进入已有的 <code style={{ fontFamily: MONO }}>&lt;需求&gt;/&lt;仓库&gt;</code> 目录。
+            当前会话未绑定工作区：用上面的「＋ 新建」建一个，或在下面任一仓库点「绑定」把本会话切进去；
+            也可以让 Agent 调 <code style={{ fontFamily: MONO }}>feature_worktree_create</code>。
           </div>
         )}
         {others.length > 0 && (
@@ -527,6 +701,7 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
                     feature={feature}
                     pulls={pullsOf(feature)}
                     onOpen={(row, doc) => void openDoc(row, doc)}
+                    onBind={path => void bind(path)}
                   />
                 ))}
               </div>

@@ -212,14 +212,16 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       return value.trim() === '' ? undefined : value.trim()
     }
     const source = optional('source')
-    // A remote URL may stand in for `name`: the checkout directory takes the
-    // repository name from the URL tail.
+    // A source may stand in for `name`: a URL derives it from the URL tail, a
+    // local path from its directory name.
     const rawName = entry.name
     const name = typeof rawName === 'string' && rawName.trim() !== ''
       ? requireRepositoryName(rawName)
       : source !== undefined && isRemoteSource(source)
         ? nameFromRemote(source)
-        : undefined
+        : source !== undefined
+          ? requireRepositoryName(basename(source))
+          : undefined
     if (name === undefined) {
       throw new Error(`repos[${index}] needs a name, or a remote source URL to derive it from`)
     }

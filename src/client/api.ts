@@ -8,6 +8,7 @@
 import type {
   ApiEnvelope,
   GiteeTokenStatus,
+  LocalRepository,
   PanelDocument,
   PanelPulls,
   PanelSnapshot,
@@ -144,4 +145,58 @@ export function clearGiteeToken(host: string): Promise<GiteeTokenStatus> {
  */
 export function fetchPulls(sessionId: string | undefined, refresh: boolean): Promise<PanelPulls> {
   return callSettings<PanelPulls>('GET', `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}`)
+}
+
+
+/** Outcome of one workspace created from the panel. */
+export interface CreatedWorkspace {
+  ok: boolean
+  feature: string
+  featureDir: string
+  repos: Array<{ name: string; status: string; path: string; branch: string; error?: string }>
+  entered: string
+  warnings: string[]
+}
+
+/**
+ * List the main checkouts the create form can offer.
+ * @param sessionId - Session whose project is scanned.
+ * @returns local repositories sorted by name.
+ */
+export function fetchLocalRepositories(sessionId: string | undefined): Promise<LocalRepository[]> {
+  return callSettings<LocalRepository[]>('GET', `repos?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+}
+
+/**
+ * Create a workspace from the panel form.
+ * @param sessionId - Session that will own it.
+ * @param input - feature name, repositories, and whether to enter it.
+ * @returns the created workspace.
+ */
+export function createWorkspace(
+  sessionId: string | undefined,
+  input: {
+    feature: string
+    repos: Array<{ name?: string; source?: string; branch?: string; base?: string }>
+    enter: boolean
+  },
+): Promise<CreatedWorkspace> {
+  return callSettings<CreatedWorkspace>('POST', `create?sessionId=${encodeURIComponent(sessionId ?? '')}`, input)
+}
+
+/**
+ * Point the Session's working directory at an existing worktree.
+ * @param sessionId - Session to move.
+ * @param path - target directory.
+ * @returns the new cwd and the feature it binds.
+ */
+export function bindWorkspace(
+  sessionId: string | undefined,
+  path: string,
+): Promise<{ cwd: string; boundFeature: string }> {
+  return callSettings<{ cwd: string; boundFeature: string }>(
+    'POST',
+    `bind?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    { path },
+  )
 }

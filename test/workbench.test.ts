@@ -822,6 +822,62 @@ describe('session workspace', () => {
     assert.equal(branch.stdout.trim(), 'feat/cloned')
   })
 
+  test('creates and binds a workspace from the panel form', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-info-api'))
+    const built = install(root, {})
+    const settings = normalizeConfig({})
+
+    const repos = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('GET', '/feature-workbench/settings-api/repos?sessionId=s1'),
+      repos.res,
+    )
+    const list = JSON.parse(repos.read()) as { ok: boolean; value: Array<{ name: string }> }
+    assert.equal(list.ok, true)
+    assert.deepEqual(list.value.map(repo => repo.name), ['taichu-info', 'taichu-info-api'])
+
+    const created = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/create?sessionId=s1', {
+        feature: 'feat-ui',
+        repos: [{ name: 'taichu-info', source: join(root, 'taichu-info') }, { name: 'taichu-info-api', source: join(root, 'taichu-info-api') }],
+        enter: true,
+      }),
+      created.res,
+    )
+    const payload = JSON.parse(created.read()) as {
+      ok: boolean
+      value: { feature: string; repos: Array<{ status: string; name: string }>; entered: string }
+    }
+    assert.equal(payload.ok, true, created.read().slice(0, 200))
+    assert.equal(payload.value.feature, 'feat-ui')
+    assert.deepEqual(payload.value.repos.map(repo => repo.status), ['created', 'created'])
+    const firstWorktree = await canonicalPath(join(root, 'feat-ui', 'taichu-info'))
+    assert.equal(payload.value.entered, firstWorktree)
+    assert.equal(built.cwd(), firstWorktree)
+
+    const bound = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/feature-workbench/settings-api/bind?sessionId=s1', { path: join(root, 'feat-ui') }),
+      bound.res,
+    )
+    const boundPayload = JSON.parse(bound.read()) as { ok: boolean; value: { cwd: string; boundFeature: string } }
+    assert.equal(boundPayload.ok, true, bound.read().slice(0, 200))
+    assert.equal(boundPayload.value.boundFeature, 'feat-ui')
+    assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-ui')))
+  })
+
   test('recognizes Gitee and local remotes when deriving names', () => {
     assert.equal(isRemoteSource('https://gitee.com/acme/taichu-info.git'), true)
     assert.equal(isRemoteSource('git@gitee.com:acme/taichu-info.git'), true)

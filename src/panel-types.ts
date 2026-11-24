@@ -144,3 +144,12 @@ export interface SettingsSnapshot {
   /** One status per configured Gitee instance. */
   tokens: GiteeTokenStatus[]
 }
+
+
+/** A main checkout directly under the project root, offered by the create form. */
+export interface LocalRepository {
+  name: string
+  path: string
+  /** `origin` URL, or an empty string when the checkout has none. */
+  origin: string
+}

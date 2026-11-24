@@ -70,6 +70,8 @@ ai-platform/                        # Session 打开的项目目录
 插件在右侧栏注册一个「需求工作台」页签（也出现在右侧栏引导页的入口列表里）：
 
 - 树形展示：需求 → 仓库 → 分支 / PR / 文档（需求节点可折叠），不再平铺；
+- **右上「＋ 新建」**：勾选本地仓库或粘贴 git URL / 路径，填需求名与分支（留空自动 `feat/<需求>`），可选「创建后进入」——不经过 Agent 就能建工作区；
+- 每个仓库行右侧的 **「绑定」**：把本会话工作目录切到该工作树，面板即切到「本会话工作区」；
 - 文档按用途分组（PRD / 设计 / PR <号> 的 review、QA / Bug / 笔记），点开即在面板内读正文，可复制相对路径；
 - 单独一栏列出仍直接躺在项目根目录的 **遗留工作树**，提示用 `feature_worktree_migrate` 批量迁移（或 `feature_worktree_adopt` 单个收编）；
 - 右上角「刷新」重新扫描（Host 侧默认缓存 10 秒，工具改动后自动失效）。
@@ -145,7 +147,7 @@ token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到
 ```bash
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 24 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物
+pnpm test             # 25 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由（需在 DSH shell 内运行）
 ```
 

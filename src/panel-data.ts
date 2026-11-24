@@ -5,13 +5,13 @@
  * conventions the tools use decide what appears here.
  */
 
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { canonicalPath, isDirectory } from './git.js'
+import { canonicalPath, git, isDirectory, repositoryRoot } from './git.js'
 import { requireFeatureName } from './layout.js'
 import type { DocKind } from './layout.js'
-import type { PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
+import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
 import { scanProject } from './workspaces.js'
 
 /** Largest document the panel serves to the browser. */
@@ -158,4 +158,46 @@ export async function readPanelDocument(
   const buffer = await readFile(canonicalTarget)
   const text = buffer.subarray(0, truncated ? MAX_DOCUMENT_BYTES : buffer.length).toString('utf8')
   return { path: normalized.split(sep).join('/'), text, bytes: info.size, truncated }
+}
+
+/**
+ * List the main checkouts directly under the project root.
+ *
+ * These are what the create form offers; feature directories are excluded
+ * because they hold worktrees, not primary checkouts.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param options - cancellation and timeout.
+ * @returns repositories sorted by name.
+ */
+export async function listLocalRepositories(
+  root: string,
+  settings: WorkbenchSettings,
+  options: { signal?: AbortSignal } = {},
+): Promise<LocalRepository[]> {
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const repositories: LocalRepository[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const directory = join(root, entry.name)
+    if (await repositoryRoot(directory, { signal: options.signal, timeoutMs: settings.gitTimeoutMs }) !== await canonicalPath(directory)) {
+      continue
+    }
+    const remote = await git(['-C', directory, 'remote', 'get-url', 'origin'], {
+      signal: options.signal,
+      timeoutMs: settings.gitTimeoutMs,
+      allowFailure: true,
+    })
+    repositories.push({
+      name: entry.name,
+      path: directory,
+      origin: remote.ok ? remote.stdout.trim() : '',
+    })
+  }
+  return repositories.sort((left, right) => left.name.localeCompare(right.name))
 }

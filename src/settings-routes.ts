@@ -8,9 +8,14 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
-import type { WorkbenchContext } from './dsh.js'
+import type { ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
-import { readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
+import { boundWorkspaceOf } from './bound.js'
+import { canonicalPath, isDirectory } from './git.js'
+import { isInside } from './git.js'
+import { listLocalRepositories } from './panel-data.js'
+import { createFeature } from './workspaces.js'
+import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
 import {
   readConfigSnapshot,
   removeToken,
@@ -49,6 +54,9 @@ export async function handleSettingsRequest(
   const owned = pathname === `${SETTINGS_API_PATH}/settings`
     || pathname === `${SETTINGS_API_PATH}/token`
     || pathname === `${SETTINGS_API_PATH}/pulls`
+    || pathname === `${SETTINGS_API_PATH}/repos`
+    || pathname === `${SETTINGS_API_PATH}/create`
+    || pathname === `${SETTINGS_API_PATH}/bind`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -84,6 +92,66 @@ export async function handleSettingsRequest(
         return true
       }
       writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/repos`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const root = await resolveRouteRoot(ctx, settings, sessionId)
+      writeJson(res, { ok: true, value: await listLocalRepositories(root, settings) })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/create`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await resolveRouteRoot(ctx, settings, sessionId)
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      const exec: ToolRunContext = {
+        signal: AbortSignal.timeout(600_000),
+        ...(agent === undefined ? {} : { agent }),
+      }
+      // Pin the resolved root: the create call may have no live agent to read
+      // the project directory from.
+      const scoped = { ...settings, root }
+      const result = await createFeature(ctx, scoped, exec, {
+        feature: typeof body.feature === 'string' ? body.feature : '',
+        repos: (Array.isArray(body.repos) ? body.repos : []) as never,
+      })
+      if (body.enter === true && agent !== undefined) {
+        const row = result.repos.find(item => item.status !== 'failed')
+        if (row !== undefined) result.entered = await ctx.workingDirectory.set(agent, row.path, exec.signal)
+      }
+      writeJson(res, { ok: true, value: result })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/bind`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await resolveRouteRoot(ctx, settings, sessionId)
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作目录')
+      const raw = typeof body.path === 'string' ? body.path : ''
+      if (raw === '') throw new Error('path 不能为空')
+      const target = await canonicalPath(raw)
+      const canonicalRoot = await canonicalPath(root)
+      if (!isInside(target, canonicalRoot)) throw new Error('目标路径不在项目目录内')
+      if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
+      const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
+      const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
+      writeJson(res, { ok: true, value: { cwd, boundFeature: bound?.feature ?? '' } })
       return true
     }
     if (method !== 'GET') {
