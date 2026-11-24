@@ -175,18 +175,25 @@ test('the panel renders and opens the create form', async () => {
     const repoCheckbox = repoLabel.querySelector('input[type="checkbox"]')
     repoCheckbox.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
+    // 开发分支：预填自动分支名；起始分支是可搜索下拉，只接受列表里的值。
     const branchInputs = [...container.querySelectorAll('input')]
-      .filter(input => input.placeholder?.startsWith('feat/'))
-    assert.ok(branchInputs.length > 0, 'branch picker opened for the selected repo')
-    const branchInput = branchInputs[0]
-    branchInput.focus()
-    branchInput.value = 'some-long'
-    branchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+      .filter(input => input.value?.startsWith('feat/'))
+    assert.ok(branchInputs.length > 0, '开发分支已预填自动分支名')
+    const baseButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('主干'))
+    assert.ok(baseButton !== undefined, '起始分支下拉存在')
+    baseButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
-    assert.match(container.textContent, /feat\/some-long-feature/u, 'filtered branch option shown')
-    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
-    assert.ok(option !== undefined, 'branch option present')
-    option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+    const search = [...container.querySelectorAll('input')]
+      .find(input => input.placeholder === '搜索分支…')
+    assert.ok(search !== undefined, '起始分支支持搜索')
+    search.value = 'long'
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    const option = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('feat/some-long-feature'))
+    assert.ok(option !== undefined, '过滤后的分支选项存在')
+    option.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))

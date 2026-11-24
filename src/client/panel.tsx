@@ -711,6 +711,127 @@ function BranchPicker(props: {
   )
 }
 
+/**
+ * Searchable dropdown that only commits a value from the list.
+ *
+ * The create form uses it for the base branch: typing filters, but blur never
+ * writes a half-typed name back (that used to leave the form in a broken state).
+ */
+function SearchSelect(props: {
+  value: string
+  options: BranchOption[]
+  placeholder: string
+  disabled?: boolean
+  onChange: (value: string) => void
+}): ReactNode {
+  const { value, options, placeholder, disabled = false, onChange } = props
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const chosen = options.find(option => option.value === value)
+  const filtered = options.filter(option => query === ''
+    || `${option.label} ${option.hint ?? ''}`.toLowerCase().includes(query.toLowerCase()))
+  return (
+    <div style={{ position: 'relative', display: 'grid', gap: 4 }}>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          setQuery('')
+          setOpen(current => !current)
+        }}
+        style={{
+          ...INPUT,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          textAlign: 'left',
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled ? 0.6 : 1,
+        }}
+      >
+        <span style={{ fontFamily: MONO, fontSize: 11.5, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {chosen?.label ?? (value === '' ? placeholder : value)}
+        </span>
+        {chosen?.hint !== undefined && (
+          <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>{chosen.hint}</span>
+        )}
+        <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>▾</span>
+      </button>
+      {open && (
+        <div style={{
+          position: 'absolute',
+          zIndex: 20,
+          top: '100%',
+          left: 0,
+          right: 0,
+          marginTop: 4,
+          display: 'grid',
+          gap: 2,
+          background: TOKEN.surface,
+          border: `1px solid ${TOKEN.border}`,
+          borderRadius: 6,
+          padding: 4,
+          boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+        }}>
+          <input
+            autoFocus
+            type="text"
+            value={query}
+            placeholder="搜索分支…"
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setOpen(false)
+              if (event.key === 'Enter' && filtered.length > 0) {
+                event.preventDefault()
+                onChange(filtered[0].value)
+                setOpen(false)
+              }
+            }}
+            style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
+          />
+          <div style={{ maxHeight: 190, overflow: 'auto', display: 'grid', gap: 1 }}>
+            {filtered.length === 0 && (
+              <div style={{ color: TOKEN.muted, fontSize: 10.5, padding: '2px 6px' }}>没有匹配的分支</div>
+            )}
+            {filtered.slice(0, 300).map(option => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => {
+                  onChange(option.value)
+                  setOpen(false)
+                }}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'baseline',
+                  gap: 8,
+                  appearance: 'none',
+                  border: 'none',
+                  borderRadius: 4,
+                  background: option.value === value ? TOKEN.hover : 'transparent',
+                  color: TOKEN.text,
+                  padding: '3px 6px',
+                  fontSize: 11.5,
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                }}
+              >
+                <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {option.label}
+                </span>
+                {option.hint !== undefined && (
+                  <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>{option.hint}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Small label above a compact form control. */
 function FormLabel(props: { text: string, hint?: string, children: ReactNode }): ReactNode {
   const { text, hint, children } = props
@@ -1015,27 +1136,28 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     {index > 0 ? '移除这条' : '取消选择'}
                   </button>
                 </div>
-                <FormLabel text="分支" hint={branch === '' ? '留空 = 自动新建' : '使用已有分支'}>
-                  <BranchPicker
-                    value={branch}
-                    options={branchOptions(repo)}
-                    placeholder={autoBranch}
-                    onChange={value => setBranches(current => ({ ...current, [key]: value }))}
+                <FormLabel
+                  text="开发分支"
+                  hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '复用已有分支' : '新建分支'}
+                >
+                  <input
+                    type="text"
+                    value={branch === '' ? autoBranch : branch}
+                    onChange={event => {
+                      const next = event.target.value.trim()
+                      setBranches(current => ({ ...current, [key]: next === autoBranch ? '' : event.target.value }))
+                    }}
+                    style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', fontFamily: MONO }}
                   />
                 </FormLabel>
-                {branch === '' && (
-                  <FormLabel text="起始分支" hint="新分支从这拉">
-                    <select
+                {!((repo.branches ?? []).includes(branch) && branch !== '') && (
+                  <FormLabel text="起始分支" hint="新分支从这拉；支持搜索">
+                    <SearchSelect
                       value={bases[key] ?? baseOf(repo)}
-                      onChange={event => setBases(current => ({ ...current, [key]: event.target.value }))}
-                      style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
-                    >
-                      {baseOptions(repo).map(option => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}{option.hint === undefined ? '' : `（${option.hint}）`}
-                        </option>
-                      ))}
-                    </select>
+                      options={baseOptions(repo)}
+                      placeholder="选择起始分支"
+                      onChange={value => setBases(current => ({ ...current, [key]: value }))}
+                    />
                   </FormLabel>
                 )}
                 {index === count - 1 && (
