@@ -147,7 +147,7 @@ token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到
 ```bash
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 25 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物
+pnpm test             # 26 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加一个在 jsdom 里真实渲染面板（点文档、点新建）的用例
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由（需在 DSH shell 内运行）
 ```
 

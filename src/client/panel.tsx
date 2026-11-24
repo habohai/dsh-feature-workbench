@@ -545,6 +545,16 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
   const [error, setError] = useState<string>()
   const [view, setView] = useState<{ feature: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
+  const [othersOpen, setOthersOpen] = useState(true)
+  // Derived before the hooks below so the effect can depend on it; every hook
+  // must stay above the early returns, otherwise opening the create form or a
+  // document renders fewer hooks than the previous render.
+  const boundName = snapshot?.boundFeature ?? ''
+  useEffect(() => {
+    // A bound Session starts with the project list folded away; an unbound one
+    // sees every feature, since it has nothing of its own to look at.
+    setOthersOpen(boundName === '')
+  }, [boundName])
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
@@ -617,15 +627,8 @@ export function PanelBody({ ctx }: { ctx: ClientContext }) {
 
   const features = snapshot?.features ?? []
   const legacy = snapshot?.legacy ?? []
-  const boundName = snapshot?.boundFeature ?? ''
   const bound = features.find(feature => feature.name === boundName)
   const others = features.filter(feature => feature.name !== boundName)
-  const [othersOpen, setOthersOpen] = useState(true)
-  useEffect(() => {
-    // A bound Session starts with the project list folded away; an unbound one
-    // sees every feature, since it has nothing of its own to look at.
-    setOthersOpen(boundName === '')
-  }, [boundName])
   const pullsOf = (feature: PanelFeature): PanelFeaturePulls | undefined =>
     pulls?.features.find(candidate => candidate.feature === feature.name)
   return (
