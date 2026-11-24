@@ -1538,7 +1538,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 
   const loadPulls = useCallback(async (refresh: boolean) => {
     try {
-      setPulls(await fetchPulls(sessionId, refresh))
+      setPulls(await fetchPulls(sessionId, refresh, { scope: mode === 'session' ? 'session' : 'project' }))
     } catch {
       // The PR column is optional: a missing Gitee token or endpoint must not
       // replace the local view, which remains fully usable.

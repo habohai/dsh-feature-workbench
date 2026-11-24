@@ -16,8 +16,17 @@ import { git } from './git.js'
 import { scanProjectCached } from './panel-data.js'
 import { mapLimit } from './async.js'
 
-/** How long one Gitee scan is reused. */
+/** Fresh window: returned without any network work. */
 const CACHE_TTL_MS = 30_000
+
+/** Stale window: returned immediately while a refresh runs in the background. */
+const STALE_TTL_MS = 5 * 60_000
+
+/** How many repositories are queried concurrently. */
+const MAX_PARALLEL = 8
+
+/** Per-request network deadline; a slow instance should not hold the panel. */
+const REQUEST_TIMEOUT_MS = 3_500
 
 /** Upper bound on repositories queried per scan. */
 const MAX_REPOS = 20
@@ -30,13 +39,21 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>()
 
+/** Refreshes already running in the background, keyed like the cache. */
+const refreshing = new Set<string>()
+
 /**
  * Forget cached Gitee scans.
  * @param root - project root, or every root when omitted.
  */
 export function invalidatePulls(root?: string): void {
-  if (root === undefined) cache.clear()
-  else cache.delete(root)
+  if (root === undefined) {
+    cache.clear()
+    refreshing.clear()
+    return
+  }
+  for (const key of [...cache.keys()]) if (key === root || key.startsWith(`${root}|`)) cache.delete(key)
+  for (const key of [...refreshing]) if (key === root || key.startsWith(`${root}|`)) refreshing.delete(key)
 }
 
 /**
@@ -79,12 +96,48 @@ async function resolveTokenRef(ctx: WorkbenchContext, ref: string): Promise<stri
 export async function collectPulls(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
-  options: { root: string; refresh?: boolean; signal?: AbortSignal; fetchImpl?: FetchLike },
+  options: {
+    root: string
+    refresh?: boolean
+    signal?: AbortSignal
+    fetchImpl?: FetchLike
+    /** `session` limits the query to the bound Workspace; `project` covers all. */
+    scope?: 'session' | 'project'
+    /** Feature to query when scope is `session`. */
+    onlyFeature?: string
+  },
 ): Promise<PanelPulls> {
-  const cached = cache.get(options.root)
-  if (options.refresh !== true && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) {
-    return cached.value
+  const key = `${options.root}|${options.scope ?? 'project'}|${options.onlyFeature ?? ''}`
+  const cached = cache.get(key)
+  const age = cached === undefined ? Number.POSITIVE_INFINITY : Date.now() - cached.at
+  if (cached !== undefined && options.refresh !== true) {
+    if (age < CACHE_TTL_MS) return cached.value
+    if (age < STALE_TTL_MS) {
+      // Stale-while-revalidate: show the previous states now, refresh behind it.
+      if (!refreshing.has(key)) {
+        refreshing.add(key)
+        void buildPulls(ctx, settings, key, options).catch(() => undefined).finally(() => refreshing.delete(key))
+      }
+      return cached.value
+    }
   }
+  return buildPulls(ctx, settings, key, options)
+}
+
+/**
+ * Build one pull snapshot and cache it.
+ * @param ctx - plugin context.
+ * @param settings - normalized settings.
+ * @param key - cache key.
+ * @param options - scan options.
+ * @returns the fresh snapshot.
+ */
+async function buildPulls(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  key: string,
+  options: { root: string; refresh?: boolean; signal?: AbortSignal; fetchImpl?: FetchLike; scope?: 'session' | 'project'; onlyFeature?: string },
+): Promise<PanelPulls> {
   const scan = await scanProjectCached(options.root, settings, {
     includeStatus: false,
     includeLegacy: false,
@@ -106,16 +159,19 @@ export async function collectPulls(
 
   // One row per repository, fetched concurrently: sequential network calls made
   // the PR column take many seconds on a slow instance.
+  const scoped = options.onlyFeature === undefined
+    ? scan.features.slice(0, 10)
+    : scan.features.filter(feature => feature.name === options.onlyFeature)
   const jobs: Array<{ featureIndex: number, repo: { name: string, path: string, branch: string } }> = []
-  for (const [featureIndex, feature] of scan.features.slice(0, 10).entries()) {
+  for (const [featureIndex, feature] of scoped.entries()) {
     for (const repo of feature.repos) {
       if (jobs.length >= MAX_REPOS) break
       jobs.push({ featureIndex, repo: { name: repo.name, path: repo.path, branch: repo.branch } })
     }
   }
-  const truncated = jobs.length >= MAX_REPOS && scan.features.reduce((sum, feature) => sum + feature.repos.length, 0) > MAX_REPOS
+  const truncated = jobs.length >= MAX_REPOS && scoped.reduce((sum, feature) => sum + feature.repos.length, 0) > MAX_REPOS
 
-  const rows = await mapLimit(jobs, 4, async (job): Promise<PanelRepoPulls> => {
+  const rows = await mapLimit(jobs, MAX_PARALLEL, async (job): Promise<PanelRepoPulls> => {
     const repo = job.repo
     const remote = await git(['-C', repo.path, 'remote', 'get-url', 'origin'], {
       signal: options.signal,
@@ -158,7 +214,7 @@ export async function collectPulls(
       token,
       fetchImpl: options.fetchImpl,
       signal: options.signal,
-      timeoutMs: 6_000,
+      timeoutMs: REQUEST_TIMEOUT_MS,
     }
     const result = isGithub ? await listGithubPulls(request) : await listBranchPulls(request)
     const row: PanelRepoPulls = {
@@ -172,7 +228,7 @@ export async function collectPulls(
     return row
   })
 
-  const features: PanelPulls['features'] = scan.features.slice(0, 10).map((feature, featureIndex) => ({
+  const features: PanelPulls['features'] = scoped.map((feature, featureIndex) => ({
     feature: feature.name,
     repos: rows.filter((_row, index) => jobs[index]?.featureIndex === featureIndex),
   }))
@@ -183,6 +239,6 @@ export async function collectPulls(
     notes,
     scannedAt: new Date().toISOString(),
   }
-  cache.set(options.root, { at: Date.now(), value })
+  cache.set(key, { at: Date.now(), value })
   return value
 }

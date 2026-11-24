@@ -1225,6 +1225,50 @@ describe('releasing a branch from the main checkout', () => {
   })
 })
 
+describe('pull query scope', () => {
+  test('session scope only queries the bound Workspace', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repoA = await initRepo(join(root, 'taichu-info'))
+    const repoB = await initRepo(join(root, 'taichu-web'))
+    await run('git', ['remote', 'add', 'origin', 'git@gitee.com:acme/taichu-info.git'], { cwd: repoA })
+    await run('git', ['remote', 'add', 'origin', 'git@gitee.com:acme/taichu-web.git'], { cwd: repoB })
+    const built = install(root, {})
+    await call(built, 'workspace_create', { feature: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { feature: 'feat-b', repos: [{ name: 'taichu-web' }] }, root)
+    await storeToken(built.ctx, 'gitee.com', 'gitee_test', ['gitee.com'], ['github.com'])
+
+    let calls = 0
+    const fetchImpl = async () => {
+      calls += 1
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [{ number: 1, title: 'pr', state: 'open', head: { ref: 'feat/a' }, html_url: '', updated_at: '' }]
+        },
+      }
+    }
+    const scoped = await collectPulls(built.ctx, normalizeConfig({}), {
+      root,
+      refresh: true,
+      fetchImpl: fetchImpl as never,
+      scope: 'session',
+      onlyFeature: 'feat-a',
+    })
+    assert.deepEqual(scoped.features.map(feature => feature.feature), ['feat-a'])
+    assert.equal(calls, 1)
+
+    const project = await collectPulls(built.ctx, normalizeConfig({}), {
+      root,
+      refresh: true,
+      fetchImpl: fetchImpl as never,
+      scope: 'project',
+    })
+    assert.deepEqual(project.features.map(feature => feature.feature).sort(), ['feat-a', 'feat-b'])
+    assert.equal(calls, 3)
+  })
+})
+
 describe('bindings cache migration', () => {
   test('normalizes old entries and drops vanished projects', { timeout: 60_000 }, async () => {
     const root = await tempProject()

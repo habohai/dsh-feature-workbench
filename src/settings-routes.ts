@@ -420,9 +420,24 @@ export async function handleSettingsRequest(
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
     const refresh = url.searchParams.get('refresh') === '1'
+    // The session tab only needs the bound Workspace; asking for the whole
+    // project made every open wait on unrelated repositories.
+    const scope = url.searchParams.get('scope') === 'session' ? 'session' : 'project'
+    let onlyFeature: string | undefined
+    if (scope === 'session' && sessionId !== '') {
+      const session = optionalService(() => ctx.sessions)?.get(sessionId)
+      const bound = await boundWorkspaceOf(ctx, await canonicalPath(root), session)
+      onlyFeature = bound?.feature
+    }
     writeJson(res, {
       ok: true,
-      value: await collectPulls(ctx, settings, { root, refresh, fetchImpl: options.fetchImpl }),
+      value: await collectPulls(ctx, settings, {
+        root,
+        refresh,
+        fetchImpl: options.fetchImpl,
+        scope,
+        ...(onlyFeature === undefined ? {} : { onlyFeature }),
+      }),
     })
   } catch (error) {
     writeJson(res, { ok: false, error: error instanceof Error ? error.message : String(error) })

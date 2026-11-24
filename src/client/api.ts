@@ -148,8 +148,16 @@ export function clearGiteeToken(host: string): Promise<GiteeTokenStatus> {
  * @param refresh - whether the Host should bypass its cache.
  * @returns per-feature pull lists and the token state.
  */
-export function fetchPulls(sessionId: string | undefined, refresh: boolean): Promise<PanelPulls> {
-  return callSettings<PanelPulls>('GET', `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}`)
+export function fetchPulls(
+  sessionId: string | undefined,
+  refresh: boolean,
+  options: { scope?: 'session' | 'project' } = {},
+): Promise<PanelPulls> {
+  const scope = options.scope === 'session' ? '&scope=session' : ''
+  return callSettings<PanelPulls>(
+    'GET',
+    `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${scope}`,
+  )
 }
 
 
