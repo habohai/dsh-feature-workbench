@@ -10,6 +10,7 @@ import type { WorkbenchSettings } from './config.js'
 import type { WorkbenchContext } from './dsh.js'
 import type { PanelPulls, PanelRepoPulls } from './panel-types.js'
 import { listBranchPulls, parseGiteeRemote, tokenRefForHost } from './gitee.js'
+import { githubTokenRef, listGithubPulls } from './github.js'
 import type { FetchLike } from './gitee.js'
 import { git } from './git.js'
 import { scanProject } from './workspaces.js'
@@ -56,11 +57,11 @@ function optional<T>(read: () => T): T | undefined {
  * @param host - instance host.
  * @returns the token value, or undefined when none is configured.
  */
-async function resolveToken(ctx: WorkbenchContext, host: string): Promise<string | undefined> {
+async function resolveTokenRef(ctx: WorkbenchContext, ref: string): Promise<string | undefined> {
   const credentials = optional(() => ctx.credentials)
   if (credentials === undefined) return undefined
   try {
-    const resolved = await credentials.resolve(tokenRefForHost(host))
+    const resolved = await credentials.resolve(ref)
     return resolved?.value === undefined || resolved.value === '' ? undefined : resolved.value
   } catch {
     return undefined
@@ -85,11 +86,17 @@ export async function collectPulls(
   }
   const scan = await scanProject(options.root, settings, { signal: options.signal })
   const notes: string[] = []
-  const tokens = new Map<string, string | undefined>()
-  for (const host of settings.giteeHosts) tokens.set(host, await resolveToken(ctx, host))
-  if (tokens.size === 0) notes.push('未配置 Gitee 实例：在设置里填写实例域名后 PR 列才可用')
-  else if ([...tokens.values()].every(value => value === undefined)) {
+  const giteeTokens = new Map<string, string | undefined>()
+  for (const host of settings.giteeHosts) giteeTokens.set(host, await resolveTokenRef(ctx, tokenRefForHost(host)))
+  const githubTokens = new Map<string, string | undefined>()
+  for (const host of settings.githubHosts) githubTokens.set(host, await resolveTokenRef(ctx, githubTokenRef(host)))
+  if (giteeTokens.size === 0 && githubTokens.size === 0) {
+    notes.push('未配置 PR 实例：在设置里填写 Gitee / GitHub 实例域名后 PR 列才可用')
+  } else if (giteeTokens.size > 0 && [...giteeTokens.values()].every(value => value === undefined)) {
     notes.push(`未配置 Gitee token：在设置里为 ${settings.giteeHosts.join('、')} 填入 token 后 PR 列才可用`)
+  }
+  if (githubTokens.size > 0 && [...githubTokens.values()].every(value => value === undefined)) {
+    notes.push('未配置 GitHub token：在设置里为 GitHub 实例填 token 后，GitHub 仓库的 PR 才可查询')
   }
   let budget = MAX_REPOS
   let truncated = false
@@ -120,32 +127,43 @@ export async function collectPulls(
         continue
       }
       const ownerRepo = `${parsed.owner}/${parsed.repo}`
-      if (!settings.giteeHosts.includes(parsed.host)) {
+      const isGithub = settings.githubHosts.includes(parsed.host)
+      const isGitee = settings.giteeHosts.includes(parsed.host)
+      if (!isGithub && !isGitee) {
         repos.push({
           repo: repo.name,
           host: parsed.host,
           ownerRepo,
           branch: repo.branch,
           pulls: [],
-          error: `${parsed.host} 不在 Gitee 实例列表里`,
+          error: `${parsed.host} 不在 PR 实例列表里（Gitee 或 GitHub）`,
         })
         continue
       }
-      const token = tokens.get(parsed.host)
+      const token = isGithub ? githubTokens.get(parsed.host) : giteeTokens.get(parsed.host)
       if (token === undefined) {
         // The project-level note explains the missing token; repeating it per
         // repository would bury the useful rows.
         repos.push({ repo: repo.name, host: parsed.host, ownerRepo, branch: repo.branch, pulls: [] })
         continue
       }
-      const result = await listBranchPulls({
-        repository: parsed,
-        branch: repo.branch,
-        token,
-        fetchImpl: options.fetchImpl,
-        signal: options.signal,
-        timeoutMs: 8_000,
-      })
+      const result = isGithub
+        ? await listGithubPulls({
+          repository: parsed,
+          branch: repo.branch,
+          token,
+          fetchImpl: options.fetchImpl,
+          signal: options.signal,
+          timeoutMs: 8_000,
+        })
+        : await listBranchPulls({
+          repository: parsed,
+          branch: repo.branch,
+          token,
+          fetchImpl: options.fetchImpl,
+          signal: options.signal,
+          timeoutMs: 8_000,
+        })
       const row: PanelRepoPulls = {
         repo: repo.name,
         host: parsed.host,
@@ -161,7 +179,7 @@ export async function collectPulls(
   }
   if (truncated) notes.push(`PR 查询已达到 ${MAX_REPOS} 个仓库上限，其余未查询`)
   const value: PanelPulls = {
-    tokenConfigured: [...tokens.values()].some(value => value !== undefined),
+    tokenConfigured: [...giteeTokens.values(), ...githubTokens.values()].some(value => value !== undefined),
     features,
     notes,
     scannedAt: new Date().toISOString(),

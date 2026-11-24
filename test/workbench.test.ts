@@ -18,6 +18,9 @@ import { normalizeConfig } from '../src/config.js'
 import type { AgentLike, ToolDefinitionLike, ToolRunContext, WorkbenchContext } from '../src/dsh.js'
 import type { ConfigEditorServiceLike, CredentialsServiceLike } from '../src/dsh.js'
 import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
+import { githubApiBase, githubTokenRef, listGithubPulls, summarizeGithubPull } from '../src/github.js'
+import { collectPulls } from '../src/pulls.js'
+import { storeToken } from '../src/settings-store.js'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
@@ -680,7 +683,7 @@ describe('gitee and settings', () => {
     assert.equal(snapshot.ok, true)
     assert.equal(snapshot.value.config.branchPrefix, 'feat')
     assert.deepEqual(snapshot.value.config.giteeHosts, ['gitee.com'])
-    assert.deepEqual(snapshot.value.tokens.map(token => [token.host, token.configured]), [['gitee.com', false]])
+    assert.deepEqual(snapshot.value.tokens.map(token => [token.host, token.configured]), [['gitee.com', false], ['github.com', false]])
 
     const second = fakeResponse()
     await handleSettingsRequest(
@@ -1198,6 +1201,105 @@ describe('releasing a branch from the main checkout', () => {
     }, root)
     assert.equal(created.ok, false)
     assert.match(created.repos[0].error, /另一个工作树/u)
+  })
+})
+
+describe('github pull requests', () => {
+  test('summarizes a GitHub pull and marks merged ones', () => {
+    const open = summarizeGithubPull({
+      number: 12,
+      title: 'feat: work',
+      state: 'open',
+      merged_at: null,
+      html_url: 'https://github.com/o/r/pull/12',
+      updated_at: '2026-01-02T00:00:00Z',
+      head: { ref: 'feat/work' },
+    }, 'feat/work')
+    assert.equal(open?.state, 'open')
+    assert.equal(open?.number, 12)
+
+    const merged = summarizeGithubPull({
+      number: 13,
+      title: 'feat: merged',
+      state: 'closed',
+      merged_at: '2026-01-03T00:00:00Z',
+      html_url: 'https://github.com/o/r/pull/13',
+      updated_at: '2026-01-03T00:00:00Z',
+      head: { ref: 'feat/work' },
+    }, 'feat/work')
+    assert.equal(merged?.state, 'merged')
+
+    assert.equal(summarizeGithubPull({ number: 14, head: { ref: 'other' } }, 'feat/work'), undefined)
+  })
+
+  test('queries api.github.com with a bearer token', async () => {
+    const calls: Array<{ url: string, headers: Record<string, string> }> = []
+    const fetchImpl = async (url: string, init: { headers: Record<string, string> }) => {
+      calls.push({ url, headers: init.headers })
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [{
+            number: 7,
+            title: 'feat: github',
+            state: 'open',
+            merged_at: null,
+            html_url: 'https://github.com/acme/taichu-web/pull/7',
+            updated_at: '2026-01-02T00:00:00Z',
+            head: { ref: 'feat/github' },
+          }]
+        },
+      }
+    }
+    const result = await listGithubPulls({
+      repository: { host: 'github.com', owner: 'acme', repo: 'taichu-web' },
+      branch: 'feat/github',
+      token: 'ghp_test',
+      fetchImpl: fetchImpl as never,
+    })
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.pulls.map(pull => pull.number), [7])
+    assert.match(calls[0].url, /^https:\/\/api\.github\.com\/repos\/acme\/taichu-web\/pulls/u)
+    assert.equal(calls[0].headers.authorization, 'Bearer ghp_test')
+    assert.equal(githubApiBase('github.com'), 'https://api.github.com')
+    assert.equal(githubTokenRef('github.com'), 'GITHUB_TOKEN')
+  })
+
+  test('collects GitHub pulls when a github token is configured', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-web'))
+    await run('git', ['remote', 'add', 'origin', 'git@github.com:acme/taichu-web.git'], { cwd: repo })
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-gh', repos: [{ name: 'taichu-web' }] }, root)
+    await storeToken(built.ctx, 'github.com', 'ghp_test', ['gitee.com'], ['github.com'])
+
+    const fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return [{
+          number: 9,
+          title: 'feat: github work',
+          state: 'open',
+          merged_at: null,
+          html_url: 'https://github.com/acme/taichu-web/pull/9',
+          updated_at: '2026-01-02T00:00:00Z',
+          head: { ref: 'feat/gh' },
+        }]
+      },
+    })
+    const pulls = await collectPulls(built.ctx, normalizeConfig({}), {
+      root,
+      refresh: true,
+      fetchImpl: fetchImpl as never,
+    })
+    const row = pulls.features.flatMap(feature => feature.repos).find(entry => entry.repo === 'taichu-web')
+    assert.ok(row !== undefined)
+    assert.equal(row.host, 'github.com')
+    assert.deepEqual(row.pulls.map(pull => pull.number), [9])
+    assert.equal(pulls.tokenConfigured, true)
   })
 })
 

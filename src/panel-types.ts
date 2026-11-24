@@ -130,6 +130,8 @@ export interface WorkbenchConfigValues {
   gitTimeoutMs: number
   /** Gitee instances (host names) whose remotes get a PR column. */
   giteeHosts: string[]
+  /** GitHub instances (host names) whose remotes get a PR column. */
+  githubHosts: string[]
 }
 
 /** Credential status the settings page can show without the value. */

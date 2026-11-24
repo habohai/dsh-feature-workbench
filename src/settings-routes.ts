@@ -154,6 +154,7 @@ export async function handleSettingsRequest(
     if (pathname === `${SETTINGS_API_PATH}/token`) {
       const snapshot = await readConfigSnapshot(ctx)
       const hosts = snapshot.config.giteeHosts
+      const githubHosts = snapshot.config.githubHosts
       if (method === 'GET') {
         writeJson(res, { ok: true, value: snapshot.tokens })
         return true
@@ -162,12 +163,12 @@ export async function handleSettingsRequest(
         const body = await readJsonBody(req)
         const host = typeof body.host === 'string' ? body.host.trim().toLowerCase() : ''
         const token = typeof body.token === 'string' ? body.token : ''
-        writeJson(res, { ok: true, value: await storeToken(ctx, host, token, hosts) })
+        writeJson(res, { ok: true, value: await storeToken(ctx, host, token, hosts, githubHosts) })
         return true
       }
       if (method === 'DELETE') {
         const host = (url.searchParams.get('host') ?? '').trim().toLowerCase()
-        writeJson(res, { ok: true, value: await removeToken(ctx, host, hosts) })
+        writeJson(res, { ok: true, value: await removeToken(ctx, host, hosts, githubHosts) })
         return true
       }
       writeJson(res, { ok: false, error: `不支持的方法 ${method}` })

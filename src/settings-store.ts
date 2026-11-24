@@ -11,6 +11,7 @@ import { DEFAULTS, normalizeConfig, normalizeHosts } from './config.js'
 import type { WorkbenchSettings } from './config.js'
 import type { CredentialsServiceLike, WorkbenchContext } from './dsh.js'
 import { tokenRefForHost } from './gitee.js'
+import { githubTokenRef } from './github.js'
 import type { GiteeTokenStatus, SettingsSnapshot, WorkbenchConfigValues } from './panel-types.js'
 import { invalidatePanel } from './panel-data.js'
 import { invalidatePulls } from './pulls.js'
@@ -32,6 +33,7 @@ function toValues(settings: WorkbenchSettings): WorkbenchConfigValues {
     autoEnter: settings.autoEnter,
     gitTimeoutMs: settings.gitTimeoutMs,
     giteeHosts: [...settings.giteeHosts],
+    githubHosts: [...settings.githubHosts],
   }
 }
 
@@ -49,12 +51,26 @@ function credentialsOf(ctx: WorkbenchContext): CredentialsServiceLike | undefine
 }
 
 /**
- * Describe the token of one Gitee instance.
+ * Credential reference of one PR instance.
+ * @param host - instance host.
+ * @param githubHosts - configured GitHub hosts.
+ * @returns the credential reference.
+ */
+function refFor(host: string, githubHosts: readonly string[]): string {
+  return githubHosts.includes(host) ? githubTokenRef(host) : tokenRefForHost(host)
+}
+
+/**
+ * Describe the token of one PR instance.
  * @param ctx - plugin context.
  * @param host - instance host.
  * @returns status without the value.
  */
-export async function readTokenStatus(ctx: WorkbenchContext, host: string): Promise<GiteeTokenStatus> {
+export async function readTokenStatus(
+  ctx: WorkbenchContext,
+  host: string,
+  ref = tokenRefForHost(host),
+): Promise<GiteeTokenStatus> {
   const credentials = credentialsOf(ctx)
   if (credentials === undefined) return { host, configured: false, writable: false }
   try {
@@ -78,8 +94,12 @@ export async function readTokenStatus(ctx: WorkbenchContext, host: string): Prom
  * @param hosts - configured hosts.
  * @returns one status per host, in configuration order.
  */
-export function readTokenStatuses(ctx: WorkbenchContext, hosts: readonly string[]): Promise<GiteeTokenStatus[]> {
-  return Promise.all(hosts.map(host => readTokenStatus(ctx, host)))
+export function readTokenStatuses(
+  ctx: WorkbenchContext,
+  hosts: readonly string[],
+  githubHosts: readonly string[] = [],
+): Promise<GiteeTokenStatus[]> {
+  return Promise.all(hosts.map(host => readTokenStatus(ctx, host, refFor(host, githubHosts))))
 }
 
 /**
@@ -96,14 +116,18 @@ export async function storeToken(
   host: string,
   token: string,
   hosts: readonly string[],
+  githubHosts: readonly string[] = [],
 ): Promise<GiteeTokenStatus> {
   const credentials = credentialsOf(ctx)
   if (credentials === undefined) throw new Error('当前 profile 没有凭据服务，无法保存 token')
-  if (!hosts.includes(host)) throw new Error(`${host} 不在 Gitee 实例列表里；先添加实例再保存 token`)
+  if (!hosts.includes(host) && !githubHosts.includes(host)) {
+    throw new Error(`${host} 不在 PR 实例列表里；先添加实例再保存 token`)
+  }
   const value = token.trim()
   if (value === '') throw new Error('token 不能为空')
-  await credentials.set(tokenRefForHost(host), value)
-  return readTokenStatus(ctx, host)
+  const ref = refFor(host, githubHosts)
+  await credentials.set(ref, value)
+  return readTokenStatus(ctx, host, ref)
 }
 
 /**
@@ -118,12 +142,14 @@ export async function removeToken(
   ctx: WorkbenchContext,
   host: string,
   hosts: readonly string[],
+  githubHosts: readonly string[] = [],
 ): Promise<GiteeTokenStatus> {
   const credentials = credentialsOf(ctx)
   if (credentials === undefined) throw new Error('当前 profile 没有凭据服务，无法清除 token')
-  if (!hosts.includes(host)) throw new Error(`${host} 不在 Gitee 实例列表里`)
-  await credentials.unset(tokenRefForHost(host))
-  return readTokenStatus(ctx, host)
+  if (!hosts.includes(host) && !githubHosts.includes(host)) throw new Error(`${host} 不在 PR 实例列表里`)
+  const ref = refFor(host, githubHosts)
+  await credentials.unset(ref)
+  return readTokenStatus(ctx, host, ref)
 }
 
 /**
@@ -144,7 +170,10 @@ export async function readConfigSnapshot(ctx: WorkbenchContext): Promise<Setting
     config: toValues(settings),
     defaults: toValues(normalizeConfig({})),
     overridden: Object.keys(row.override).length > 0,
-    tokens: await readTokenStatuses(ctx, settings.giteeHosts),
+    tokens: [
+      ...await readTokenStatuses(ctx, settings.giteeHosts, settings.giteeHosts),
+      ...await readTokenStatuses(ctx, settings.githubHosts, settings.githubHosts),
+    ],
   }
 }
 

@@ -9,6 +9,18 @@
 给每个需求一个目录：`<项目>/<需求>/<仓库>` 放各仓库自己的 Git 工作树，分支与仓库名保持不变；
 PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，排查问题时不用再翻会话记录。
 
+## PR 列：Gitee 与 GitHub
+
+面板按远端地址自动选 provider：
+
+| 远端 | API | token（存凭据，不入配置） |
+| --- | --- | --- |
+| `gitee.com` / 企业版 Gitee | `https://<host>/api/v5` | `GITEE_TOKEN`（多实例派生子名） |
+| `github.com` / GitHub Enterprise | `https://api.github.com` 或 `https://<host>/api/v3` | `GITHUB_TOKEN`（多实例派生子名） |
+
+在「设置 → Worktrees」里各填一个 host 列表，再为每个 host 填 token；GitHub 用 Personal Access Token（只读 `repo` 即可）。
+`github.com 不在 PR 实例列表里` 这类提示表示该 host 没有出现在两个列表中。
+
 ## 界面
 
 右侧栏有两个页签，职责分开：

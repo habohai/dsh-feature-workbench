@@ -197,6 +197,15 @@ function SettingsCardInner(): ReactNode {
           style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
         />
       ))}
+      {fieldRow('GitHub 实例', '一行一个域名；github.com 之外填 GitHub Enterprise 的域名', (
+        <textarea
+          rows={2}
+          value={values.githubHosts.join('\n')}
+          placeholder="github.com"
+          onChange={event => patch({ githubHosts: event.target.value.split('\n').map(line => line.trim()).filter(line => line !== '') })}
+          style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6 }}
+        />
+      ))}
       {fieldRow('Git 超时', '单条 git 命令的超时（毫秒）', (
         <input
           type="number"
@@ -238,9 +247,9 @@ function SettingsCardInner(): ReactNode {
       </div>
 
       <div style={{ borderTop: `1px solid ${TOKEN.border}`, margin: '12px 0', paddingTop: 10 }}>
-        <div style={{ fontSize: 12.5, marginBottom: 2 }}>Gitee token</div>
+        <div style={{ fontSize: 12.5, marginBottom: 2 }}>PR token（Gitee / GitHub）</div>
         <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 6 }}>
-          PR 列需要各实例的访问令牌（私有仓库必需）。token 保存在系统凭据存储里，不写入配置文件；
+          PR 列需要各实例的访问令牌（私有仓库必需；GitHub 用 Personal Access Token）。token 保存在系统凭据存储里，不写入配置文件；
           页面只显示状态，不回显值。私有化部署若用自签证书，设置环境变量
           <code style={{ fontFamily: MONO }}> NODE_EXTRA_CA_CERTS=/path/ca.pem</code> 后再重启应用。
         </div>

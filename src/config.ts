@@ -21,6 +21,8 @@ export interface WorkbenchSettings {
   gitTimeoutMs: number
   /** Gitee instances whose remotes get a PR column; `gitee.com` covers the SaaS instance. */
   giteeHosts: string[]
+  /** GitHub instances whose remotes get a PR column; `github.com` covers the SaaS instance. */
+  githubHosts: string[]
 }
 
 /** Defaults used when the loader row omits a field. */
@@ -32,6 +34,7 @@ export const DEFAULTS: Readonly<WorkbenchSettings> = Object.freeze({
   autoEnter: false,
   gitTimeoutMs: 120_000,
   giteeHosts: ['gitee.com'],
+  githubHosts: ['github.com'],
 })
 
 /** One Gitee instance host, optionally with a port and no scheme. */
@@ -43,15 +46,19 @@ const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/u
  * @returns lowercase hosts without duplicates; an empty array disables the PR column.
  * @throws when an entry is not a host name.
  */
-export function normalizeHosts(value: unknown): string[] {
-  if (value === undefined) return [...DEFAULTS.giteeHosts]
-  if (!Array.isArray(value)) throw new Error('feature-workbench: giteeHosts must be an array of host names')
+export function normalizeHosts(
+  value: unknown,
+  field = 'giteeHosts',
+  fallback: readonly string[] = DEFAULTS.giteeHosts,
+): string[] {
+  if (value === undefined) return [...fallback]
+  if (!Array.isArray(value)) throw new Error(`feature-workbench: ${field} must be an array of host names`)
   const hosts: string[] = []
   for (const entry of value) {
-    if (typeof entry !== 'string') throw new Error('feature-workbench: giteeHosts entries must be strings')
+    if (typeof entry !== 'string') throw new Error(`feature-workbench: ${field} entries must be strings`)
     const host = entry.trim().toLowerCase().replace(/^https?:\/\//u, '').replace(/\/+$/u, '')
     if (host === '') continue
-    if (!HOST_PATTERN.test(host)) throw new Error(`feature-workbench: invalid Gitee host ${JSON.stringify(entry)}`)
+    if (!HOST_PATTERN.test(host)) throw new Error(`feature-workbench: invalid host ${JSON.stringify(entry)}`)
     if (!hosts.includes(host)) hosts.push(host)
   }
   return hosts
@@ -85,6 +92,7 @@ export function normalizeConfig(raw: unknown): WorkbenchSettings {
   const timeout = Number(value.gitTimeoutMs)
   return {
     giteeHosts: normalizeHosts(value.giteeHosts),
+    githubHosts: normalizeHosts(value.githubHosts ?? DEFAULTS.githubHosts, 'githubHosts', DEFAULTS.githubHosts),
     root: text(value.root, DEFAULTS.root),
     branchPrefix,
     docsDir,

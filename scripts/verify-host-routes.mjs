@@ -206,7 +206,7 @@ const settings = JSON.parse(response.body)
 assert.equal(settings.ok, true, `settings route failed: ${response.body.slice(0, 200)}`)
 assert.equal(settings.value.config.branchPrefix, 'feat')
 assert.deepEqual(settings.value.config.giteeHosts, ['gitee.com'])
-assert.deepEqual(settings.value.tokens.map((token) => [token.host, token.configured]), [['gitee.com', false]])
+assert.deepEqual(settings.value.tokens.map((token) => [token.host, token.configured]), [['gitee.com', false], ['github.com', false]])
 
 response.body = ''
 await routeOf('/feature-workbench/settings-api').handler({
