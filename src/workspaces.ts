@@ -312,7 +312,27 @@ export async function createFeature(
   const root = await resolveRoot(ctx, settings, exec)
   const featureDir = featurePath(root, feature)
   const warnings: string[] = []
-  await mkdir(featureDir, { recursive: true })
+  if (await pathExists(featureDir)) {
+    if (!(await isDirectory(featureDir))) throw new Error(`目标路径已存在且不是目录：${featureDir}`)
+    const managed = await pathExists(join(featureDir, 'FEATURE.md'))
+    let entries: string[] = []
+    try {
+      entries = (await readdir(featureDir)).filter(name => !name.startsWith('.'))
+    } catch {
+      entries = []
+    }
+    // Never adopt a directory this bundle did not create: adding docs and an
+    // index into someone else's folder is exactly the kind of surprise the
+    // worktrees layout is meant to prevent.
+    if (!managed && entries.length > 0) {
+      throw new Error(
+        `目录已存在且不是本插件管理的 worktrees 目录：${featureDir}；换一个需求名，`
+        + '或先用 feature_worktree_adopt / feature_worktree_migrate 收编',
+      )
+    }
+  } else {
+    await mkdir(featureDir, { recursive: true })
+  }
   const rootIsCheckout = await repositoryRoot(root, {
     signal: exec.signal,
     timeoutMs: settings.gitTimeoutMs,

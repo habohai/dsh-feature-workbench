@@ -292,6 +292,40 @@ describe('feature workspace', () => {
     assert.equal(again.repos[0].branch, 'feat/dcu-mlu')
   })
 
+  test('never writes into an existing unmanaged directory', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await mkdir(join(root, 'feat-taken'), { recursive: true })
+    await writeFile(join(root, 'feat-taken', 'keep.txt'), 'do not touch', 'utf8')
+    const built = install(root, {})
+
+    await assert.rejects(
+      call(built, 'feature_worktree_create', { feature: 'feat-taken', repos: [{ name: 'taichu-info' }] }, root),
+      /已存在且不是本插件管理/u,
+    )
+    assert.equal(await readFile(join(root, 'feat-taken', 'keep.txt'), 'utf8'), 'do not touch')
+    await assert.rejects(stat(join(root, 'feat-taken', 'FEATURE.md')))
+  })
+
+  test('adds a repository to a managed worktrees directory without rewriting docs', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-info-api'))
+    const built = install(root, {})
+    await call(built, 'feature_worktree_create', { feature: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
+
+    const prd = join(root, 'feat-x', 'docs', 'prd.md')
+    await writeFile(prd, '# 手写 PRD\n', 'utf8')
+    const again = await call(built, 'feature_worktree_create', {
+      feature: 'feat-x',
+      repos: [{ name: 'taichu-info-api' }],
+    }, root)
+    assert.equal(again.ok, true)
+    assert.equal(again.repos[0].status, 'created')
+    assert.equal(await readFile(prd, 'utf8'), '# 手写 PRD\n')
+    assert.equal((await stat(join(root, 'feat-x', 'taichu-info-api'))).isDirectory(), true)
+  })
+
   test('writes per-PR review documents and appends to them', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
