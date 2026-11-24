@@ -64,7 +64,7 @@ test('the client artifact registers a factory that applies against the host serv
     sidebarRightTabs: {
       register(definition: { kind: string; guide?: Array<{ title: () => string }> }) {
         calls.push(`tab:${definition.kind}`)
-        assert.equal(definition.guide?.[0]?.title(), 'Worktrees')
+        calls.push(`guide:${definition.guide?.[0]?.title()}`)
         return () => {}
       },
     },
@@ -72,6 +72,13 @@ test('the client artifact registers a factory that applies against the host serv
   module.apply(ctx)
   assert.deepEqual(calls, [
     'tab:dsh-feature-workbench',
+    'guide:Worktrees',
+    'sidebar.right.pane.tab',
+    'body:sidebar.right.pane.tab',
+    'sidebar.right.pane.tab.title',
+    'body:sidebar.right.pane.tab.title',
+    'tab:dsh-feature-workbench-admin',
+    'guide:Worktrees 管理',
     'sidebar.right.pane.tab',
     'body:sidebar.right.pane.tab',
     'sidebar.right.pane.tab.title',

@@ -7,7 +7,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { PanelBody } from './panel.js'
+import { AdminBody, PanelBody } from './panel.js'
 import { WORKBENCH_LOGO_DATA_URL } from './logo.js'
 import { SettingsCard } from './settings.js'
 import type { ClientContext } from './types.js'
@@ -23,6 +23,12 @@ export const TAB_ID = 'dsh-feature-workbench'
 
 /** Tab kind: the discriminator `sidebarRight.openTab` uses. */
 export const TAB_KIND = 'dsh-feature-workbench'
+
+/** Second tab: every other requirement plus the legacy worktrees. */
+export const ADMIN_TAB_ID = 'dsh-feature-workbench-admin'
+
+/** Kind of the management tab; distinct from the session tab. */
+export const ADMIN_TAB_KIND = 'dsh-feature-workbench-admin'
 
 /**
  * Read an optional client service without letting its absence throw.
@@ -57,12 +63,12 @@ function WorkbenchIcon(props: { size?: number }): ReactNode {
   )
 }
 
-/** Tab chip content: glyph plus the panel name. */
-function TabTitle(): ReactNode {
+/** Tab chip content: glyph plus the tab name. */
+function TabTitle(props: { label?: string }): ReactNode {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
       <WorkbenchIcon size={16} />
-      <span>Worktrees</span>
+      <span>{props.label ?? 'Worktrees'}</span>
     </span>
   )
 }
@@ -78,49 +84,71 @@ export function registerPanel(ctx: ClientContext): () => void {
     console.warn('[dsh-feature-workbench] 宿主未提供 sidebarRightTabs：面板注册降级为无')
     return () => {}
   }
-  let disposeType: () => void
-  try {
-    disposeType = tabs.register({
+  const disposers: Array<() => void> = []
+  const registerTab = (spec: {
+    id: string
+    kind: string
+    title: string
+    guideTitle: string
+    description: string
+    order: number
+    body: ReactNode
+  }): void => {
+    try {
+      disposers.push(tabs.register({
+        id: spec.id,
+        kind: spec.kind,
+        priority: 'extension',
+        title: () => spec.title,
+        guide: [{
+          id: spec.id,
+          order: spec.order,
+          title: () => spec.guideTitle,
+          description: () => spec.description,
+          icon: WorkbenchIcon,
+        }],
+      }))
+    } catch (error) {
+      console.warn(`[dsh-feature-workbench] 页签类型注册失败：${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    const Bridge = (): ReactNode => spec.body
+    try {
+      disposers.push(ctx.slots.inject('sidebar.right.pane.tab', () =>
+        ctx.slots.register({ name: 'sidebar.right.pane.tab', key: spec.id }, Bridge)))
+    } catch {
+      console.warn(`[dsh-feature-workbench] ${spec.id} 正文槽位注册失败（降级为无正文）`)
+    }
+    try {
+      disposers.push(ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+        ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: spec.id }, () => (
+          <TabTitle label={spec.title} />
+        ))))
+    } catch {
+      console.warn(`[dsh-feature-workbench] ${spec.id} 标题槽位注册失败（降级为纯文字）`)
+    }
+  }
+
+  registerTab({
     id: TAB_ID,
     kind: TAB_KIND,
-    priority: 'extension',
-    title: () => 'Worktrees',
-    guide: [{
-      id: TAB_ID,
-      order: 45,
-      title: () => 'Worktrees',
-      description: () => '需求 worktrees、仓库分支与 PR 文档',
-      icon: WorkbenchIcon,
-    }],
-    })
-  } catch (error) {
-    console.warn(`[dsh-feature-workbench] 页签类型注册失败：${error instanceof Error ? error.message : String(error)}`)
-    return () => {}
-  }
-  function PanelBridge(): ReactNode {
-    return <PanelBody ctx={ctx} />
-  }
-  function TitleBridge(): ReactNode {
-    return <TabTitle />
-  }
-  let disposeBody: () => void = () => {}
-  try {
-    disposeBody = ctx.slots.inject('sidebar.right.pane.tab', () =>
-      ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, PanelBridge))
-  } catch {
-    console.warn('[dsh-feature-workbench] sidebar.right.pane.tab 槽位注册失败（面板正文降级为无）')
-  }
-  let disposeTitle: () => void = () => {}
-  try {
-    disposeTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () =>
-      ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID }, TitleBridge))
-  } catch {
-    console.warn('[dsh-feature-workbench] sidebar.right.pane.tab.title 槽位注册失败（页签标题降级为纯文字）')
-  }
+    title: '本会话',
+    guideTitle: 'Worktrees',
+    description: '本会话的 worktrees、仓库分支与 PR 文档',
+    order: 45,
+    body: <PanelBody ctx={ctx} />,
+  })
+  registerTab({
+    id: ADMIN_TAB_ID,
+    kind: ADMIN_TAB_KIND,
+    title: '管理',
+    guideTitle: 'Worktrees 管理',
+    description: '其它需求的 worktrees、遗留工作树与清理',
+    order: 46,
+    body: <AdminBody ctx={ctx} />,
+  })
   return () => {
-    disposeTitle()
-    disposeBody()
-    disposeType()
+    for (const dispose of disposers.reverse()) dispose()
   }
 }
 

@@ -92,7 +92,7 @@ export function ghostButton(active = false): CSSProperties {
 /** Small section caption inside a card. */
 export function sectionLabel(text: string): ReactNode {
   return (
-    <div style={{ color: TOKEN.muted, fontSize: 10, letterSpacing: 0.4, textTransform: 'uppercase', padding: '6px 0 2px' }}>
+    <div style={{ color: TOKEN.muted, fontSize: 10, letterSpacing: 0.2, padding: '6px 0 2px' }}>
       {text}
     </div>
   )

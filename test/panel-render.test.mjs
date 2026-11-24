@@ -60,8 +60,8 @@ test('the panel renders and opens the create form', async () => {
     }],
     legacy: [],
     warnings: [],
-    boundFeature: '',
-    boundRepo: '',
+    boundFeature: 'feat-demo',
+    boundRepo: 'taichu-info',
     scannedAt: new Date().toISOString(),
     truncated: false,
   }
@@ -220,8 +220,8 @@ test('a crashing panel reports the error instead of rendering blank', async () =
     features: [],
     legacy: [],
     warnings: [],
-    boundFeature: '',
-    boundRepo: '',
+    boundFeature: 'feat-demo',
+    boundRepo: 'taichu-info',
     scannedAt: '',
     truncated: false,
   })

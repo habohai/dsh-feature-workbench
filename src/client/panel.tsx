@@ -1252,17 +1252,14 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   )
 }
 
-/** The panel body registered into `sidebar.right.pane.tab`. */
-export function PanelBody(props: { ctx: ClientContext }) {
-  return (
-    <ErrorBoundary label="Worktrees">
-      <PanelBodyInner {...props} />
-    </ErrorBoundary>
-  )
-}
+/** Which surface of the plugin is rendering. */
+type SurfaceMode = 'session' | 'admin'
 
-/** Panel implementation; the exported component adds the error boundary. */
-function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
+/**
+ * Shared surface: the Session view and the management view differ only in what
+ * they list, so data loading, the create form, and document reading live here.
+ */
+function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode }) {
   const sessionId = useSessionId(ctx)
   const [snapshot, setSnapshot] = useState<PanelSnapshot>()
   const [pulls, setPulls] = useState<PanelPulls>()
@@ -1271,16 +1268,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
   const [view, setView] = useState<{ feature: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
-  const [othersOpen, setOthersOpen] = useState(true)
-  // Derived before the hooks below so the effect can depend on it; every hook
-  // must stay above the early returns, otherwise opening the create form or a
-  // document renders fewer hooks than the previous render.
   const boundName = snapshot?.boundFeature ?? ''
-  useEffect(() => {
-    // A bound Session starts with the project list folded away; an unbound one
-    // sees every feature, since it has nothing of its own to look at.
-    setOthersOpen(boundName === '')
-  }, [boundName])
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
@@ -1388,10 +1376,11 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
   const others = features.filter(feature => feature.name !== boundName)
   const pullsOf = (feature: PanelFeature): PanelFeaturePulls | undefined =>
     pulls?.features.find(candidate => candidate.feature === feature.name)
+  const session = mode === 'session'
   return (
     <div style={PANEL}>
       <div style={HEADER}>
-        <strong style={{ fontSize: 12.5 }}>Worktrees</strong>
+        <strong style={{ fontSize: 12.5 }}>{session ? '本会话 worktrees' : 'Worktrees 管理'}</strong>
         <span style={{ flex: '1 1 auto' }} />
         <button type="button" style={primaryButton()} onClick={() => { setCreatingFeature(undefined); setCreating(true) }}>＋ 新建</button>
         <button
@@ -1416,71 +1405,72 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
         {snapshot === undefined && loading && (
           <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目的工作树…</div>
         )}
-        {snapshot !== undefined && features.length === 0 && legacy.length === 0 && (
+
+        {session && snapshot !== undefined && bound === undefined && (
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8 }}>
+            当前会话没有绑定 worktrees。
+            <br />
+            用上面的「＋ 新建」建一组，或切到「管理」页签，在已有的一组上点「绑定」。
+          </div>
+        )}
+        {session && bound !== undefined && (
+          <FeatureCard
+            feature={bound}
+            pulls={pullsOf(bound)}
+            badge="本会话"
+            onOpen={(row, doc) => void openDoc(row, doc)}
+            onBind={path => void bind(path)}
+            onAdd={() => addWorktree(bound)}
+            onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
+            onUnbind={() => void unbind()}
+          />
+        )}
+
+        {!session && features.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
-            还没有 worktrees。让 Agent 调用 <code style={{ fontFamily: MONO }}>feature_worktree_create</code> 建一个，
-            它会在项目目录下创建 <code style={{ fontFamily: MONO }}>&lt;需求&gt;/&lt;仓库&gt;</code> 工作树并初始化 docs。
+            项目里还没有 worktrees。用「＋ 新建」建一组，或在会话里让 Agent 调
+            <code style={{ fontFamily: MONO }}> feature_worktree_create</code>。
           </div>
         )}
-        {bound !== undefined && (
-          <div style={{ marginBottom: 10 }}>
-            <div style={{ color: TOKEN.muted, fontSize: 11, marginBottom: 4 }}>本会话 worktrees</div>
-            <FeatureCard
-              feature={bound}
-              pulls={pullsOf(bound)}
-              badge="本会话"
-              onOpen={(row, doc) => void openDoc(row, doc)}
-              onBind={path => void bind(path)}
-              onAdd={() => addWorktree(bound)}
-              onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
-              onUnbind={() => void unbind()}
-            />
+        {!session && features.length > 0 && (
+          <>
+            {sectionLabel(`项目 worktrees · ${features.length}`)}
+            <div style={{ display: 'grid', gap: 8 }}>
+              {features.map(feature => (
+                <FeatureCard
+                  key={feature.dir}
+                  feature={feature}
+                  pulls={pullsOf(feature)}
+                  badge={feature.name === boundName ? '本会话' : undefined}
+                  onOpen={(row, doc) => void openDoc(row, doc)}
+                  onBind={path => void bind(path)}
+                  onAdd={() => addWorktree(feature)}
+                  onDelete={(mode, slot) => void removeWorktrees(feature, mode, slot)}
+                  onUnbind={feature.name === boundName ? () => void unbind() : undefined}
+                />
+              ))}
+            </div>
+          </>
+        )}
+        {!session && others.length > 0 && (
+          <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 6 }}>
+            {others.length} 组不属于当前会话
           </div>
         )}
-        {snapshot !== undefined && boundName === '' && features.length > 0 && (
-          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6, marginBottom: 8 }}>
-            当前会话未绑定 worktrees：用上面的「＋ 新建」建一个，或在下面任一仓库点「绑定」把本会话切进去；
-            也可以让 Agent 调 <code style={{ fontFamily: MONO }}>feature_worktree_create</code>。
-          </div>
-        )}
-        {others.length > 0 && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setOthersOpen(current => !current)}
-              style={{ ...buttonStyle(), border: 'none', padding: '2px 0', background: 'transparent', color: TOKEN.muted, fontSize: 11 }}
-            >
-              {othersOpen ? '▾' : '▸'} {boundName === '' ? '项目 worktrees' : '项目其他 worktrees'} · {others.length}
-            </button>
-            {othersOpen && (
-              <div style={{ marginTop: 6 }}>
-                {others.map(feature => (
-                  <FeatureCard
-                    key={feature.dir}
-                    feature={feature}
-                    pulls={pullsOf(feature)}
-                    onOpen={(row, doc) => void openDoc(row, doc)}
-                    onBind={path => void bind(path)}
-                    onAdd={() => addWorktree(feature)}
-                    onDelete={(mode, slot) => void removeWorktrees(feature, mode, slot)}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+
         {pulls !== undefined && !pulls.tokenConfigured && (
-          <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginBottom: 8 }}>
+          <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
             Gitee PR 列未启用：打开 设置 → Worktrees 填入 token 后刷新。
           </div>
         )}
         {pulls !== undefined && pulls.notes.length > 0 && (
-          <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginBottom: 8 }}>
+          <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
             {pulls.notes.join('；')}
           </div>
         )}
-        {legacy.length > 0 && (
-          <section style={{ border: `1px solid ${TOKEN.warning}`, borderRadius: 9, padding: '8px 10px', marginTop: 4 }}>
+
+        {!session && legacy.length > 0 && (
+          <section style={{ border: `1px solid ${TOKEN.warning}`, borderRadius: 9, padding: '8px 10px', marginTop: 12 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
               <strong style={{ fontSize: 12.5 }}>遗留工作树 · {legacy.length}</strong>
               <span style={{ color: TOKEN.muted, fontSize: 11 }}>仍直接躺在项目根目录</span>
@@ -1490,7 +1480,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
               确认后 <code style={{ fontFamily: MONO }}>dryRun: false</code> 执行，正在这些目录里的 Session 会自动切到新路径）；
               单个目录也可以用 <code style={{ fontFamily: MONO }}>feature_worktree_adopt</code>。
             </div>
-            {legacy.slice(0, 30).map(item => (
+            {legacy.slice(0, 40).map(item => (
               <div key={item.path} style={{ display: 'flex', gap: 6, fontSize: 11.5, padding: '1px 0', overflow: 'hidden' }}>
                 <span style={{ fontFamily: MONO, flex: 'none' }}>{item.repo}</span>
                 <span style={{ color: TOKEN.muted, fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.path}>
@@ -1498,9 +1488,10 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
                 </span>
               </div>
             ))}
-            {legacy.length > 30 && <div style={{ color: TOKEN.muted, fontSize: 11 }}>… 其余 {legacy.length - 30} 条略</div>}
+            {legacy.length > 40 && <div style={{ color: TOKEN.muted, fontSize: 11 }}>… 其余 {legacy.length - 40} 条略</div>}
           </section>
         )}
+
         {snapshot !== undefined && snapshot.scannedAt !== '' && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}
@@ -1509,5 +1500,23 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
         )}
       </div>
     </div>
+  )
+}
+
+/** The Session tab: only the worktrees this Session is bound to. */
+export function PanelBody(props: { ctx: ClientContext }) {
+  return (
+    <ErrorBoundary label="Worktrees">
+      <WorkbenchSurface ctx={props.ctx} mode="session" />
+    </ErrorBoundary>
+  )
+}
+
+/** The management tab: every other requirement plus the legacy worktrees. */
+export function AdminBody(props: { ctx: ClientContext }) {
+  return (
+    <ErrorBoundary label="Worktrees 管理">
+      <WorkbenchSurface ctx={props.ctx} mode="admin" />
+    </ErrorBoundary>
   )
 }
