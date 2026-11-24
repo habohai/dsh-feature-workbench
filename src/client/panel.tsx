@@ -1836,7 +1836,9 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
           <>
             {sectionLabel(`项目 Workspace · ${features.length}`)}
             <div style={{ display: 'grid', gap: 8 }}>
-              {features.map(feature => (
+              {/* The bound Workspace comes first: it is the one this Session
+                  works in, and the rest are context. */}
+              {(bound === undefined ? features : [bound, ...others]).map(feature => (
                 <FeatureCard
                   key={feature.dir}
                   feature={feature}
