@@ -36,19 +36,27 @@ function optional<T>(read: () => T): T | undefined {
   }
 }
 
-/** Glyph shared by the guide entry and the tab chip: the workspace-with-branch mark. */
-function WorkbenchIcon(props: { size?: number }): ReactNode {
+/**
+ * Glyph shared by the guide entry and the tab chip: the workspace-with-branch mark.
+ *
+ * The viewBox is cropped to the artwork, so the mark fills the chip instead of
+ * floating in the icon's original 36-unit canvas, and the brand blue is fixed
+ * rather than inherited: a tab chip otherwise paints it in the label colour and
+ * the mark reads as a grey smudge.
+ */
+function WorkbenchIcon(props: { size?: number; color?: string }): ReactNode {
   const size = props.size ?? 16
+  const color = props.color ?? '#2F55E8'
   return (
-    <svg width={size} height={size} viewBox="0 0 36 36" aria-hidden="true" style={{ display: 'block' }}>
-      <rect x="5.8" y="5.8" width="24.4" height="24.4" rx="7" fill="none" stroke="currentColor" strokeWidth="2.6" />
-      <g fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+    <svg width={size} height={size} viewBox="4 4 28 28" aria-hidden="true" style={{ display: 'block' }}>
+      <rect x="5.8" y="5.8" width="24.4" height="24.4" rx="7" fill="none" stroke={color} strokeWidth="2.5" />
+      <g fill="none" stroke={color} strokeWidth="2.3" strokeLinecap="round">
         <path d="M13.6 13.2v9.6" />
         <path d="M13.6 18.4c3.2 0 3.9-3.6 7.3-3.6" />
       </g>
-      <circle cx="13.6" cy="12.6" r="2.1" fill="currentColor" />
-      <circle cx="13.6" cy="23.4" r="2.1" fill="currentColor" />
-      <circle cx="22.4" cy="14.4" r="2.1" fill="currentColor" />
+      <circle cx="13.6" cy="12.6" r="2.1" fill={color} />
+      <circle cx="13.6" cy="23.4" r="2.1" fill={color} />
+      <circle cx="22.4" cy="14.4" r="2.1" fill={color} />
     </svg>
   )
 }
@@ -57,7 +65,7 @@ function WorkbenchIcon(props: { size?: number }): ReactNode {
 function TabTitle(): ReactNode {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-      <WorkbenchIcon size={12} />
+      <WorkbenchIcon size={15} />
       <span>需求工作台</span>
     </span>
   )

@@ -1,3 +1,9 @@
+<p align="center">
+  <img src="docs/icon.png" width="88" height="88" alt="Feature workbench icon">
+</p>
+
+<p align="center"><sub>DeepSeek Harness 插件 · 一个需求一个目录 · 会话级工作区 · Gitee PR</sub></p>
+
 # 特性工作台（Feature workbench）
 
 给每个需求一个目录：`<项目>/<需求>/<仓库>` 放各仓库自己的 Git 工作树，分支与仓库名保持不变；
