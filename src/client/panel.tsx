@@ -485,7 +485,10 @@ function FeatureCard(props: {
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
-          <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}>
+          <span
+            title={feature.sessions === undefined || feature.sessions.length === 0 ? undefined : `绑定：${feature.sessions.join('、')}`}
+            style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
+          >
             {feature.repos.length} 仓库 · {feature.docs.length} 文档
             {feature.sessions !== undefined && feature.sessions.length > 0
               ? ` · ${feature.sessions.length} 个会话绑定`
