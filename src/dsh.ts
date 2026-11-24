@@ -117,7 +117,7 @@ export interface SessionQueryServiceLike {
  * read through `ctx.get('sessionTitle')` rather than an `inject` dependency.
  */
 export interface SessionTitleServiceLike {
-  get(session: unknown): string | undefined
+  get(session: unknown): { title?: string, source?: unknown } | undefined
 }
 
 /** Session registry used to resolve the project directory of a browser panel. */

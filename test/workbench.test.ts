@@ -1395,6 +1395,31 @@ describe('session log titles', () => {
   })
 })
 
+describe('multi-frame session logs', () => {
+  test('reads titles appended in a later zstd frame', { timeout: 60_000 }, async () => {
+    const home = await mkdtemp(join(tmpdir(), 'feature-workbench-dshhome-'))
+    temporary.push(home)
+    const sessionId = `session-multi-${Date.now()}`
+    const sessionDir = join(home, 'sessions', '--project--', sessionId)
+    await mkdir(sessionDir, { recursive: true })
+    const first = zstdCompressSync(Buffer.from(`${JSON.stringify({ type: 'assistant/message', seq: 1, data: {} })}\n`, 'utf8'))
+    const secondEvents = [
+      { type: 'session/title', seq: 2, data: { title: '第一帧标题' } },
+      { type: 'session/title', seq: 3, data: { title: '第二帧标题' } },
+    ].map(event => JSON.stringify(event)).join('\n')
+    const second = zstdCompressSync(Buffer.from(`${secondEvents}\n`, 'utf8'))
+    await writeFile(join(sessionDir, 'session.v4.jsonl.zstd'), Buffer.concat([first, second]))
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    try {
+      assert.equal(await titleFromSessionLog(sessionId), '第二帧标题')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+    }
+  })
+})
+
 describe('pr tokens', () => {
   test('stores a GitHub token under GITHUB_TOKEN and reports it configured', { timeout: 60_000 }, async () => {
     const root = await tempProject()

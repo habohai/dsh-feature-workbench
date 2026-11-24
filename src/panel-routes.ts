@@ -278,10 +278,11 @@ export async function handlePanelRequest(
       if (label === undefined) {
         try {
           const seam = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
-          const live = typeof ctx.agents?.get === 'function' ? ctx.agents.get(sessionId)?.session : undefined
-          const fromService = seam?.get(live ?? session)
-          if (typeof fromService === 'string' && fromService.trim() !== '') {
-            label = fromService.trim()
+          // The seam folds the Session log, so it needs the live Session object.
+          const fromService = seam?.get(session)
+          const title = fromService?.title
+          if (typeof title === 'string' && title.trim() !== '') {
+            label = title.trim()
             titleSource = 'sessionTitle'
           }
         } catch {

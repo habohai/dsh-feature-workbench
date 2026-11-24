@@ -27,6 +27,48 @@ const logCache = new Map<string, { at: number, title: string }>()
 /** Refuse to decompress logs larger than this. */
 const MAX_LOG_BYTES = 64 * 1024 * 1024
 
+/** Upper bound on the decoded text kept from one log. */
+const MAX_TEXT_BYTES = 64 * 1024 * 1024
+
+/** Zstandard frame magic, used to walk concatenated frames. */
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+
+/**
+ * Decode a session log, which DSH appends as many concatenated zstd frames.
+ *
+ * Node's one-shot decoder stops after the first frame on older runtimes, so a
+ * multi-frame log is walked frame by frame. Single-frame logs take the fast path.
+ * @param buffer - raw log file bytes.
+ * @returns decoded JSONL text, capped by MAX_TEXT_BYTES.
+ */
+function decodeLog(buffer: Buffer): string {
+  let frames = 0
+  let cursor = buffer.indexOf(ZSTD_MAGIC)
+  while (cursor >= 0) {
+    frames += 1
+    cursor = buffer.indexOf(ZSTD_MAGIC, cursor + ZSTD_MAGIC.length)
+  }
+  if (frames <= 1) return zstdDecompressSync(buffer).toString('utf8')
+  const parts: string[] = []
+  let size = 0
+  let offset = 0
+  while (offset < buffer.length && size < MAX_TEXT_BYTES) {
+    const index = buffer.indexOf(ZSTD_MAGIC, offset)
+    if (index < 0) break
+    try {
+      const text = zstdDecompressSync(buffer.subarray(index)).toString('utf8')
+      if (text.length > 0) {
+        parts.push(text)
+        size += text.length
+      }
+    } catch {
+      // A false magic inside compressed data simply fails to decode.
+    }
+    offset = index + ZSTD_MAGIC.length
+  }
+  return parts.join('')
+}
+
 /**
  * Directory holding the DSH projection cache.
  * @returns absolute path.
@@ -126,7 +168,7 @@ export async function titleFromSessionLog(sessionId: string): Promise<string | u
         }
         if (!info.isFile() || info.size > MAX_LOG_BYTES) continue
         const compressed = await readFile(log)
-        const text = zstdDecompressSync(compressed).toString('utf8')
+        const text = decodeLog(compressed)
         for (const line of text.split('\n')) {
           if (!line.includes('"session/title"')) continue
           try {
