@@ -20,12 +20,12 @@ export const inject = ['tools', 'workingDirectory', 'systemPrompt'] as const
 /** Deployment-wide convention paragraph added to every agent's system prompt. */
 const PROMPT_SECTION = `Feature Workspace: give each requirement one workspace directory under the session project, \
 <feature>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
-such as <repository>-<feature> or a new folder per branch. Create one with feature_worktree_create, find an \
-existing Workspace directory or a legacy git worktree with feature_worktree_list, and fold a scattered checkout into a feature \
-with feature_worktree_adopt.
+such as <repository>-<feature> or a new folder per branch. Create one with workspace_create, find an \
+existing Workspace directory or a legacy git worktree with workspace_list, and fold a scattered checkout into a feature \
+with workspace_adopt.
 Feature documents live in <feature>/docs: prd.md and design.md at the top, per-PR review findings in \
 pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \
-Write them with feature_docs_write, giving each reviewer agent its own author label, so later bug work can read \
+Write them with workspace_docs_write, giving each reviewer agent its own author label, so later bug work can read \
 the questions that were raised on the PR.`
 
 /**
@@ -59,7 +59,7 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   }
   if (settings.promptSection) {
     ctx.systemPrompt.section({
-      name: 'feature-workbench:conventions',
+      name: 'workspace:conventions',
       order: 950,
       text: PROMPT_SECTION,
     })

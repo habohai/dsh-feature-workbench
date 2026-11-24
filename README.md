@@ -21,6 +21,23 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 在「设置 → Workspace」里各填一个 host 列表，再为每个 host 填 token；GitHub 用 Personal Access Token（只读 `repo` 即可）。
 `github.com 不在 PR 实例列表里` 这类提示表示该 host 没有出现在两个列表中。
 
+### 从旧名字迁移
+
+只有本插件自己用过这些名字，所以 0.11 做了彻底重命名：
+
+| 旧 | 新 |
+| --- | --- |
+| `feature_worktree_create/list/remove/adopt/migrate` | `workspace_create/list/worktree_remove/adopt/migrate` |
+| `feature_worktrees_remove` | `workspace_remove` |
+| `feature_docs_write` | `workspace_docs_write` |
+| `/feature-workbench/api`、`/feature-workbench/settings-api` | `/workspace/api`、`/workspace/settings-api` |
+| `<需求>/FEATURE.md` | `<需求>/WORKSPACE.md` |
+| agent 约定段落 `feature-workbench:conventions` | `workspace:conventions` |
+
+旧目录里的 `FEATURE.md` 仍能被识别；下一次写文档或增删工作树时会自动生成 `WORKSPACE.md` 并删掉旧文件。
+
+仍未改名（不可见或会牵动 profile）：npm 包名与安装目录 `dsh-feature-workbench`、配置行 id `feature-workbench`、页签 id。
+
 ## 界面
 
 右侧栏有两个页签，职责分开：
@@ -66,7 +83,7 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 结果分别放在 `feat-api/contract-user`、`feat-api/contract-order`，共享同一个主仓库的 Git 数据，提交与 PR 独立。
 面板的新建表单支持 slot 输入；要一次加入同仓多个分支，可在地址栏重复粘贴同一个本地路径或 URL（一行一个），逐行填不同 slot 和分支。也可以先建一个，后续对相同需求名追加第二个 slot。
 
-单独移除时，`feature_worktree_remove` 的 `repo` 传 **slot 目录名**，不会删除其它 slot。Session 仍只绑定一组需求。
+单独移除时，`workspace_worktree_remove` 的 `repo` 传 **slot 目录名**，不会删除其它 slot。Session 仍只绑定一组需求。
 PR 按各 slot 的 origin 与分支查询。合并主干、打 tag 仍是显式的仓库发布操作，本插件不自动合并或打 tag，也尚未提供 tag 状态追踪。
 
 ## 名词
@@ -86,7 +103,7 @@ ai-platform/                        # Session 打开的项目目录
 ├── taichu-info/                    # 主检出（不动）
 ├── taichu-info-api/                # 主检出（不动）
 └── feat-dcu-mlu/                   # 一个需求一个目录
-    ├── FEATURE.md                  # 自动生成的索引：仓库 / 分支 / 文档
+    ├── WORKSPACE.md                  # 自动生成的索引：仓库 / 分支 / 文档
     ├── taichu-info/                # 工作树，分支 feat/dcu-mlu
     ├── taichu-info-api/            # 工作树，分支 feat/dcu-mlu
     └── docs/
@@ -102,18 +119,18 @@ ai-platform/                        # Session 打开的项目目录
 ```
 
 不再出现 `taichu-info-dcu-mlu`、`taichu-studio_test-quant-adapt` 这类同级散落目录；
-存量目录用 `feature_worktree_adopt` 移进对应的需求目录。
+存量目录用 `workspace_adopt` 移进对应的需求目录。
 
 ## 工具
 
 | 工具 | 作用 |
 | --- | --- |
-| `feature_worktree_create` | 建需求目录 + 每个仓库的工作树（默认分支 `feat/<需求>`，`fix-` 前缀自动变 `fix/`），并初始化 `docs/` 与 `FEATURE.md` |
-| `feature_worktree_list` | 列出现有需求、各仓库工作树与文档；同时列出仍散落在项目根目录的旧工作树 |
-| `feature_docs_write` | 按 kind 写到固定位置：`prd`、`design`、`pr-review`、`qa`、`bug`、`note`，默认追加并刷新索引 |
-| `feature_worktree_adopt` | 把已有的旧工作树 `git worktree move` 进 `<需求>/<仓库>` |
-| `feature_worktree_remove` | 移除需求里的某个工作树；默认保留分支，有未提交改动需要 `force` |
-| `feature_worktree_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部 |
+| `workspace_create` | 建需求目录 + 每个仓库的工作树（默认分支 `feat/<需求>`，`fix-` 前缀自动变 `fix/`），并初始化 `docs/` 与 `WORKSPACE.md` |
+| `workspace_list` | 列出现有需求、各仓库工作树与文档；同时列出仍散落在项目根目录的旧工作树 |
+| `workspace_docs_write` | 按 kind 写到固定位置：`prd`、`design`、`pr-review`、`qa`、`bug`、`note`，默认追加并刷新索引 |
+| `workspace_adopt` | 把已有的旧工作树 `git worktree move` 进 `<需求>/<仓库>` |
+| `workspace_worktree_remove` | 移除需求里的某个工作树；默认保留分支，有未提交改动需要 `force` |
+| `workspace_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部 |
 
 此外插件会向所有 Agent 注入一段约定，说明上述布局与文档目录，新会话无需重复交代。
 
@@ -123,8 +140,8 @@ ai-platform/                        # Session 打开的项目目录
 
 - 会话进入 `<项目>/<需求>/<仓库>`（或 `<项目>/<需求>`）就绑定到该需求；
 - 面板把它显示成「本会话 Workspace」并置顶，其它需求折叠进「项目其他 Workspace」；
-- `feature_docs_write` 可以省略 `feature`（默认写到本会话 Workspace），`feature_worktree_list({ scope: 'session' })` 只看自己的；
-- `feature_worktree_create` 传 `enter`（或开 `autoEnter`）即完成绑定。
+- `workspace_docs_write` 可以省略 `feature`（默认写到本会话 Workspace），`workspace_list({ scope: 'session' })` 只看自己的；
+- `workspace_create` 传 `enter`（或开 `autoEnter`）即完成绑定。
 
 ## 仓库地址：本地路径或 Git URL
 
@@ -173,16 +190,16 @@ ai-platform/                        # Session 打开的项目目录
 
 | 操作 | 删什么 | 保留什么 |
 | --- | --- | --- |
-| `feature_Workspace_remove`（默认 `mode: Workspace`，面板「删除 → 移除工作树」） | 每个仓库的工作树（`git worktree remove`） | `docs/`、`FEATURE.md`、分支 |
+| `workspace_remove`（默认 `mode: worktrees`，面板「删除 → 移除工作树」） | 每个仓库的工作树（`git worktree remove`） | `docs/`、`WORKSPACE.md`、分支 |
 | `mode: all`（面板「删除 → 全部删除」） | 上面这些 + 需求目录本身 | 分支（除非 `deleteBranch: true`） |
-| `feature_worktree_remove`（单个仓库） | 一个 `<需求>/<仓库>` | 同目录其它工作树、docs、分支 |
+| `workspace_worktree_remove`（单个仓库） | 一个 `<需求>/<仓库>` | 同目录其它工作树、docs、分支 |
 | 解绑（面板「解绑」，或把会话 cwd 切回项目根） | 不删任何文件 | 全部 |
 
 **删除看的是「未提交改动」，不是提交历史**：已经在分支上提交过的代码不会阻止删除，工作树目录照样会被移除；提交本身留在分支 ref 里，
 分支默认保留，所以代码不丢，随时可以重新挂回同名分支继续开发。删除结果会提示「分支 feat/x 有 N 个提交未合入 main（分支已保留）」。
 只有 `deleteBranch: true` 才会连分支一起删——未合并的分支删掉后提交可能被 GC，先 push/合并再删。
 
-**可以删目录的条件**：工作树都没有未提交改动（否则要显式 `force: true`）；没有锁定的工作树；需求目录是本插件管理的（有 `FEATURE.md`）；
+**可以删目录的条件**：工作树都没有未提交改动（否则要显式 `force: true`）；没有锁定的工作树；需求目录是本插件管理的（有 `WORKSPACE.md`）；
 `mode: all` 还要求每个工作树都移除成功，否则拒绝——避免 Git 留下指向已删路径的登记。主检出永远不动。
 
 **只该解绑、不该删的情况**：还想继续开发、只是不想让这个会话绑着它；有未提交改动不想丢；别的会话还在用这些工作树；
@@ -201,39 +218,39 @@ docs 还要留着查；或者只是要换开发目标。解绑只改会话工作
 ```
 
 `feature` 参数表示「都放进这个需求」，`paths` 限定只搬哪几个；dry-run 输出里每个仓库会带自己的分支。
-确认后再传 `dryRun: false`。单个仓库也可以继续用 `feature_worktree_adopt`。
+确认后再传 `dryRun: false`。单个仓库也可以继续用 `workspace_adopt`。
 
 ## 新建会不会动到已有目录
 
-不会。`feature_worktree_create` 只做「缺什么补什么」，逐条对应实现：
+不会。`workspace_create` 只做「缺什么补什么」，逐条对应实现：
 
 | 场景 | 行为 |
 | --- | --- |
 | 需求目录不存在 | 只 `mkdir` 新建 |
-| 需求目录已存在、是本插件建的（有 `FEATURE.md`） | 复用，往里加新仓库 |
+| 需求目录已存在、是本插件建的（有 `WORKSPACE.md`） | 复用，往里加新仓库 |
 | 需求目录已存在、是别人的普通目录 | **直接拒绝并报错**，里面一个文件都不动 |
 | `<需求>/<仓库>` 目录已存在 | 是已登记工作树 → 复用；否则拒绝，不覆盖 |
 | 主检出（如 `taichu-info/`） | 只读它的 git 元数据与 origin，不改工作区文件 |
 | 分支已存在 | 挂到该分支建工作树；已被别的工作树占用 → git 拒绝，不留改动 |
 | 分支不存在 | 新建 `feat/<需求>` 后再建工作树 |
 | `docs/` | 只写缺失的 `README.md` / `prd.md`，已有文件不覆盖 |
-| `FEATURE.md` | 唯一会重新生成的文件（它就是索引） |
+| `WORKSPACE.md` | 唯一会重新生成的文件（它就是索引） |
 | git URL 且本地没有检出 | 只在 `<项目>/<仓库>` 不存在时 clone，从不 reset / 覆盖 |
 
-会「动已有目录」的只有两个显式操作：`feature_worktree_adopt`（搬一个）和 `feature_worktree_migrate`（批量搬，默认 dry-run）。
+会「动已有目录」的只有两个显式操作：`workspace_adopt`（搬一个）和 `workspace_migrate`（批量搬，默认 dry-run）。
 
 ## 右侧面板
 
 插件在右侧栏注册一个「Workspace」页签（也出现在右侧栏引导页的入口列表里）：
 
-- 只把**本插件创建的目录**（含 `FEATURE.md`）当需求；`frontend-workspaces` 这类普通文件夹不会被误判，但里面的仓库会出现在新建表单的仓库列表里（按父目录分组）；
+- 只把**本插件创建的目录**（含 `WORKSPACE.md`）当需求；`frontend-workspaces` 这类普通文件夹不会被误判，但里面的仓库会出现在新建表单的仓库列表里（按父目录分组）；
 - 树形展示：需求 → 仓库 → 分支 / PR / 文档（需求节点可折叠），不再平铺；
 - **右上「＋ 新建」**：勾选本地仓库或粘贴 git URL / 路径，填需求名与分支（留空自动 `feat/<需求>`），可选「创建后进入」——不经过 Agent 就能建工作区；
 - 每个仓库行右侧的 **「绑定」**：把本会话工作目录切到该工作树，面板即切到「本会话工作区」；
 - 创建失败会**逐仓显示原因**（例如分支已被别的工作树占用，会带上占用它的路径），不会静默什么都没建；
 - 文档按用途分组（PRD / 设计 / PR <号> 的 review、QA / Bug / 笔记），点开即在面板内读正文，可复制相对路径；
 - 面板和设置页外面包了错误边界：组件抛错时显示「渲染失败：<原因> + 重试」，不再整块空白；
-- 单独一栏列出仍直接躺在项目根目录的 **遗留 git worktree**，提示用 `feature_worktree_migrate` 批量迁移（或 `feature_worktree_adopt` 单个收编）；
+- 单独一栏列出仍直接躺在项目根目录的 **遗留 git worktree**，提示用 `workspace_migrate` 批量迁移（或 `workspace_adopt` 单个收编）；
 - 右上角「刷新」重新扫描（Host 侧默认缓存 10 秒，工具改动后自动失效）。
 
 面板只读：不改分支、不写文档，写操作仍走工具。安装或更新本插件后需要重启 DeepSeek Harness 才会加载新的 Host 与前端产物。
@@ -258,7 +275,7 @@ pnpm install && pnpm build
 | 项目根目录 | 需求目录的父目录；留空 = 当前会话打开时的项目目录 |
 | 分支前缀 / 文档目录名 / Git 超时 | 同下表的配置项 |
 | Agent 约定 | 是否向所有 Agent 注入目录规范段落 |
-| 创建后进入 | `feature_worktree_create` 是否自动 cd 到第一个工作树 |
+| 创建后进入 | `workspace_create` 是否自动 cd 到第一个工作树 |
 | Gitee 实例 | 一行一个域名；`gitee.com`（SaaS）之外可填企业版 / 私有化部署域名，如 `git.corp.example` |
 | Gitee token | 每个实例一份，保存在系统凭据存储（`GITEE_TOKEN`、`GITEE_TOKEN_<HOST>`），只显示状态不回显值 |
 
@@ -292,12 +309,12 @@ token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到
 - 同一 PR 的验证记录：`docs/pr/<pr>/qa-<agent>.md`。
 - Bug 详情：`docs/bugs/<日期>-<标题>.md`，写明现象、根因、修复、验证。
 - 默认 `append`，保留历史提问；只有整篇重写才用 `overwrite`。
-- 写文档统一走 `feature_docs_write`，路径与 `FEATURE.md` 索引才会保持一致。
+- 写文档统一走 `workspace_docs_write`，路径与 `WORKSPACE.md` 索引才会保持一致。
 
 ## 限制
 
 - 只做本地工作树与文档：不合并、不推送、不删远程分支。
-- `feature_worktree_remove` 删除分支需要显式 `deleteBranch`；有未提交改动时默认拒绝。
+- `workspace_worktree_remove` 删除分支需要显式 `deleteBranch`；有未提交改动时默认拒绝。
 - `git worktree move` 不支持带子模块或已锁定的工作树，这类旧目录需要手工处理；迁移只切 Session 的工作目录，已在运行的 shell 进程 cwd 不会跟着变。
 - `groups` 只改需求名，不缩小迁移集合；要缩小范围用 `paths`。
 - 主检出目录不会被移动或删除。

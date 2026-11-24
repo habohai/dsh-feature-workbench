@@ -222,7 +222,7 @@ function SettingsCardInner(): ReactNode {
           注入约定段落
         </label>
       ))}
-      {fieldRow('创建后进入', 'feature_worktree_create 建完自动 cd 到第一个工作树', (
+      {fieldRow('创建后进入', 'workspace_create 建完自动 cd 到第一个工作树', (
         <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5 }}>
           <input type="checkbox" checked={values.autoEnter} onChange={event => patch({ autoEnter: event.target.checked })} />
           自动进入工作树

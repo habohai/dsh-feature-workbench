@@ -1,5 +1,5 @@
 /**
- * Host routes serving the Web panel: `/feature-workbench/api/{features,doc}`.
+ * Host routes serving the Web panel: `/workspace/api/{features,doc}`.
  *
  * A panel is a browser view of Git state, so it asks the Host. Responses use one
  * envelope shape (`{ ok, value, error }`); HTTP is always 200 and the client
@@ -14,7 +14,7 @@ import { readPanelDocument, scanPanel } from './panel-data.js'
 import { boundWorkspaceOf } from './bound.js'
 
 /** Prefix of every route this bundle serves. */
-export const PANEL_API_PATH = '/feature-workbench/api'
+export const PANEL_API_PATH = '/workspace/api'
 
 /** One route registration the Host web server accepts. */
 export interface PanelRoute {

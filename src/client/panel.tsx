@@ -1786,7 +1786,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {!session && features.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
             项目里还没有 worktrees。用「＋ 新建」建一组，或在会话里让 Agent 调
-            <code style={{ fontFamily: MONO }}> feature_worktree_create</code>。
+            <code style={{ fontFamily: MONO }}> workspace_create</code>。
           </div>
         )}
         {!session && features.length > 0 && (
@@ -1833,9 +1833,9 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
               <span style={{ color: TOKEN.muted, fontSize: 11 }}>仍直接躺在项目根目录</span>
             </div>
             <div style={{ margin: '6px 0 4px', color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.6 }}>
-              用 <code style={{ fontFamily: MONO }}>feature_worktree_migrate</code> 一次批量迁移（默认 dry-run 先出计划，
+              用 <code style={{ fontFamily: MONO }}>workspace_migrate</code> 一次批量迁移（默认 dry-run 先出计划，
               确认后 <code style={{ fontFamily: MONO }}>dryRun: false</code> 执行，正在这些目录里的 Session 会自动切到新路径）；
-              单个目录也可以用 <code style={{ fontFamily: MONO }}>feature_worktree_adopt</code>。
+              单个目录也可以用 <code style={{ fontFamily: MONO }}>workspace_adopt</code>。
             </div>
             {legacy.slice(0, 40).map(item => (
               <div key={item.path} style={{ display: 'flex', gap: 6, fontSize: 11.5, padding: '1px 0', overflow: 'hidden' }}>

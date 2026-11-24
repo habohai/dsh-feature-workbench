@@ -1,7 +1,7 @@
 /**
  * Host handlers of the settings page and the panel's PR column.
  *
- * `/feature-workbench/api/settings` reads and writes the plugin's configuration
+ * `/workspace/api/settings` reads and writes the plugin's configuration
  * row, `/token` stores or removes the Gitee token through the credential seam,
  * and `/pulls` reports pull requests for the feature branches.
  */
@@ -28,7 +28,7 @@ import {
 import { collectPulls } from './pulls.js'
 
 /** Prefix of the routes that need the configuration editor and credentials. */
-export const SETTINGS_API_PATH = '/feature-workbench/settings-api'
+export const SETTINGS_API_PATH = '/workspace/settings-api'
 
 /** Options that let tests run without network. */
 export interface SettingsRouteOptions {

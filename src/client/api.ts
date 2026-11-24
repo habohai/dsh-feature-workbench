@@ -17,10 +17,10 @@ import type {
 } from '../panel-types.js'
 
 /** Route prefix of the read-only panel data. */
-const BASE = '/feature-workbench/api'
+const BASE = '/workspace/api'
 
 /** Route prefix of the routes that need configuration and credentials. */
-const SETTINGS_BASE = '/feature-workbench/settings-api'
+const SETTINGS_BASE = '/workspace/settings-api'
 
 /**
  * Call one Host route and unwrap its envelope.

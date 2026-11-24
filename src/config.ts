@@ -15,7 +15,7 @@ export interface WorkbenchSettings {
   docsDir: string
   /** Whether to add the convention paragraph to every agent's system prompt. */
   promptSection: boolean
-  /** Whether `feature_worktree_create` enters the first new worktree. */
+  /** Whether `workspace_create` enters the first new worktree. */
   autoEnter: boolean
   /** Timeout for one Git invocation. */
   gitTimeoutMs: number

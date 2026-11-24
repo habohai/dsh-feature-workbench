@@ -13,6 +13,7 @@ import { requireFeatureName } from './layout.js'
 import type { DocKind } from './layout.js'
 import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
 import { scanProject } from './workspaces.js'
+import { isWorkspaceDirectory } from './docs.js'
 
 /** Largest document the panel serves to the browser. */
 export const MAX_DOCUMENT_BYTES = 512 * 1024
@@ -246,7 +247,7 @@ export async function listLocalRepositories(
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const directory = join(root, entry.name)
-    if (await pathExists(join(directory, 'FEATURE.md'))) continue
+    if (await isWorkspaceDirectory(directory)) continue
     const isRootCheckout = await repositoryRoot(directory, gitOptions) === await canonicalPath(directory)
     if (isRootCheckout) {
       await add(directory, '')

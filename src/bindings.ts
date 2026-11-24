@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import type { AgentLiveLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
+import { isWorkspaceDirectory } from './docs.js'
 
 /** How many worktrees one Session remembers (most recent first). */
 export const MAX_REMEMBERED = 10
@@ -176,7 +177,7 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
   const seen = new Set<string>()
   let changed = false
   for (const entry of current.entries) {
-    const featureValid = entry.feature !== '' && await pathExists(join(canonicalRoot, entry.feature, 'FEATURE.md'))
+    const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(canonicalRoot, entry.feature))
     if (!featureValid) {
       changed = true
       continue

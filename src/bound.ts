@@ -10,6 +10,7 @@
 import { join, relative, sep } from 'node:path'
 import type { AgentLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
+import { isWorkspaceDirectory } from './docs.js'
 import { requireFeatureName } from './layout.js'
 import type { SessionRecordLike } from './dsh.js'
 
@@ -65,7 +66,7 @@ export async function boundWorkspaceOf(
   } catch {
     return undefined
   }
-  if (!(await pathExists(join(root, feature, 'FEATURE.md')))) return undefined
+  if (!(await isWorkspaceDirectory(join(root, feature)))) return undefined
   return { feature, repo: parts[1] ?? '', cwd }
 }
 

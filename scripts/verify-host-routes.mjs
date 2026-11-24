@@ -36,7 +36,7 @@ const { Context, Service } = await import(cordisEntry)
 
 const project = await mkdtemp(join(tmpdir(), 'feature-workbench-verify-'))
 await mkdir(join(project, 'feat-demo', 'docs'), { recursive: true })
-await writeFile(join(project, 'feat-demo', 'FEATURE.md'), '# feat-demo\n', 'utf8')
+await writeFile(join(project, 'feat-demo', 'WORKSPACE.md'), '# feat-demo\n', 'utf8')
 await writeFile(join(project, 'feat-demo', 'docs', 'prd.md'), '# PRD\n正文内容\n', 'utf8')
 
 let webServer
@@ -173,14 +173,14 @@ await fiber
 assert.equal(toolCount, 7, 'seven tools registered')
 assert.equal(sections, 1, 'convention section added')
 assert.deepEqual(webServer.routes.map((route) => route.path), [
-  '/feature-workbench/api',
-  '/feature-workbench/settings-api',
+  '/workspace/api',
+  '/workspace/settings-api',
 ], 'both route groups registered once their services are declared')
 
 const routeOf = (path) => webServer.routes.find((route) => route.path === path)
 
 const response = { body: '', setHeader() {}, end(chunk) { this.body = String(chunk ?? '') } }
-await routeOf('/feature-workbench/api').handler({ method: 'GET', url: '/feature-workbench/api/features?sessionId=s1' }, response)
+await routeOf('/workspace/api').handler({ method: 'GET', url: '/workspace/api/features?sessionId=s1' }, response)
 const snapshot = JSON.parse(response.body)
 assert.equal(snapshot.ok, true, `features route failed: ${response.body.slice(0, 200)}`)
 assert.equal(snapshot.value.features.length, 1)
@@ -189,18 +189,18 @@ assert.ok(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'
 assert.ok(snapshot.value.features[0].sessions?.includes('s1'), 'panel reports which Sessions use the feature')
 
 response.body = ''
-await routeOf('/feature-workbench/api').handler({
+await routeOf('/workspace/api').handler({
   method: 'GET',
-  url: '/feature-workbench/api/doc?sessionId=s1&feature=feat-demo&path=docs%2Fprd.md',
+  url: '/workspace/api/doc?sessionId=s1&feature=feat-demo&path=docs%2Fprd.md',
 }, response)
 const document = JSON.parse(response.body)
 assert.equal(document.ok, true, `doc route failed: ${response.body.slice(0, 200)}`)
 assert.match(document.value.text, /正文内容/u)
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'GET',
-  url: '/feature-workbench/settings-api/settings',
+  url: '/workspace/settings-api/settings',
 }, response)
 const settings = JSON.parse(response.body)
 assert.equal(settings.ok, true, `settings route failed: ${response.body.slice(0, 200)}`)
@@ -209,9 +209,9 @@ assert.deepEqual(settings.value.config.giteeHosts, ['gitee.com'])
 assert.deepEqual(settings.value.tokens.map((token) => [token.host, token.configured]), [['gitee.com', false], ['github.com', false]])
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'POST',
-  url: '/feature-workbench/settings-api/settings',
+  url: '/workspace/settings-api/settings',
   async *[Symbol.asyncIterator]() {
     yield Buffer.from(JSON.stringify({ autoEnter: true }))
   },
@@ -221,18 +221,18 @@ assert.equal(saved.ok, true, `settings write failed: ${response.body.slice(0, 20
 assert.equal(saved.value.config.autoEnter, true)
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'GET',
-  url: '/feature-workbench/settings-api/repos?sessionId=s1',
+  url: '/workspace/settings-api/repos?sessionId=s1',
 }, response)
 const repos = JSON.parse(response.body)
 assert.equal(repos.ok, true, `repos route failed: ${response.body.slice(0, 200)}`)
 assert.deepEqual(repos.value, [])
 
 response.body = ''
-await routeOf('/feature-workbench/settings-api').handler({
+await routeOf('/workspace/settings-api').handler({
   method: 'POST',
-  url: '/feature-workbench/settings-api/token',
+  url: '/workspace/settings-api/token',
   async *[Symbol.asyncIterator]() {
     yield Buffer.from(JSON.stringify({ host: 'gitee.com', token: 'verify-token' }))
   },

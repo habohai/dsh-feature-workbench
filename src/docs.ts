@@ -1,17 +1,32 @@
 /**
- * Feature documents: scaffolding, writes, and the generated `FEATURE.md` index.
+ * Feature documents: scaffolding, writes, and the generated `WORKSPACE.md` index.
  *
  * Every review or QA note belongs to exactly one PR directory and one author
  * file, so the next person debugging a bug can jump from the PR to the finding
  * without reading a whole conversation.
  */
 
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import { canonicalPath, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { authorLabel, docRelativePath } from './layout.js'
 import type { DocKind } from './layout.js'
+
+/** Generated index file that marks a directory as a Workspace. */
+export const WORKSPACE_INDEX = 'WORKSPACE.md'
+
+/** Index file name used before the Workspace rename; still recognised. */
+export const LEGACY_FEATURE_INDEX = 'FEATURE.md'
+
+/**
+ * Whether a directory carries the Workspace marker (new or legacy name).
+ * @param directory - feature directory.
+ * @returns true when either index file exists.
+ */
+export async function isWorkspaceDirectory(directory: string): Promise<boolean> {
+  return await pathExists(join(directory, WORKSPACE_INDEX)) || await pathExists(join(directory, LEGACY_FEATURE_INDEX))
+}
 
 /** Options for reads that touch Git. */
 export interface DescribeOptions {
@@ -53,7 +68,7 @@ export interface WrittenDoc {
 const DOCS_GUIDE = `# 文档目录规范
 
 本目录记录一个需求（feature）的全部文字材料。目录结构由 dsh-feature-workbench 维护，
-用 \`feature_docs_write\` 写入可以自动落到正确位置并刷新 \`../FEATURE.md\` 索引。
+用 \`workspace_docs_write\` 写入可以自动落到正确位置并刷新 \`../WORKSPACE.md\` 索引。
 
 | 目录 / 文件 | 内容 | 写入方式 |
 | --- | --- | --- |
@@ -133,7 +148,7 @@ ${docLines}
 - PR 评审与提问：\`${docsDir}/pr/<pr>/review-<agent>.md\`（一个 Agent 一份）
 - PR 验证记录：\`${docsDir}/pr/<pr>/qa-<agent>.md\`
 - Bug 详情：\`${docsDir}/bugs/<日期>-<标题>.md\`
-- 写文档用 \`feature_docs_write\`，查找已存在的需求用 \`feature_worktree_list\`。
+- 写文档用 \`workspace_docs_write\`，查找已存在的需求用 \`workspace_list\`。
 `
 }
 
@@ -268,7 +283,7 @@ export async function describeFeatureRepos(
 }
 
 /**
- * Regenerate `FEATURE.md` from the directory's current contents.
+ * Regenerate `WORKSPACE.md` from the directory's current contents.
  * @param featureDir - feature directory.
  * @param settings - normalized plugin settings.
  * @param feature - feature name.
@@ -283,7 +298,11 @@ export async function syncFeatureIndex(
 ): Promise<{ path: string; docs: string[] }> {
   const repos = await describeFeatureRepos(featureDir, settings, options)
   const docs = await listDocs(featureDir, settings)
-  const target = join(featureDir, 'FEATURE.md')
+  const target = join(featureDir, WORKSPACE_INDEX)
   await writeFile(target, featureIndex(feature, repos, docs, settings.docsDir), 'utf8')
+  // The old marker is replaced, so one directory has exactly one index.
+  if (target !== join(featureDir, LEGACY_FEATURE_INDEX)) {
+    await rm(join(featureDir, LEGACY_FEATURE_INDEX), { force: true })
+  }
   return { path: target, docs }
 }
