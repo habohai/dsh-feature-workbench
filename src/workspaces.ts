@@ -568,12 +568,13 @@ export async function removeWorktree(
     throw new Error(`${target} is the main checkout, not a feature worktree; refusing to remove it`)
   }
   const branch = entries.find(entry => entry.path === target)?.branch ?? await currentBranch(target, options)
+  const slot = basename(target)
   const command = ['-C', main.path, 'worktree', 'remove']
   if (args.force === true) command.push('--force')
   command.push(target)
   const removal = await git(command, { ...options, allowFailure: true })
   if (!removal.ok) {
-    return { ok: false, feature, repo, path: target, branch, removed: false, branchDeleted: false, message: removal.detail }
+    return { ok: false, feature, repo: slot, path: target, branch, removed: false, branchDeleted: false, message: removal.detail }
   }
   let branchDeleted = false
   let message = ''
@@ -583,7 +584,7 @@ export async function removeWorktree(
     if (!deletion.ok) message = deletion.detail
   }
   await syncFeatureIndex(featureDir, settings, feature, options)
-  return { ok: true, feature, repo, path: target, branch, removed: true, branchDeleted, message }
+  return { ok: true, feature, repo: slot, path: target, branch, removed: true, branchDeleted, message }
 }
 
 /**

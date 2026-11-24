@@ -18,7 +18,7 @@ import type {
   PanelPulls,
   PanelSnapshot,
 } from '../panel-types.js'
-import { bindWorkspace, createWorkspace, deleteWorktrees, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, unbindWorkspace } from './api.js'
+import { bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchPulls, unbindWorkspace } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { buttonStyle, fieldRow, INPUT, MONO, TOKEN } from './theme.js'
@@ -213,12 +213,14 @@ function FeatureCard(props: {
   badge?: string
   onOpen: (feature: PanelFeature, doc: PanelDoc) => void
   onBind: (path: string) => void
-  onDelete?: (mode: 'worktrees' | 'all') => void
+  onAdd?: () => void
+  onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
 }) {
-  const { feature, pulls, badge, onOpen, onBind, onDelete, onUnbind } = props
+  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind } = props
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
+  const [removingSlot, setRemovingSlot] = useState<string>()
   const groups = useMemo(() => groupDocs(feature.docs), [feature.docs])
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
@@ -284,6 +286,19 @@ function FeatureCard(props: {
             解绑
           </button>
         )}
+        {onAdd !== undefined && (
+          <button
+            type="button"
+            title="给这组 worktrees 添加仓库或契约仓 slot"
+            onClick={(event) => {
+              event.stopPropagation()
+              onAdd()
+            }}
+            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
+          >
+            添加仓库
+          </button>
+        )}
         {onDelete !== undefined && (
           <button
             type="button"
@@ -298,6 +313,13 @@ function FeatureCard(props: {
           </button>
         )}
       </div>
+      {removingSlot !== undefined && (
+        <div style={{ padding: '8px 10px', fontSize: 11.5 }}>
+          移除 {removingSlot} 的工作树目录？分支和 docs 保留，有未提交改动会拒绝。
+          <button type="button" style={buttonStyle()} onClick={() => { onDelete?.('single', removingSlot); setRemovingSlot(undefined) }}>确认移除</button>
+          <button type="button" style={buttonStyle()} onClick={() => setRemovingSlot(undefined)}>取消</button>
+        </div>
+      )}
       {confirming && (
         <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '6px 10px', fontSize: 11.5 }}>
           <div>删除 <code style={{ fontFamily: MONO }}>{feature.name}</code>？未提交改动会被拒绝，分支默认保留。</div>
@@ -330,7 +352,7 @@ function FeatureCard(props: {
         <div style={{ padding: '4px 10px 8px' }}>
           {feature.repos.length > 0 && (
             <>
-              <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 0' }}>仓库</div>
+              <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 0' }}>仓库 / slot</div>
               {feature.repos.map((repo, index) => {
                 const repoPulls = pullsByRepo.get(repo.name)
                 const last = index === feature.repos.length - 1 && !hasDocs
@@ -361,6 +383,17 @@ function FeatureCard(props: {
                         style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
                       >
                         绑定
+                      </button>
+                      <button
+                        type="button"
+                        title="移除这个 worktree slot（默认保留分支）"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setRemovingSlot(repo.name)
+                        }}
+                        style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
+                      >
+                        移除
                       </button>
                       {repoPulls !== undefined && repoPulls.pulls.length > 0 && (
                         <span style={{ color: TOKEN.muted, fontSize: 11 }}>{repoPulls.pulls.length} PR</span>
@@ -471,15 +504,15 @@ function DocumentView(props: {
 }
 
 /** Inline form that creates a workspace and optionally enters it. */
-function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreated: () => void }) {
-  const { sessionId, onCancel, onCreated } = props
+function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCancel: () => void; onCreated: () => void }) {
+  const { sessionId, initialFeature, onCancel, onCreated } = props
   const [repos, setRepos] = useState<LocalRepository[]>()
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [extra, setExtra] = useState('')
-  const [feature, setFeature] = useState('')
+  const [feature, setFeature] = useState(initialFeature ?? '')
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [slots, setSlots] = useState<Record<string, string>>({})
-  const [enter, setEnter] = useState(true)
+  const [enter, setEnter] = useState(initialFeature === undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<CreatedWorkspace>()
@@ -587,7 +620,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div style={{ ...HEADER }}>
-        <strong style={{ flex: '1 1 auto' }}>新建 worktrees</strong>
+        <strong style={{ flex: '1 1 auto' }}>{initialFeature === undefined ? '新建 worktrees' : `添加仓库 · ${initialFeature}`}</strong>
         <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
       </div>
       <div style={CONTENT}>
@@ -599,6 +632,7 @@ function CreatePanel(props: { sessionId?: string; onCancel: () => void; onCreate
           <input
             type="text"
             value={feature}
+            readOnly={initialFeature !== undefined}
             placeholder="feat-dcu-mlu"
             onChange={event => setFeature(event.target.value)}
             style={{ ...INPUT, maxWidth: 260 }}
@@ -706,6 +740,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
   const [error, setError] = useState<string>()
   const [view, setView] = useState<{ feature: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
+  const [creatingFeature, setCreatingFeature] = useState<string>()
   const [othersOpen, setOthersOpen] = useState(true)
   // Derived before the hooks below so the effect can depend on it; every hook
   // must stay above the early returns, otherwise opening the create form or a
@@ -756,10 +791,19 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
     }
   }, [sessionId, load])
 
-  const removeWorktrees = useCallback(async (feature: PanelFeature, mode: 'worktrees' | 'all'): Promise<void> => {
+  const addWorktree = useCallback((feature: PanelFeature): void => {
+    setCreatingFeature(feature.name)
+    setCreating(true)
+  }, [])
+
+  const removeWorktrees = useCallback(async (feature: PanelFeature, mode: 'worktrees' | 'all' | 'single', slot?: string): Promise<void> => {
     setError(undefined)
     try {
-      await deleteWorktrees(sessionId, { feature: feature.name, mode })
+      if (mode === 'single') {
+        await deleteSingleWorktree(sessionId, feature.name, slot ?? '')
+      } else {
+        await deleteWorktrees(sessionId, { feature: feature.name, mode })
+      }
       await load(true)
       await loadPulls(true)
     } catch (reason) {
@@ -792,6 +836,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
       <div style={PANEL}>
         <CreatePanel
           sessionId={sessionId}
+          initialFeature={creatingFeature}
           onCancel={() => setCreating(false)}
           onCreated={() => {
             setCreating(false)
@@ -823,7 +868,7 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
         >
           {snapshot?.root ?? ''}
         </span>
-        <button type="button" style={buttonStyle()} onClick={() => setCreating(true)}>＋ 新建</button>
+        <button type="button" style={buttonStyle()} onClick={() => { setCreatingFeature(undefined); setCreating(true) }}>＋ 新建</button>
         <button
           type="button"
           style={buttonStyle()}
@@ -860,7 +905,8 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
               badge="本会话"
               onOpen={(row, doc) => void openDoc(row, doc)}
               onBind={path => void bind(path)}
-              onDelete={mode => void removeWorktrees(bound, mode)}
+              onAdd={() => addWorktree(bound)}
+              onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
               onUnbind={() => void unbind()}
             />
           </div>
@@ -889,7 +935,8 @@ function PanelBodyInner({ ctx }: { ctx: ClientContext }) {
                     pulls={pullsOf(feature)}
                     onOpen={(row, doc) => void openDoc(row, doc)}
                     onBind={path => void bind(path)}
-                    onDelete={mode => void removeWorktrees(feature, mode)}
+                    onAdd={() => addWorktree(feature)}
+                    onDelete={(mode, slot) => void removeWorktrees(feature, mode, slot)}
                   />
                 ))}
               </div>

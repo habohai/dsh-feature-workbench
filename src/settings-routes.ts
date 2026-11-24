@@ -14,7 +14,7 @@ import { boundWorkspaceOf } from './bound.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { isInside } from './git.js'
 import { listLocalRepositories } from './panel-data.js'
-import { createFeature, removeFeatureWorktrees, unbindSession } from './workspaces.js'
+import { createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
 import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
 import {
   readConfigSnapshot,
@@ -58,6 +58,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/create`
     || pathname === `${SETTINGS_API_PATH}/bind`
     || pathname === `${SETTINGS_API_PATH}/delete`
+    || pathname === `${SETTINGS_API_PATH}/remove`
     || pathname === `${SETTINGS_API_PATH}/unbind`
   if (!owned) return false
   try {
@@ -163,6 +164,31 @@ export async function handleSettingsRequest(
           previousRepo: before?.repo ?? '',
         },
       })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/remove`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const root = await resolveRouteRoot(ctx, settings, sessionId)
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      const result = await removeWorktree(ctx, { ...settings, root }, {
+        signal: AbortSignal.timeout(600_000),
+        ...(agent === undefined ? {} : { agent }),
+      }, {
+        feature: typeof body.feature === 'string' ? body.feature : '',
+        repo: typeof body.repo === 'string' ? body.repo : '',
+      })
+      if (result.removed && agent !== undefined) {
+        const cwd = await canonicalPath(ctx.workingDirectory.get(agent.session))
+        if (isInside(cwd, result.path)) {
+          await ctx.workingDirectory.set(agent, root, AbortSignal.timeout(10_000))
+        }
+      }
+      writeJson(res, result.ok ? { ok: true, value: result } : { ok: false, error: result.message })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/delete`) {

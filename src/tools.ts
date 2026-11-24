@@ -433,7 +433,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       additionalProperties: false,
       properties: {
         feature: { type: 'string', description: 'Feature directory name. Omit to use the feature this Session is working in.' },
-        repo: { type: 'string', description: 'Repository name inside the feature directory.' },
+        repo: { type: 'string', description: 'Worktree slot/directory name inside the feature directory.' },
         force: { type: 'boolean', description: 'Remove even when the worktree has uncommitted changes.' },
         deleteBranch: { type: 'boolean', description: 'Delete the branch after removing the worktree. Defaults to false.' },
       },

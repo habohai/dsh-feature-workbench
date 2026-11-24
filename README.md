@@ -86,6 +86,13 @@ ai-platform/                        # Session 打开的项目目录
 - **本地没有检出时自动 clone 到 `<项目>/<仓库>`**，再在需求目录里建工作树；`name` 可省略，从 URL 尾部取；
 - clone 用 git 自己的凭据（SSH key / credential helper），插件**不会**把面板 token 塞进 URL——否则 token 会写进新仓库的 `.git/config`。
 
+## 管理已有 Worktrees
+
+- **解绑**：在「本会话 worktrees」卡片点击「解绑」，回到项目根目录，不动文件或分支。
+- **重新绑定**：在项目其它 worktrees 展开目标卡片，在具体仓库/slot 行点击「绑定」，替换当前 Session 的唯一绑定。
+- **添加仓库**：卡片右上「添加仓库」打开预填并锁定需求名的表单，选择仓库、分支、可选 slot；默认不改变当前 Session 的目录。
+- **移除某个仓库**：仓库/slot 行点击「移除」，再次确认；只移除这一工作树，保留分支、docs 和其它仓库。有未提交改动会拒绝。当前 Session 若正在被移除的目录内，成功后回到项目根目录。
+
 ## 一个 Session 只能绑定一组 Worktrees
 
 绑定关系不是插件额外维护的多选列表，而是 Session 的一个工作目录（cwd）：

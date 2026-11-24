@@ -219,6 +219,15 @@ export interface DeletedWorktrees {
  * @param input - feature, mode, and whether to discard uncommitted changes.
  * @returns what was removed and what was kept.
  */
+export function deleteSingleWorktree(
+  sessionId: string | undefined,
+  feature: string,
+  slot: string,
+): Promise<{ ok: boolean; feature: string; repo: string; path: string; branch: string; removed: boolean; branchDeleted: boolean; message: string }> {
+  return callSettings<{ ok: boolean; feature: string; repo: string; path: string; branch: string; removed: boolean; branchDeleted: boolean; message: string }>('POST', `remove?sessionId=${encodeURIComponent(sessionId ?? '')}`, { feature, repo: slot })
+}
+
+/** Remove a whole Worktrees directory. */
 export function deleteWorktrees(
   sessionId: string | undefined,
   input: { feature: string; mode: 'worktrees' | 'all'; force?: boolean },

@@ -1115,6 +1115,14 @@ describe('session workspace', () => {
     assert.equal(unboundPayload.ok, true, unbound.read().slice(0, 200))
     assert.equal(built.cwd(), await canonicalPath(root))
     assert.equal(unboundPayload.value.cwd, await canonicalPath(root))
+
+    const removal = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {},
+      fakeRequest('POST', '/feature-workbench/settings-api/remove?sessionId=s1', { feature: 'feat-ui', repo: 'taichu-info-api' }),
+      removal.res)
+    assert.equal(JSON.parse(removal.read()).ok, true, removal.read())
+    await assert.rejects(stat(join(root, 'feat-ui', 'taichu-info-api')))
+    assert.equal((await stat(join(root, 'feat-ui', 'taichu-info'))).isDirectory(), true)
   })
 
   test('a plain folder of checkouts is not a feature, but its repositories are offered', { timeout: 60_000 }, async () => {
