@@ -69,6 +69,10 @@ class WorkingDirectory extends Service {
     super(ctx, 'workingDirectory')
   }
 
+  get(session) {
+    return session?.header?.cwd ?? project
+  }
+
   async ensure() {
     return project
   }
@@ -107,11 +111,12 @@ class Agents extends Service {
   }
 
   list() {
-    return []
+    // One live Session inside feat-demo, so the panel must report the usage.
+    return [{ session: { id: 's1', header: { cwd: join(project, 'feat-demo') } } }]
   }
 
-  get() {
-    return undefined
+  get(id) {
+    return id === 's1' ? { session: { id: 's1', header: { cwd: join(project, 'feat-demo') } } } : undefined
   }
 }
 
@@ -180,6 +185,8 @@ const snapshot = JSON.parse(response.body)
 assert.equal(snapshot.ok, true, `features route failed: ${response.body.slice(0, 200)}`)
 assert.equal(snapshot.value.features.length, 1)
 assert.ok(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'))
+// A route fiber that forgets to inject `agents` silently reports no usage.
+assert.ok(snapshot.value.features[0].sessions?.includes('s1'), 'panel reports which Sessions use the feature')
 
 response.body = ''
 await routeOf('/feature-workbench/api').handler({

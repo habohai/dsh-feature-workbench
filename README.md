@@ -296,6 +296,9 @@ pnpm build
 
 漏了这一步，代码改了界面也不会变（profile 的 `package.json` 仍写着原路径，重新 `pnpm install` 会把它改回去）。
 
+`verify:routes` 还会断言面板返回了「哪些会话在用某个需求」——面板路由的 `inject` 列表一旦漏掉 `agents`，
+这个字段就会静默变成空，脚本会失败。
+
 `verify:routes` 存在的原因：插件只能读取自己 `inject` 声明过的服务，未声明的服务读到 `undefined`，路由会静默消失、面板 404。脚本提供 `webServer` / `sessions` / `configEditor` / `credentials` 后加载插件，断言两条路由（面板、设置）均已注册，并实际调用 features / doc / settings / token。
 
 更详细的用法见 [docs/USAGE.md](docs/USAGE.md)。
