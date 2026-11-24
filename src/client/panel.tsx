@@ -914,6 +914,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [slots, setSlots] = useState<Record<string, string>>({})
   const [bases, setBases] = useState<Record<string, string>>({})
+  const [releases, setReleases] = useState<Record<string, boolean>>({})
   const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
@@ -1024,6 +1025,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           source: entry.source,
           ...(entry.base === undefined ? {} : { base: entry.base }),
           ...(entry.branch === '' ? {} : { branch: entry.branch }),
+          ...(releases[entry.key] === true ? { release: true } : {}),
         })),
         enter,
         fetch: fetchFirst,
@@ -1212,9 +1214,17 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   </datalist>
                 </FormLabel>
                 {branch !== '' && branch === repo.currentBranch && (
-                  <div style={{ color: TOKEN.warning, fontSize: 10.5, lineHeight: 1.6 }}>
-                    这条分支正被主检出使用，不能同时挂到新工作树；请先在主检出切到别的分支，或选择其它分支。
-                  </div>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>
+                    <input
+                      type="checkbox"
+                      checked={releases[key] === true}
+                      onChange={event => setReleases(current => ({ ...current, [key]: event.target.checked }))}
+                    />
+                    <span>
+                      这条分支正被主检出占用。勾选后会把主检出切回主干，再把它挂到新工作树
+                      （主检出需无未提交改动）。
+                    </span>
+                  </label>
                 )}
                 {branch !== '' && (repo.branches ?? []).includes(branch) && (
                   <div style={{ color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>

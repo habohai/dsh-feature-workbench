@@ -1045,6 +1045,82 @@ describe('removing worktrees directories', () => {
   })
 })
 
+describe('releasing a branch from the main checkout', () => {
+  /**
+   * Repository whose main checkout sits on a feature branch.
+   * @param root - project root.
+   * @returns the repository path and the feature branch name.
+   */
+  async function repoOnFeatureBranch(root: string): Promise<{ repo: string, branch: string }> {
+    const repo = await initRepo(join(root, 'taichu-studio'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'feature/finetune-v2-master'], { cwd: repo })
+    await writeFile(join(repo, 'work.txt'), 'x', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'feature work'], { cwd: repo })
+    return { repo, branch: 'feature/finetune-v2-master' }
+  }
+
+  test('refuses the branch while the main checkout holds it', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const { branch } = await repoOnFeatureBranch(root)
+    const built = install(root, {})
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-reuse',
+      repos: [{ name: 'taichu-studio', branch }],
+    }, root)
+    assert.equal(created.ok, false)
+    assert.match(created.repos[0].error, /主检出占用/u)
+  })
+
+  test('release moves the branch from the main checkout into the new worktree', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const { repo, branch } = await repoOnFeatureBranch(root)
+    const built = install(root, {})
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-reuse',
+      repos: [{ name: 'taichu-studio', branch, release: true }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created.repos))
+    assert.equal(created.repos[0].status, 'attached')
+    assert.equal(created.repos[0].branch, branch)
+
+    const worktree = await canonicalPath(join(root, 'feat-reuse', 'taichu-studio'))
+    const worktreeBranch = await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: worktree })
+    assert.equal(worktreeBranch.stdout.trim(), branch)
+
+    const mainBranch = await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo })
+    assert.equal(mainBranch.stdout.trim(), 'main')
+  })
+
+  test('release refuses a dirty main checkout', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const { repo, branch } = await repoOnFeatureBranch(root)
+    await writeFile(join(repo, 'dirty.txt'), 'x', 'utf8')
+    const built = install(root, {})
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-reuse',
+      repos: [{ name: 'taichu-studio', branch, release: true }],
+    }, root)
+    assert.equal(created.ok, false)
+    assert.match(created.repos[0].error, /未提交改动/u)
+  })
+
+  test('release never steals a branch from another feature worktree', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-studio'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['worktree', 'add', '-b', 'feature/shared', join(root, 'taichu-studio-shared'), 'HEAD'], { cwd: repo })
+    const built = install(root, {})
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-two',
+      repos: [{ name: 'taichu-studio', branch: 'feature/shared', release: true }],
+    }, root)
+    assert.equal(created.ok, false)
+    assert.match(created.repos[0].error, /另一个工作树/u)
+  })
+})
+
 describe('session bindings cache', () => {
   test('remembers once, lists, forgets, and drops vanished worktrees', { timeout: 60_000 }, async () => {
     const root = await tempProject()

@@ -21,6 +21,7 @@ import {
   defaultBranch,
   git,
   isDirectory,
+  isDirty,
   pathExists,
   repositoryRoot,
   worktreeEntries,
@@ -67,6 +68,8 @@ export interface RepoSpecInput {
   source?: string
   branch?: string
   base?: string
+  /** Release an existing branch from the main checkout before attaching it. */
+  release?: boolean
 }
 
 /** Normalized repository request. */
@@ -76,6 +79,8 @@ export interface RepoSpec {
   source?: string
   branch?: string
   base?: string
+  /** Release an existing branch from the main checkout before attaching it. */
+  release?: boolean
 }
 
 /** Arguments of `feature_worktree_create`. */
@@ -236,7 +241,14 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       throw new Error(`repos[${index}] needs a name, or a remote source URL to derive it from`)
     }
     const slot = requireRepositoryName(optional('slot') ?? name)
-    return { name, slot, source, branch: optional('branch'), base: optional('base') }
+    return {
+      name,
+      slot,
+      source,
+      branch: optional('branch'),
+      base: optional('base'),
+      ...(entry.release === true ? { release: true } : {}),
+    }
   })
 }
 
@@ -309,7 +321,37 @@ async function ensureRepoWorktree(request: {
     throw new Error(`directory already exists but is not a registered worktree of ${repository}: ${target}`)
   }
   if (await branchExists(repository, branch, options)) {
-    await git(['-C', repository, 'worktree', 'add', target, branch], options)
+    const attached = await git(['-C', repository, 'worktree', 'add', target, branch], {
+      ...options,
+      allowFailure: true,
+    })
+    if (attached.ok) {
+      return { name: spec.name, slot: spec.slot, status: 'attached', path: target, branch, source: repository }
+    }
+    const occupied = occupiedWorktree(attached.detail)
+    if (occupied === undefined) throw new Error(attached.detail)
+    if (canonical(occupied) !== canonical(repository)) {
+      throw new Error(
+        `分支 ${branch} 正被另一个工作树占用：${occupied}；请先移除那个工作树，`
+        + '或在表单里为它新建分支',
+      )
+    }
+    if (spec.release !== true) {
+      throw new Error(
+        `分支 ${branch} 正被主检出占用：${occupied}；可在表单勾选「从主检出释放这条分支」后重试`,
+      )
+    }
+    if (await isDirty(repository, options)) {
+      throw new Error(`主检出有未提交改动，无法释放分支 ${branch}；请先提交或 stash 后再试`)
+    }
+    const trunk = await defaultBranch(repository, options)
+    if (trunk === undefined || trunk === branch) {
+      throw new Error(`无法确定主检出的主干分支，无法把 ${branch} 从主检出释放出来`)
+    }
+    const released = await git(['-C', repository, 'checkout', trunk], { ...options, allowFailure: true })
+    if (!released.ok) throw new Error(`主检出切回 ${trunk} 失败：${released.detail}`)
+    const retried = await git(['-C', repository, 'worktree', 'add', target, branch], { ...options, allowFailure: true })
+    if (!retried.ok) throw new Error(`分支已从主检出释放，但挂到工作树失败：${retried.detail}`)
     return { name: spec.name, slot: spec.slot, status: 'attached', path: target, branch, source: repository }
   }
   // A repository picked from the list starts from its **default trunk**, not from
@@ -826,4 +868,24 @@ export function explainWorktreeFailure(message: string, branch: string): string 
     return `分支 ${branch} 已被另一个工作树占用：${message}`
   }
   return message
+}
+
+
+/**
+ * Path of the worktree Git reported as already using a branch.
+ * @param message - Git error text.
+ * @returns the path, or undefined when the message is something else.
+ */
+function occupiedWorktree(message: string): string | undefined {
+  const match = /is already (?:checked out|used by worktree) at '([^']+)'/u.exec(message)
+  return match?.[1]
+}
+
+/**
+ * Compare paths that may differ only by symlink canonicalisation.
+ * @param value - absolute path.
+ * @returns comparison key.
+ */
+function canonical(value: string): string {
+  return value.replace(/\/private\/var\//u, '/var/')
 }

@@ -181,7 +181,7 @@ export function createWorkspace(
   sessionId: string | undefined,
   input: {
     feature: string
-    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string }>
+    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string; release?: boolean }>
     enter: boolean
     /** Fetch origin before creating (the base then follows the remote trunk). */
     fetch?: boolean
