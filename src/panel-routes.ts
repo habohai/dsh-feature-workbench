@@ -252,7 +252,7 @@ export async function handlePanelRequest(
     const root = await resolveRouteRoot(ctx, settings, sessionId)
     if (pathname === `${PANEL_API_PATH}/features`) {
       const refresh = url.searchParams.get('refresh') === '1'
-      const snapshot = await scanPanel(root, settings, refresh)
+      const snapshot = await scanPanel(root, settings, refresh, undefined, { includeLegacy: url.searchParams.get('legacy') !== '0' })
       const sessions = optionalService(() => ctx.sessions)
       let session
       try {

@@ -1518,7 +1518,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
     try {
-      const next = await fetchFeatures(sessionId, refresh)
+      const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
       setSnapshot(next)
       setError(undefined)
     } catch (reason) {

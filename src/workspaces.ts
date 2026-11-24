@@ -27,6 +27,7 @@ import {
   worktreeEntries,
 } from './git.js'
 import { branchForFeature, featurePath, requireFeatureName, requireRepositoryName } from './layout.js'
+import { mapLimit } from './async.js'
 
 /** Upper bound on repositories per feature request. */
 const MAX_REPOS = 20
@@ -477,6 +478,8 @@ export async function createFeature(
 /** Options for a project scan. */
 export interface ScanOptions {
   includeStatus?: boolean
+  /** Whether to look for legacy worktrees parked in the project root (default true). */
+  includeLegacy?: boolean
   signal?: AbortSignal
 }
 
@@ -520,16 +523,17 @@ export async function scanProject(
     .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
     .map(entry => entry.name)
     .sort()
-  const features: ListedFeature[] = []
-  for (const name of names.slice(0, 100)) {
+  const described = await mapLimit(names.slice(0, 100), 3, async (name): Promise<ListedFeature | undefined> => {
     const dir = join(root, name)
-    // Only directories this bundle manages are features: `FEATURE.md` is the
+    // Only directories this bundle manages are features: the index file is the
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a feature.
-    if (!(await isWorkspaceDirectory(dir))) continue
-    const repos = await describeFeatureRepos(dir, settings, describe)
-    const docs = await listDocs(dir, settings)
-    features.push({
+    if (!(await isWorkspaceDirectory(dir))) return undefined
+    const [repos, docs] = await Promise.all([
+      describeFeatureRepos(dir, settings, describe),
+      listDocs(dir, settings),
+    ])
+    return {
       name,
       dir,
       repos: repos.map(repo => {
@@ -538,24 +542,31 @@ export async function scanProject(
         return row
       }),
       docs,
-    })
-  }
+    }
+  })
+  const features = described.filter((feature): feature is ListedFeature => feature !== undefined)
   const featureNames = new Set(features.map(feature => feature.name))
   const legacy: LegacyWorktree[] = []
-  for (const entry of entries) {
-    if (legacy.length >= 100) break
-    if (!entry.isDirectory() || entry.name.startsWith('.') || featureNames.has(entry.name)) continue
-    const dir = join(root, entry.name)
-    const top = await repositoryRoot(dir, describe)
-    if (top === undefined || top !== await canonicalPath(dir)) continue
-    const worktrees = await worktreeEntries(dir, describe)
-    const main = worktrees[0]
-    if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) continue
-    for (const worktree of worktrees.slice(1)) {
-      if (legacy.length >= 100) break
-      if (dirname(await canonicalPath(worktree.path)) !== root) continue
-      legacy.push({ repo: entry.name, path: worktree.path, branch: worktree.branch })
-    }
+  if (options.includeLegacy !== false) {
+    const candidates = entries
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !featureNames.has(entry.name))
+      .map(entry => entry.name)
+    const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
+      const dir = join(root, name)
+      const top = await repositoryRoot(dir, describe)
+      if (top === undefined || top !== await canonicalPath(dir)) return []
+      const worktrees = await worktreeEntries(dir, describe)
+      const main = worktrees[0]
+      if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) return []
+      const rows: LegacyWorktree[] = []
+      for (const worktree of worktrees.slice(1)) {
+        if (dirname(await canonicalPath(worktree.path)) !== root) continue
+        rows.push({ repo: name, path: worktree.path, branch: worktree.branch })
+      }
+      return rows
+    })
+    for (const rows of found) legacy.push(...rows)
+    if (legacy.length > 100) legacy.length = 100
   }
   if (legacy.length >= 100) warnings.push('legacy list truncated at 100 entries')
   return { features, legacy, warnings }

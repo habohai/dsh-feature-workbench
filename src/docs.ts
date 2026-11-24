@@ -9,7 +9,7 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { canonicalPath, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
+import { canonicalPath, checkoutState, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { authorLabel, docRelativePath } from './layout.js'
 import type { DocKind } from './layout.js'
 
@@ -263,21 +263,33 @@ export async function describeFeatureRepos(
   } catch {
     return []
   }
+  const directories = entries
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== settings.docsDir)
+    .map(entry => entry.name)
+  // Describe the worktrees concurrently: each one costs a couple of Git calls.
+  const limit = 6
+  const groups: string[][] = []
+  for (let index = 0; index < directories.length; index += limit) groups.push(directories.slice(index, index + limit))
   const rows: FeatureRepo[] = []
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === settings.docsDir) continue
-    const directory = join(featureDir, entry.name)
-    const top = await repositoryRoot(directory, { signal, timeoutMs })
-    if (top === undefined) continue
-    if (top !== await canonicalPath(directory)) continue
-    const repo: FeatureRepo = {
-      name: entry.name,
-      repository: basename((await worktreeEntries(directory, { signal, timeoutMs }))[0]?.path ?? top),
-      path: directory,
-      branch: await currentBranch(directory, { signal, timeoutMs }),
-    }
-    if (includeStatus) repo.dirty = await isDirty(directory, { signal, timeoutMs })
-    rows.push(repo)
+  for (const group of groups) {
+    const described = await Promise.all(group.map(async (name): Promise<FeatureRepo | undefined> => {
+      const directory = join(featureDir, name)
+      const top = await repositoryRoot(directory, { signal, timeoutMs })
+      if (top === undefined) return undefined
+      if (top !== await canonicalPath(directory)) return undefined
+      const state = includeStatus
+        ? await checkoutState(directory, { signal, timeoutMs })
+        : { branch: await currentBranch(directory, { signal, timeoutMs }), dirty: false }
+      const repo: FeatureRepo = {
+        name,
+        repository: basename((await worktreeEntries(directory, { signal, timeoutMs }))[0]?.path ?? top),
+        path: directory,
+        branch: state.branch,
+      }
+      if (includeStatus) repo.dirty = state.dirty
+      return repo
+    }))
+    for (const repo of described) if (repo !== undefined) rows.push(repo)
   }
   return rows.sort((left, right) => left.name.localeCompare(right.name))
 }

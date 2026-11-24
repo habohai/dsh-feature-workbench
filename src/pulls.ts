@@ -13,7 +13,8 @@ import { listBranchPulls, parseGiteeRemote, tokenRefForHost } from './gitee.js'
 import { githubTokenRef, listGithubPulls } from './github.js'
 import type { FetchLike } from './gitee.js'
 import { git } from './git.js'
-import { scanProject } from './workspaces.js'
+import { scanProjectCached } from './panel-data.js'
+import { mapLimit } from './async.js'
 
 /** How long one Gitee scan is reused. */
 const CACHE_TTL_MS = 30_000
@@ -84,7 +85,11 @@ export async function collectPulls(
   if (options.refresh !== true && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) {
     return cached.value
   }
-  const scan = await scanProject(options.root, settings, { signal: options.signal })
+  const scan = await scanProjectCached(options.root, settings, {
+    includeStatus: false,
+    includeLegacy: false,
+    signal: options.signal,
+  })
   const notes: string[] = []
   const giteeTokens = new Map<string, string | undefined>()
   for (const host of settings.giteeHosts) giteeTokens.set(host, await resolveTokenRef(ctx, tokenRefForHost(host)))
@@ -98,85 +103,79 @@ export async function collectPulls(
   if (githubTokens.size > 0 && [...githubTokens.values()].every(value => value === undefined)) {
     notes.push('未配置 GitHub token：在设置里为 GitHub 实例填 token 后，GitHub 仓库的 PR 才可查询')
   }
-  let budget = MAX_REPOS
-  let truncated = false
-  const features: PanelPulls['features'] = []
-  for (const feature of scan.features.slice(0, 10)) {
-    const repos: PanelRepoPulls[] = []
+
+  // One row per repository, fetched concurrently: sequential network calls made
+  // the PR column take many seconds on a slow instance.
+  const jobs: Array<{ featureIndex: number, repo: { name: string, path: string, branch: string } }> = []
+  for (const [featureIndex, feature] of scan.features.slice(0, 10).entries()) {
     for (const repo of feature.repos) {
-      if (budget <= 0) {
-        truncated = true
-        break
+      if (jobs.length >= MAX_REPOS) break
+      jobs.push({ featureIndex, repo: { name: repo.name, path: repo.path, branch: repo.branch } })
+    }
+  }
+  const truncated = jobs.length >= MAX_REPOS && scan.features.reduce((sum, feature) => sum + feature.repos.length, 0) > MAX_REPOS
+
+  const rows = await mapLimit(jobs, 4, async (job): Promise<PanelRepoPulls> => {
+    const repo = job.repo
+    const remote = await git(['-C', repo.path, 'remote', 'get-url', 'origin'], {
+      signal: options.signal,
+      timeoutMs: settings.gitTimeoutMs,
+      allowFailure: true,
+    })
+    const parsed = remote.ok ? parseGiteeRemote(remote.stdout) : undefined
+    if (parsed === undefined) {
+      return {
+        repo: repo.name,
+        host: '',
+        ownerRepo: '',
+        branch: repo.branch,
+        pulls: [],
+        error: remote.ok ? '无法解析 origin' : '没有 origin 远端',
       }
-      budget -= 1
-      const remote = await git(['-C', repo.path, 'remote', 'get-url', 'origin'], {
-        signal: options.signal,
-        timeoutMs: settings.gitTimeoutMs,
-        allowFailure: true,
-      })
-      const parsed = remote.ok ? parseGiteeRemote(remote.stdout) : undefined
-      if (parsed === undefined) {
-        repos.push({
-          repo: repo.name,
-          host: '',
-          ownerRepo: '',
-          branch: repo.branch,
-          pulls: [],
-          error: remote.ok ? '无法解析 origin' : '没有 origin 远端',
-        })
-        continue
-      }
-      const ownerRepo = `${parsed.owner}/${parsed.repo}`
-      const isGithub = settings.githubHosts.includes(parsed.host)
-      const isGitee = settings.giteeHosts.includes(parsed.host)
-      if (!isGithub && !isGitee) {
-        repos.push({
-          repo: repo.name,
-          host: parsed.host,
-          ownerRepo,
-          branch: repo.branch,
-          pulls: [],
-          error: `${parsed.host} 不在 PR 实例列表里（Gitee 或 GitHub）`,
-        })
-        continue
-      }
-      const token = isGithub ? githubTokens.get(parsed.host) : giteeTokens.get(parsed.host)
-      if (token === undefined) {
-        // The project-level note explains the missing token; repeating it per
-        // repository would bury the useful rows.
-        repos.push({ repo: repo.name, host: parsed.host, ownerRepo, branch: repo.branch, pulls: [] })
-        continue
-      }
-      const result = isGithub
-        ? await listGithubPulls({
-          repository: parsed,
-          branch: repo.branch,
-          token,
-          fetchImpl: options.fetchImpl,
-          signal: options.signal,
-          timeoutMs: 8_000,
-        })
-        : await listBranchPulls({
-          repository: parsed,
-          branch: repo.branch,
-          token,
-          fetchImpl: options.fetchImpl,
-          signal: options.signal,
-          timeoutMs: 8_000,
-        })
-      const row: PanelRepoPulls = {
+    }
+    const ownerRepo = `${parsed.owner}/${parsed.repo}`
+    const isGithub = settings.githubHosts.includes(parsed.host)
+    const isGitee = settings.giteeHosts.includes(parsed.host)
+    if (!isGithub && !isGitee) {
+      return {
         repo: repo.name,
         host: parsed.host,
         ownerRepo,
         branch: repo.branch,
-        pulls: result.pulls,
+        pulls: [],
+        error: `${parsed.host} 不在 PR 实例列表里（Gitee 或 GitHub）`,
       }
-      if (result.error !== undefined) row.error = result.error
-      repos.push(row)
     }
-    features.push({ feature: feature.name, repos })
-    if (truncated) break
-  }
+    const token = isGithub ? githubTokens.get(parsed.host) : giteeTokens.get(parsed.host)
+    if (token === undefined) {
+      // The project-level note explains the missing token; repeating it per
+      // repository would bury the useful rows.
+      return { repo: repo.name, host: parsed.host, ownerRepo, branch: repo.branch, pulls: [] }
+    }
+    const request = {
+      repository: parsed,
+      branch: repo.branch,
+      token,
+      fetchImpl: options.fetchImpl,
+      signal: options.signal,
+      timeoutMs: 6_000,
+    }
+    const result = isGithub ? await listGithubPulls(request) : await listBranchPulls(request)
+    const row: PanelRepoPulls = {
+      repo: repo.name,
+      host: parsed.host,
+      ownerRepo,
+      branch: repo.branch,
+      pulls: result.pulls,
+    }
+    if (result.error !== undefined) row.error = result.error
+    return row
+  })
+
+  const features: PanelPulls['features'] = scan.features.slice(0, 10).map((feature, featureIndex) => ({
+    feature: feature.name,
+    repos: rows.filter((_row, index) => jobs[index]?.featureIndex === featureIndex),
+  }))
   if (truncated) notes.push(`PR 查询已达到 ${MAX_REPOS} 个仓库上限，其余未查询`)
   const value: PanelPulls = {
     tokenConfigured: [...giteeTokens.values(), ...githubTokens.values()].some(value => value !== undefined),

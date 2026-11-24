@@ -45,9 +45,36 @@ PRD、PR 评审提问、QA 记录、Bug 详情统一收进 `<需求>/docs/`，�
 
 ## 会话标题
 
-面板第一行显示 `会话 <标题>`（id 只在悬停提示里，不给人类看）。页脚的 `插件 x.y.z` 是**本插件**的版本，不是 DSH 的版本；排查「界面没更新」时先看它。标题不在 Session header 里，而是通过 Host 的
-`ctx.sessionQuery.readTitleSnapshots(ids)` 批量读取（可选服务，缺失时只用短 id）。
-每次面板请求都会重新读一次，所以会话改名后切换会话或刷新即可看到新标题。
+面板第一行显示 `会话 <标题>`（id 只在悬停提示里）。页脚的 `插件 x.y.z` 是**本插件**的版本，不是 DSH 的版本；排查「界面没更新」时先看它。
+
+标题不在 Session header 里，读取顺序：
+
+1. `ctx.sessionTitle.get(session).title`（Host 有该服务时最快）；
+2. 会话日志里的 `session/title` 事件——日志是多帧 zstd，逐帧解码取最后一条，结果缓存 5 秒；
+3. DSH 投影缓存 `overview-cache.v3`；
+4. 都没有时显示「未命名会话」。
+
+每次面板请求都会重读一次，所以会话改名后切换会话或刷新即可看到。
+
+## 性能
+
+面板打开会触发一次项目扫描（读取 Git 状态、PR、标题），做了这些优化：
+
+| 优化 | 效果 |
+| --- | --- |
+| 每个工作树只跑一次 `git status --porcelain=v2 --branch` | 原来 branch 和 dirty 各一次 Git 调用，减半 |
+| 扫描按 3~6 并发（`mapLimit`） | 工作树和仓库并行读取，不再串行 |
+| 面板与 PR 列共享扫描缓存（10 秒，含在途去重） | 一次打开只扫一遍项目 |
+| 遗留工作树只由「管理」页签请求 | 本会话页签跳过全根目录的工作树探测 |
+| PR 查询 4 路并发、单请求 6 秒超时 | 原来串行，慢实例上会拖到十几秒 |
+
+实测（本项目 78 个目录、3 个 Workspace）：
+
+```text
+全量扫描（状态 + 遗留）   ~310ms
+本会话页签（状态）        ~110ms
+PR 列复用缓存后的扫描     ~35ms
+```
 
 ## 界面
 
@@ -105,7 +132,7 @@ PR 按各 slot 的 origin 与分支查询。合并主干、打 tag 仍是显式�
 | **git worktree** | 单个仓库的一个检出，即 `Workspace/<仓库>/`，有自己的分支 |
 
 所以：**一个 Session 绑定一个 Workspace**；一个 Workspace 下面有多个 git worktree。
-工具名仍然是 `feature_worktree_*`（历史原因，保持兼容），它们操作的是 Workspace 里的 git worktree。
+工具名也统一成 `workspace_*`；它们操作的是 Workspace 里的 git worktree。
 
 ## 目录布局
 
@@ -141,7 +168,8 @@ ai-platform/                        # Session 打开的项目目录
 | `workspace_docs_write` | 按 kind 写到固定位置：`prd`、`design`、`pr-review`、`qa`、`bug`、`note`，默认追加并刷新索引 |
 | `workspace_adopt` | 把已有的旧工作树 `git worktree move` 进 `<需求>/<仓库>` |
 | `workspace_worktree_remove` | 移除需求里的某个工作树；默认保留分支，有未提交改动需要 `force` |
-| `workspace_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部 |
+| `workspace_remove` | 删除整个 Workspace：`mode: worktrees`（默认）只移除工作树、保留 `docs/` 与 `WORKSPACE.md`；`mode: all` 连目录一起删 |
+| `workspace_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部；`feature` 可把多个不同分支的旧工作树并进一个 Workspace |
 
 此外插件会向所有 Agent 注入一段约定，说明上述布局与文档目录，新会话无需重复交代。
 
@@ -335,7 +363,7 @@ token 不写进配置文件：Host 通过凭据 seam 存取，设置页只拿到
 ```bash
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 49 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加在 jsdom 里真实渲染面板（点文档、点新建、故意崩溃看错误边界）的两个用例
+pnpm test             # 59 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee PR、前端产物，外加在 jsdom 里真实渲染面板（点文档、点新建、故意崩溃看错误边界）的两个用例
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由（需在 DSH shell 内运行）
 ```
 

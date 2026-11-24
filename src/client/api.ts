@@ -51,10 +51,15 @@ async function callRoute<T>(method: string, params: Record<string, string | unde
  * @param refresh - whether the Host should bypass its short-lived cache.
  * @returns features, repository branches, documents, and legacy worktrees.
  */
-export function fetchFeatures(sessionId: string | undefined, refresh: boolean): Promise<PanelSnapshot> {
+export function fetchFeatures(
+  sessionId: string | undefined,
+  refresh: boolean,
+  options: { legacy?: boolean } = {},
+): Promise<PanelSnapshot> {
   return callRoute<PanelSnapshot>('features', {
     sessionId,
     refresh: refresh ? '1' : undefined,
+    legacy: options.legacy === true ? '1' : '0',
   })
 }
 
