@@ -262,6 +262,8 @@ describe('repository picker and trunk base', () => {
     assert.equal(row.currentBranch, 'feat/wip')
     assert.equal(row.dirty, false)
     assert.equal(row.behind, undefined)
+    assert.ok(row.branches.includes('main'))
+    assert.ok(row.branches.includes('feat/wip'))
 
     await writeFile(join(repo, 'dirty.txt'), 'x', 'utf8')
     const dirty = await listLocalRepositories(root, normalizeConfig({}))
@@ -294,6 +296,15 @@ describe('repository picker and trunk base', () => {
     assert.equal(explicit.ok, true)
     const explicitLog = await run('git', ['-C', join(root, 'feat-explicit', 'taichu-info'), 'log', '--oneline'], {})
     assert.equal(explicitLog.stdout.trim().split('\n').length, 2, 'explicit base still wins')
+
+    // The picker defaults to the checkout's current branch, so its commits travel along.
+    const fromCurrent = await call(built, 'feature_worktree_create', {
+      feature: 'feat-current',
+      repos: [{ name: 'taichu-info', base: 'feat/wip' }],
+    }, root)
+    assert.equal(fromCurrent.ok, true)
+    const currentLog = await run('git', ['-C', join(root, 'feat-current', 'taichu-info'), 'log', '--oneline'], {})
+    assert.equal(currentLog.stdout.trim().split('\n').length, 2)
   })
 })
 

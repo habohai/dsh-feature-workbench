@@ -167,4 +167,6 @@ export interface LocalRepository {
   behind?: number
   /** Commits the checkout is ahead of `origin/<default>`; undefined without a remote ref. */
   ahead?: number
+  /** Local branches plus `origin/*`; the create form offers these as the base branch. */
+  branches: string[]
 }

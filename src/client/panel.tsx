@@ -527,6 +527,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [feature, setFeature] = useState(initialFeature ?? '')
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [slots, setSlots] = useState<Record<string, string>>({})
+  const [bases, setBases] = useState<Record<string, string>>({})
   const [enter, setEnter] = useState(initialFeature === undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -552,9 +553,14 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const chosen = (repos ?? []).filter(repo => picked[repo.path] === true)
   // Every entry carries its own branch: repositories of one requirement often
   // live on different branches, so there is no meaningful "shared branch".
+  const baseOf = (repo: LocalRepository): string => {
+    const pickedBase = bases[repo.path]
+    if (pickedBase !== undefined && pickedBase !== '') return pickedBase
+    return repo.currentBranch ?? repo.defaultBranch ?? 'HEAD'
+  }
   const entries = [
-    ...chosen.map(repo => ({ key: `local:${repo.name}`, label: repo.name, name: repo.name, source: repo.path })),
-    ...extraSources.map((source, index) => ({ key: `src:${index}:${source}`, label: source, name: undefined, source })),
+    ...chosen.map(repo => ({ key: `local:${repo.name}`, label: repo.name, name: repo.name, source: repo.path, base: baseOf(repo) })),
+    ...extraSources.map((source, index) => ({ key: `src:${index}:${source}`, label: source, name: undefined, source, base: undefined })),
   ]
   const total = entries.length
 
@@ -579,6 +585,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
             ...(entry.name === undefined ? {} : { name: entry.name }),
             ...(slot === '' ? {} : { slot }),
             source: entry.source,
+            ...(entry.base === undefined ? {} : { base: entry.base }),
             ...(branch === '' ? {} : { branch }),
           }
         }),
@@ -659,7 +666,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           />
         ))}
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 11, margin: '2px 0 4px' }}>
-          <span style={{ color: TOKEN.muted }}>本地仓库</span>
+          <span style={{ color: TOKEN.muted }}>Git 仓库</span>
           <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted }}>
             <input
               type="checkbox"
@@ -697,16 +704,23 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
                   />
                   <span style={{ fontFamily: MONO }}>{repo.name}</span>
-                  {repo.defaultBranch !== undefined && (
-                    <span style={{ color: TOKEN.muted, fontSize: 10.5 }} title="新建 worktree 的基线（默认主干）">
-                      主干 {repo.defaultBranch}
-                    </span>
-                  )}
-                  {repo.currentBranch !== undefined && repo.currentBranch !== repo.defaultBranch && (
-                    <span style={{ color: TOKEN.warning, fontSize: 10.5 }} title="当前检出分支（不是新 worktree 的基线）">
-                      当前 {repo.currentBranch}
-                    </span>
-                  )}
+                  <select
+                    value={baseOf(repo)}
+                    disabled={picked[repo.path] !== true}
+                    title="开发分支（feat/<需求>）从这条基线拉出"
+                    onChange={event => setBases(current => ({ ...current, [repo.path]: event.target.value }))}
+                    style={{ ...INPUT, maxWidth: 190, fontSize: 11, padding: '1px 4px' }}
+                  >
+                    {[
+                      ...(repo.currentBranch === undefined ? [] : [{ value: repo.currentBranch, label: `当前 ${repo.currentBranch}` }]),
+                      ...(repo.defaultBranch === undefined ? [] : [{ value: repo.defaultBranch, label: `主干 ${repo.defaultBranch}` }]),
+                      ...(repo.branches ?? [])
+                        .filter(branch => branch !== repo.currentBranch && branch !== repo.defaultBranch)
+                        .map(branch => ({ value: branch, label: branch })),
+                    ].map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
                   {repo.dirty && (
                     <span style={{ color: TOKEN.warning, fontSize: 10.5 }} title="未提交改动留在主检出，不会被复制">
                       ● 未提交

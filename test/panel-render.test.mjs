@@ -155,7 +155,7 @@ test('the panel renders and opens the create form', async () => {
       console.log('REACT ERRORS:\n' + errors.join('\n---\n'))
     }
     assert.match(container.textContent, /新建 worktrees/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
-    assert.match(container.textContent, /读取中|本地仓库/u)
+    assert.match(container.textContent, /读取中|Git 仓库|本地仓库/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
   } finally {
     console.error = originalError

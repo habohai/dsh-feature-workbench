@@ -198,6 +198,14 @@ export async function listLocalRepositories(
         allowFailure: true,
       })
     }
+    const refs = await git(['-C', source, 'for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin'], {
+      ...gitOptions,
+      allowFailure: true,
+    })
+    const branches = refs.ok
+      ? refs.stdout.split('\n').map(line => line.trim())
+        .filter(line => line !== '' && line !== 'origin' && line !== 'origin/HEAD')
+        : []
     const trunk = await defaultBranch(source, gitOptions)
     const head = await currentBranch(source, gitOptions)
     const dirty = await isDirty(source, gitOptions)
@@ -224,6 +232,7 @@ export async function listLocalRepositories(
       ...(trunk === undefined ? {} : { defaultBranch: trunk }),
       ...(head === undefined || head === '' ? {} : { currentBranch: head }),
       dirty,
+      branches,
       ...(ahead === undefined ? {} : { ahead }),
       ...(behind === undefined ? {} : { behind }),
     })
