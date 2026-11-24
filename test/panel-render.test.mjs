@@ -164,20 +164,22 @@ test('the panel renders and opens the create form', async () => {
       console.log('REACT ERRORS:\n' + errors.join('\n---\n'))
     }
     assert.match(container.textContent, /新建 worktrees/u, `create form opened: ${container.textContent?.slice(0, 200)}`)
-    assert.match(container.textContent, /读取中|Git 仓库|本地仓库/u)
+    assert.match(container.textContent, /选择仓库|已选/u)
     assert.ok(calls.some(url => url.includes('/repos')), 'repos endpoint requested')
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    // The branch is reachable before the checkbox: clicking the branch shortcut
-    // selects the repository and opens the picker.
-    const shortcut = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.startsWith('自动 feat/'))
-    assert.ok(shortcut !== undefined, 'branch shortcut rendered')
-    shortcut.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    // Selecting a repository reveals its editor in the "已选" section; the
+    // branch list there is searchable.
+    const repoLabel = [...container.querySelectorAll('label')]
+      .find(label => label.textContent?.includes('taichu-info'))
+    assert.ok(repoLabel !== undefined, 'repository row present')
+    const repoCheckbox = repoLabel.querySelector('input[type="checkbox"]')
+    repoCheckbox.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
     const branchInputs = [...container.querySelectorAll('input')]
-      .filter(input => input.placeholder?.startsWith('feat/') && input.readOnly === false)
-    assert.ok(branchInputs.length > 0, 'branch picker opened')
+      .filter(input => input.placeholder?.startsWith('feat/'))
+    assert.ok(branchInputs.length > 0, 'branch picker opened for the selected repo')
     const branchInput = branchInputs[0]
+    branchInput.focus()
     branchInput.value = 'some-long'
     branchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
@@ -186,8 +188,6 @@ test('the panel renders and opens the create form', async () => {
     assert.ok(option !== undefined, 'branch option present')
     option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
-    const checkedBoxes = [...container.querySelectorAll('input[type="checkbox"]')].filter(box => box.checked)
-    assert.ok(checkedBoxes.length >= 1, 'choosing a branch keeps the repository selected')
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
 
