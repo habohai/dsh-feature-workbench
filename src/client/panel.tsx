@@ -252,7 +252,10 @@ function BindingSwitcher(props: {
               {entry.slot === '' ? '' : ` / ${entry.slot}`}
             </span>
             {entry.branch !== '' && (
-              <span style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 10, flex: 'none', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span
+                title={entry.branch}
+                style={{ color: TOKEN.muted, fontFamily: MONO, fontSize: 10, flex: 'none', maxWidth: 84, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
                 {entry.branch}
               </span>
             )}
