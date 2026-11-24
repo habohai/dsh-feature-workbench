@@ -286,6 +286,19 @@ function FeatureCard(props: {
             解绑
           </button>
         )}
+        {badge === undefined && onBind !== undefined && (
+          <button
+            type="button"
+            title="把本会话绑定到这组 Worktrees"
+            onClick={(event) => {
+              event.stopPropagation()
+              onBind(feature.dir)
+            }}
+            style={{ appearance: 'none', border: 'none', background: 'transparent', color: TOKEN.muted, fontSize: 10.5, padding: 0, cursor: 'pointer', flex: 'none' }}
+          >
+            绑定 Worktrees
+          </button>
+        )}
         {onAdd !== undefined && (
           <button
             type="button"
