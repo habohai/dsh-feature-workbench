@@ -163,8 +163,12 @@ export interface CreatedWorkspace {
  * @param sessionId - Session whose project is scanned.
  * @returns local repositories sorted by name.
  */
-export function fetchLocalRepositories(sessionId: string | undefined): Promise<LocalRepository[]> {
-  return callSettings<LocalRepository[]>('GET', `repos?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+export function fetchLocalRepositories(
+  sessionId: string | undefined,
+  options: { fetch?: boolean } = {},
+): Promise<LocalRepository[]> {
+  const suffix = options.fetch === true ? '&fetch=1' : ''
+  return callSettings<LocalRepository[]>('GET', `repos?sessionId=${encodeURIComponent(sessionId ?? '')}${suffix}`)
 }
 
 /**
@@ -179,6 +183,8 @@ export function createWorkspace(
     feature: string
     repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string }>
     enter: boolean
+    /** Fetch origin before creating (the base then follows the remote trunk). */
+    fetch?: boolean
   },
 ): Promise<CreatedWorkspace> {
   return callSettings<CreatedWorkspace>('POST', `create?sessionId=${encodeURIComponent(sessionId ?? '')}`, input)

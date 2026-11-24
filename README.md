@@ -82,7 +82,7 @@ ai-platform/                        # Session 打开的项目目录
 `repos[].source` 既可以是本地检出路径，也可以是 Git URL（`https://gitee.com/...`、`git@gitee.com:...`、`ssh://`、`file://`）：
 
 - 有分支 → 在该分支上建工作树（复用同分支的已有工作树）；
-- 没有分支 → 从 `base`（默认 HEAD）新建 `feat/<需求>` 分支再建工作树；
+- 没有分支 → 从 `base` 新建 `feat/<需求>` 分支再建工作树；`base` 默认取仓库**默认主干**（`origin/HEAD` → `main` → `master`，都没有才回退 `HEAD`），传 `base` 则按传入值；`fetch: true` 会先 `git fetch --prune origin`；
 - **本地没有检出时自动 clone 到 `<项目>/<仓库>`**，再在需求目录里建工作树；`name` 可省略，从 URL 尾部取；
 - clone 用 git 自己的凭据（SSH key / credential helper），插件**不会**把面板 token 塞进 URL——否则 token 会写进新仓库的 `.git/config`。
 

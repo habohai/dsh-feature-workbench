@@ -21,7 +21,7 @@ import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, token
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
-import { classifyDoc, readPanelDocument } from '../src/panel-data.js'
+import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath } from '../src/git.js'
@@ -246,6 +246,54 @@ describe('conventions', () => {
   test('rejects a feature name that escapes the project', () => {
     assert.throws(() => requireFeatureName('../escape'), /without separators|one directory name/u)
     assert.equal(slugify('Review Finding #3'), 'review-finding-3')
+  })
+})
+
+describe('repository picker and trunk base', () => {
+  test('lists trunk, current branch, and dirty state for each checkout', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'feat/wip'], { cwd: repo })
+    const clean = await listLocalRepositories(root, normalizeConfig({}))
+    const row = clean.find(item => item.name === 'taichu-info')
+    assert.ok(row)
+    assert.equal(row.defaultBranch, 'main')
+    assert.equal(row.currentBranch, 'feat/wip')
+    assert.equal(row.dirty, false)
+    assert.equal(row.behind, undefined)
+
+    await writeFile(join(repo, 'dirty.txt'), 'x', 'utf8')
+    const dirty = await listLocalRepositories(root, normalizeConfig({}))
+    assert.equal(dirty.find(item => item.name === 'taichu-info')?.dirty, true)
+  })
+
+  test('new worktrees start from the trunk, not from the checked-out branch', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'feat/wip'], { cwd: repo })
+    await writeFile(join(repo, 'wip.txt'), 'wip', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'wip'], { cwd: repo })
+    const built = install(root, {})
+
+    const created = await call(built, 'feature_worktree_create', {
+      feature: 'feat-trunk',
+      repos: [{ name: 'taichu-info' }],
+    }, root)
+    assert.equal(created.ok, true)
+    const worktree = join(root, 'feat-trunk', 'taichu-info')
+    const log = await run('git', ['-C', worktree, 'log', '--oneline'], {})
+    assert.equal(log.stdout.trim().split('\n').length, 1, 'only the trunk commit is present')
+
+    const explicit = await call(built, 'feature_worktree_create', {
+      feature: 'feat-explicit',
+      repos: [{ name: 'taichu-info', base: 'feat/wip' }],
+    }, root)
+    assert.equal(explicit.ok, true)
+    const explicitLog = await run('git', ['-C', join(root, 'feat-explicit', 'taichu-info'), 'log', '--oneline'], {})
+    assert.equal(explicitLog.stdout.trim().split('\n').length, 2, 'explicit base still wins')
   })
 })
 

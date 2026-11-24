@@ -8,7 +8,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { canonicalPath, git, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
+import { canonicalPath, currentBranch, defaultBranch, git, isDirty, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { requireFeatureName } from './layout.js'
 import type { DocKind } from './layout.js'
 import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
@@ -177,7 +177,7 @@ export async function readPanelDocument(
 export async function listLocalRepositories(
   root: string,
   settings: WorkbenchSettings,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; fetch?: boolean } = {},
 ): Promise<LocalRepository[]> {
   const gitOptions = { signal: options.signal, timeoutMs: settings.gitTimeoutMs }
   const found = new Map<string, LocalRepository>()
@@ -188,11 +188,44 @@ export async function listLocalRepositories(
     const source = main === undefined ? await canonicalPath(directory) : await canonicalPath(main.path)
     if (found.has(source)) return
     const remote = await git(['-C', source, 'remote', 'get-url', 'origin'], { ...gitOptions, allowFailure: true })
+    const origin = remote.ok ? remote.stdout.trim() : ''
+    // Trunk + drift: the create form shows them so a repository picked from the
+    // list starts from the default branch, not whatever the checkout has now.
+    if (options.fetch === true && origin !== '') {
+      await git(['-C', source, 'fetch', '--prune', 'origin'], {
+        ...gitOptions,
+        timeoutMs: Math.max(settings.gitTimeoutMs, 60_000),
+        allowFailure: true,
+      })
+    }
+    const trunk = await defaultBranch(source, gitOptions)
+    const head = await currentBranch(source, gitOptions)
+    const dirty = await isDirty(source, gitOptions)
+    let ahead: number | undefined
+    let behind: number | undefined
+    if (trunk !== undefined) {
+      const counts = await git(['-C', source, 'rev-list', '--left-right', '--count', `HEAD...origin/${trunk}`], {
+        ...gitOptions,
+        allowFailure: true,
+      })
+      if (counts.ok) {
+        const [left, right] = counts.stdout.trim().split(/\s+/u)
+        const aheadValue = Number.parseInt(left ?? '', 10)
+        const behindValue = Number.parseInt(right ?? '', 10)
+        if (Number.isFinite(aheadValue)) ahead = aheadValue
+        if (Number.isFinite(behindValue)) behind = behindValue
+      }
+    }
     found.set(source, {
       name: basename(source),
       path: source,
-      origin: remote.ok ? remote.stdout.trim() : '',
+      origin,
       group,
+      ...(trunk === undefined ? {} : { defaultBranch: trunk }),
+      ...(head === undefined || head === '' ? {} : { currentBranch: head }),
+      dirty,
+      ...(ahead === undefined ? {} : { ahead }),
+      ...(behind === undefined ? {} : { behind }),
     })
   }
   let entries

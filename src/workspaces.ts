@@ -83,6 +83,8 @@ export interface CreateArgs {
   repos: RepoSpecInput[]
   enter?: string
   docs?: boolean
+  /** Fetch `origin` before creating, so the base follows the remote trunk. */
+  fetch?: boolean
 }
 
 /** Per-repository outcome of a create call. */
@@ -249,6 +251,7 @@ async function ensureRepoWorktree(request: {
   settings: WorkbenchSettings
   spec: RepoSpec
   exec: ToolRunContext
+  fetch?: boolean
 }): Promise<RepoOutcome> {
   const { feature, featureDir, root, settings, spec, exec } = request
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
@@ -277,6 +280,15 @@ async function ensureRepoWorktree(request: {
     repository = await repositoryRoot(source, options)
     if (repository === undefined) throw new Error(`${source} is not a Git repository`)
   }
+  if (request.fetch === true) {
+    // Optional: follow the remote trunk. Failures are non-fatal (offline use is normal);
+    // the create still proceeds from whatever the local refs hold.
+    await git(['-C', repository, 'fetch', '--prune', 'origin'], {
+      ...options,
+      timeoutMs: Math.max(settings.gitTimeoutMs, 60_000),
+      allowFailure: true,
+    })
+  }
   const branch = spec.branch ?? branchForFeature(feature, settings.branchPrefix)
   const registered = await worktreeEntries(repository, options)
   const canonicalTarget = await canonicalPath(target)
@@ -299,7 +311,11 @@ async function ensureRepoWorktree(request: {
     await git(['-C', repository, 'worktree', 'add', target, branch], options)
     return { name: spec.name, slot: spec.slot, status: 'attached', path: target, branch, source: repository }
   }
-  await git(['-C', repository, 'worktree', 'add', '-b', branch, target, spec.base ?? 'HEAD'], options)
+  // A repository picked from the list starts from its **default trunk**, not from
+  // whatever happens to be checked out in the main checkout (that copy is often on
+  // a feature branch). An explicit `base` still wins.
+  const base = spec.base ?? (await defaultBranch(repository, options)) ?? 'HEAD'
+  await git(['-C', repository, 'worktree', 'add', '-b', branch, target, base], options)
   return { name: spec.name, slot: spec.slot, status: 'created', path: target, branch, source: repository }
 }
 
@@ -361,7 +377,7 @@ export async function createFeature(
   for (const spec of specs) {
     const branch = spec.branch ?? branchForFeature(feature, settings.branchPrefix)
     try {
-      repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec }))
+      repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec, fetch: args.fetch === true }))
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       repos.push({

@@ -216,7 +216,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
               slot: { type: 'string', description: 'Worktree directory name inside the feature. Defaults to name. Use this for multiple worktrees from one repository.' },
               source: { type: 'string', description: 'Existing main checkout path or a Git URL (https/ssh/git/file). A URL without a local checkout at <project>/<name> is cloned there first. Defaults to <project>/<name>.' },
               branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<feature without prefix>.' },
-              base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to HEAD.' },
+              base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to the repository\'s default trunk (origin/HEAD → main → master), falling back to HEAD.' },
             },
             required: ['name'],
           },
@@ -228,6 +228,10 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         docs: {
           type: 'boolean',
           description: 'Whether to scaffold the docs tree. Defaults to true.',
+        },
+        fetch: {
+          type: 'boolean',
+          description: 'Fetch origin before creating, so the base follows the remote trunk. Defaults to false (offline-friendly).',
         },
       },
       required: ['feature', 'repos'],

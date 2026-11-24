@@ -520,6 +520,8 @@ function DocumentView(props: {
 function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCancel: () => void; onCreated: () => void }) {
   const { sessionId, initialFeature, onCancel, onCreated } = props
   const [repos, setRepos] = useState<LocalRepository[]>()
+  const [fetchFirst, setFetchFirst] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [extra, setExtra] = useState('')
   const [feature, setFeature] = useState(initialFeature ?? '')
@@ -530,17 +532,21 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<CreatedWorkspace>()
 
-  useEffect(() => {
-    let alive = true
-    fetchLocalRepositories(sessionId).then((list) => {
-      if (alive) setRepos(list)
+  const loadRepos = useCallback((withFetch: boolean): void => {
+    setRefreshing(true)
+    fetchLocalRepositories(sessionId, { fetch: withFetch }).then((list) => {
+      setRepos(list)
+      setError(undefined)
     }, (reason: unknown) => {
-      if (alive) setError(reason instanceof Error ? reason.message : String(reason))
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }).finally(() => {
+      setRefreshing(false)
     })
-    return () => {
-      alive = false
-    }
   }, [sessionId])
+
+  useEffect(() => {
+    loadRepos(false)
+  }, [loadRepos])
 
   const extraSources = extra.split('\n').map(line => line.trim()).filter(line => line !== '')
   const chosen = (repos ?? []).filter(repo => picked[repo.path] === true)
@@ -577,6 +583,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           }
         }),
         enter,
+        fetch: fetchFirst,
       })
       if (outcome.ok) {
         onCreated()
@@ -651,7 +658,25 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
             style={{ ...INPUT, maxWidth: 260 }}
           />
         ))}
-        <div style={{ color: TOKEN.muted, fontSize: 11, margin: '2px 0 4px' }}>本地仓库</div>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 11, margin: '2px 0 4px' }}>
+          <span style={{ color: TOKEN.muted }}>本地仓库</span>
+          <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted }}>
+            <input
+              type="checkbox"
+              checked={fetchFirst}
+              onChange={event => setFetchFirst(event.target.checked)}
+            />
+            先 fetch origin（落后数才准）
+          </label>
+          <button
+            type="button"
+            style={buttonStyle()}
+            disabled={refreshing}
+            onClick={() => loadRepos(fetchFirst)}
+          >
+            {refreshing ? '刷新中…' : '刷新列表'}
+          </button>
+        </div>
         <div style={{ maxHeight: 180, overflow: 'auto', border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: 6 }}>
           {repos === undefined && <div style={{ color: TOKEN.muted, fontSize: 11 }}>读取中…</div>}
           {repos !== undefined && repos.length === 0 && (
@@ -672,6 +697,26 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
                   />
                   <span style={{ fontFamily: MONO }}>{repo.name}</span>
+                  {repo.defaultBranch !== undefined && (
+                    <span style={{ color: TOKEN.muted, fontSize: 10.5 }} title="新建 worktree 的基线（默认主干）">
+                      主干 {repo.defaultBranch}
+                    </span>
+                  )}
+                  {repo.currentBranch !== undefined && repo.currentBranch !== repo.defaultBranch && (
+                    <span style={{ color: TOKEN.warning, fontSize: 10.5 }} title="当前检出分支（不是新 worktree 的基线）">
+                      当前 {repo.currentBranch}
+                    </span>
+                  )}
+                  {repo.dirty && (
+                    <span style={{ color: TOKEN.warning, fontSize: 10.5 }} title="未提交改动留在主检出，不会被复制">
+                      ● 未提交
+                    </span>
+                  )}
+                  {repo.behind !== undefined && repo.behind > 0 && (
+                    <span style={{ color: TOKEN.muted, fontSize: 10.5 }} title="落后默认主干（勾选「先 fetch」可刷新）">
+                      落后 {repo.behind}
+                    </span>
+                  )}
                   {repo.origin !== '' && (
                     <span style={{ color: TOKEN.muted, fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {repo.origin}

@@ -157,4 +157,14 @@ export interface LocalRepository {
   origin: string
   /** Parent folder under the project root, or an empty string for a root checkout. */
   group: string
+  /** Default trunk (`origin/HEAD` → `main` → `master`); the base a new worktree starts from. */
+  defaultBranch?: string
+  /** Branch currently checked out in the main checkout. */
+  currentBranch?: string
+  /** Whether the main checkout has uncommitted changes (they stay behind, not copied). */
+  dirty: boolean
+  /** Commits the checkout is behind `origin/<default>`; undefined without a remote ref. */
+  behind?: number
+  /** Commits the checkout is ahead of `origin/<default>`; undefined without a remote ref. */
+  ahead?: number
 }

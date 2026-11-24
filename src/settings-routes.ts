@@ -104,7 +104,10 @@ export async function handleSettingsRequest(
       }
       const sessionId = url.searchParams.get('sessionId') ?? ''
       const root = await resolveRouteRoot(ctx, settings, sessionId)
-      writeJson(res, { ok: true, value: await listLocalRepositories(root, settings) })
+      writeJson(res, {
+        ok: true,
+        value: await listLocalRepositories(root, settings, { fetch: url.searchParams.get('fetch') === '1' }),
+      })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/create`) {
@@ -127,6 +130,7 @@ export async function handleSettingsRequest(
       const result = await createFeature(ctx, scoped, exec, {
         feature: typeof body.feature === 'string' ? body.feature : '',
         repos: (Array.isArray(body.repos) ? body.repos : []) as never,
+        fetch: body.fetch === true,
       })
       if (body.enter === true && agent !== undefined) {
         const row = result.repos.find(item => item.status !== 'failed')
