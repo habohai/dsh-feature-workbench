@@ -26,6 +26,17 @@ import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
 import type { ClientContext } from './types.js'
 
+/**
+ * Last snapshots per (mode, session).
+ *
+ * A conversation View is unmounted when another tab is selected, so without a
+ * module-level cache every switch back re-fetched and flashed 扫描中. Keep the
+ * last render and refresh it silently behind it.
+ */
+const snapshotCache = new Map<string, { at: number, value: PanelSnapshot }>()
+const pullsCache = new Map<string, { at: number, value: PanelPulls }>()
+const bindingsCache = new Map<string, { at: number, value: BindingsSnapshot }>()
+
 /** Base style of the panel column. */
 const PANEL: CSSProperties = {
   display: 'flex',
@@ -1613,14 +1624,18 @@ type SurfaceMode = 'session' | 'admin'
 function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: ClientContext, mode: SurfaceMode, sessionId?: string }) {
   const mountedSessionId = useSessionId(ctx)
   const sessionId = sessionIdProp ?? mountedSessionId
-  const [snapshot, setSnapshot] = useState<PanelSnapshot>()
-  const [pulls, setPulls] = useState<PanelPulls>()
-  const [loading, setLoading] = useState(false)
+  const cacheKey = `${mode}:${sessionId ?? ''}`
+  const cachedSnapshot = snapshotCache.get(cacheKey)
+  const cachedPulls = pullsCache.get(cacheKey)
+  const cachedBindings = bindingsCache.get(cacheKey)
+  const [snapshot, setSnapshot] = useState<PanelSnapshot | undefined>(cachedSnapshot?.value)
+  const [pulls, setPulls] = useState<PanelPulls | undefined>(cachedPulls?.value)
+  const [loading, setLoading] = useState(cachedSnapshot === undefined)
   const [error, setError] = useState<string>()
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
-  const [bindings, setBindings] = useState<BindingsSnapshot>()
+  const [bindings, setBindings] = useState<BindingsSnapshot | undefined>(cachedBindings?.value)
   const [picking, setPicking] = useState(false)
   const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[] }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
@@ -1659,7 +1674,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       ?? '未命名会话'
   }, [liveSessions, snapshot?.sessionTitles])
 
-  const snapshotRef = useRef<PanelSnapshot | undefined>(undefined)
+  const snapshotRef = useRef<PanelSnapshot | undefined>(cachedSnapshot?.value)
   const loadingRef = useRef(false)
   const lastLoadAt = useRef(0)
   const load = useCallback(async (refresh: boolean, silent = false) => {
@@ -1668,11 +1683,20 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     const showSpinner = refresh || (snapshotRef.current === undefined && !silent)
     if (showSpinner) setLoading(true)
     if (loadingRef.current && !refresh) return
+    const cached = snapshotCache.get(cacheKey)
+    // A tab switch within the freshness window reuses the last snapshot.
+    if (!refresh && cached !== undefined && Date.now() - cached.at < 5_000) {
+      snapshotRef.current = cached.value
+      setSnapshot(cached.value)
+      setLoading(false)
+      return
+    }
     loadingRef.current = true
     try {
       const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
       snapshotRef.current = next
       lastLoadAt.current = Date.now()
+      snapshotCache.set(cacheKey, { at: Date.now(), value: next })
       setSnapshot(next)
       setError(undefined)
     } catch (reason) {
@@ -1681,15 +1705,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       loadingRef.current = false
       if (showSpinner) setLoading(false)
     }
-  }, [sessionId])
+  }, [cacheKey, sessionId, mode])
 
   const loadBindings = useCallback(async () => {
     try {
-      setBindings(await fetchBindings(sessionId))
+      const next = await fetchBindings(sessionId)
+      bindingsCache.set(cacheKey, { at: Date.now(), value: next })
+      setBindings(next)
     } catch {
       // The switcher is a convenience; the active view never depends on it.
     }
-  }, [sessionId])
+  }, [cacheKey, sessionId])
 
   const loadSessions = useCallback(async () => {
     try {
@@ -1702,12 +1728,14 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
 
   const loadPulls = useCallback(async (refresh: boolean) => {
     try {
-      setPulls(await fetchPulls(sessionId, refresh, { scope: mode === 'session' ? 'session' : 'project' }))
+      const next = await fetchPulls(sessionId, refresh, { scope: mode === 'session' ? 'session' : 'project' })
+      pullsCache.set(cacheKey, { at: Date.now(), value: next })
+      setPulls(next)
     } catch {
       // The PR column is optional: a missing Gitee token or endpoint must not
       // replace the local view, which remains fully usable.
     }
-  }, [sessionId])
+  }, [cacheKey, sessionId, mode])
 
   useEffect(() => {
     setView(undefined)

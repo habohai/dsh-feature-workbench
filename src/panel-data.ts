@@ -21,6 +21,9 @@ export const MAX_DOCUMENT_BYTES = 512 * 1024
 /** How long one scan is reused for repeated panel loads. */
 const CACHE_TTL_MS = 30_000
 
+/** Stale window served immediately while a refresh runs behind the request. */
+const STALE_TTL_MS = 10 * 60_000
+
 /** One cached snapshot and the time it was produced. */
 interface CacheEntry {
   at: number
