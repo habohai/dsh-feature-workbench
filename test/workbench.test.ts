@@ -89,6 +89,7 @@ interface Harness {
   setCwd: (path: string) => void
   sessionCwd: (id: string) => string | undefined
   addSession: (id: string, cwd: string) => void
+  addClosedSession: (id: string) => void
 }
 
 /**
@@ -152,6 +153,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   const sessions = new Map<string, string>([['session-under-test', root]])
   for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
   const liveOf = (id: string): AgentLike => ({ session: { id, header: { cwd: sessions.get(id) ?? root } } })
+  const closed = new Set<string>()
   let current = root
   const ctx: WorkbenchContext = {
     get(name: string) {
@@ -172,7 +174,10 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     credentials: credentials.service,
     agents: {
       list: () => [...sessions.keys()].map(liveOf),
-      get: (id: string) => (sessions.has(id) ? liveOf(id) : liveOf('session-under-test')),
+      get: (id: string) => {
+      if (closed.has(id)) return undefined
+      return sessions.has(id) ? liveOf(id) : liveOf('session-under-test')
+    },
     },
     sessions: {
       get: (id: string) => ({ id, header: { cwd: root } }),
@@ -228,6 +233,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     setCwd: path => { sessions.set('session-under-test', path); current = path },
     sessionCwd: (id: string) => sessions.get(id),
     addSession: (id: string, cwd: string) => { sessions.set(id, cwd) },
+    addClosedSession: (id: string) => { closed.add(id) },
   }
 }
 
@@ -1263,6 +1269,40 @@ describe('plugin-owned binding ledger', () => {
       const refused = fakeResponse()
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-under-test', { path: workspaceDir }), refused.res)
       assert.equal((JSON.parse(refused.read()) as { ok: boolean }).ok, false)
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('pending assignment to a closed Session', () => {
+  test('records the binding and applies it when that Session appears', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-pending-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'workspace_create', { workspace: 'feat-pending', repos: [{ name: 'taichu-info' }] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'feat-pending'))
+      const settings = normalizeConfig({})
+      built.addClosedSession('session-closed')
+      const assigned = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-closed',
+        callerSessionId: 'session-under-test',
+      }), assigned.res)
+      const payload = JSON.parse(assigned.read()) as { ok: boolean, value: { pending?: boolean } }
+      assert.equal(payload.ok, true, assigned.read().slice(0, 300))
+      assert.equal(payload.value.pending, true)
+      const ledger = JSON.parse(await readFile(join(cache, 'bindings.json'), 'utf8')) as {
+        projects: Record<string, { workspaces: Record<string, { owner: string, pending?: boolean }> }>
+      }
+      const binding = ledger.projects[await canonicalPath(root)]?.workspaces['feat-pending']
+      assert.equal(binding?.owner, 'session-closed')
+      assert.equal(binding?.pending, true)
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }

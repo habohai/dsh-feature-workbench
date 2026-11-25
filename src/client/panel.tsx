@@ -414,7 +414,7 @@ function FeatureCard(props: {
   selfSessionId?: string
   /** Release every Session bound to this Workspace. */
   onRelease?: () => Promise<void>
-  onAssignSession?: (sessionId: string, takeover: boolean) => Promise<void>
+  onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
 }) {
   const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, nameOf, selfSessionId } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
@@ -427,6 +427,7 @@ function FeatureCard(props: {
   const [assignValue, setAssignValue] = useState('')
   const [assignError, setAssignError] = useState<string>()
   const [assignTakeover, setAssignTakeover] = useState(false)
+  const [assignDone, setAssignDone] = useState<string>()
   const [copiedPath, setCopiedPath] = useState(false)
   const groups = useMemo(() => groupDocs(workspace.docs), [workspace.docs])
   const docCountOf = useCallback((number: number): number => {
@@ -621,6 +622,9 @@ function FeatureCard(props: {
           </span>
         </div>
       </div>
+      {assignDone !== undefined && (
+        <div style={{ padding: '4px 10px', color: TOKEN.muted, fontSize: 11 }}>{assignDone}</div>
+      )}
       {assignOpen && onAssignSession !== undefined && (
         <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '8px 10px', display: 'grid', gap: 6 }}>
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>
@@ -652,9 +656,12 @@ function FeatureCard(props: {
               onClick={() => {
                 void (async () => {
                   try {
-                    await onAssignSession(assignValue, workspace.owner !== undefined || assignTakeover)
+                    const result = await onAssignSession(assignValue, workspace.owner !== undefined || assignTakeover)
                     setAssignOpen(false)
                     setAssignValue('')
+                    if (result !== undefined && result.pending === true) {
+                      setAssignDone('已记录：该会话下次打开时会自动切换到这个 Workspace')
+                    }
                   } catch (reason) {
                     const message = reason instanceof Error ? reason.message : String(reason)
                     setAssignError(message)
@@ -2023,10 +2030,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   sessions={mode === 'admin' ? liveSessions : undefined}
                   onAssignSession={async (targetSessionId, takeover) => {
-                    await assignWorkspace(workspace.dir, targetSessionId, takeover, sessionId)
+                    const result = await assignWorkspace(workspace.dir, targetSessionId, takeover, sessionId)
                     await load(true)
                     await loadSessions()
                     await loadBindings()
+                    return result.pending === true ? { pending: true } : {}
                   }}
                   onRelease={async () => {
                     await releaseWorkspace(workspace.dir, sessionId)

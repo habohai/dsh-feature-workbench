@@ -408,9 +408,20 @@ export async function handleSettingsRequest(
       if (raw === '' || wanted === '') throw new Error('path 与 sessionId 不能为空')
       const root = await resolveRouteRoot(ctx, settings, typeof body.callerSessionId === 'string' ? body.callerSessionId : '')
       const agent = optionalService(() => ctx.agents)?.get(wanted)
-      const targetId = agent?.session.id ?? ''
-      if (agent === undefined || targetId === '') throw new Error('目标会话不在本进程内，无法绑定')
       const dir = await resolveFeatureDir(ctx, root, raw)
+      const canonicalRoot = await canonicalPath(root)
+      const name = workspaceNameOf(dir, canonicalRoot)
+      if (name === undefined) throw new Error('目标不在任何 Workspace 目录内')
+      if (agent === undefined || agent.session.id === undefined) {
+        // The target Session is not running: record the assignment and let the
+        // next panel read apply its cwd when it appears. A live previous owner is
+        // unbound first so exclusivity still holds.
+        await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
+        await bindInLedger(canonicalRoot, name, wanted, { source: 'assign', pending: true })
+        writeJson(res, { ok: true, value: { sessionId: wanted, cwd: '', pending: true } })
+        return true
+      }
+      const targetId = agent.session.id
       await claimDirectory(ctx, root, dir, [targetId], body.takeover === true)
       const cwd = await ctx.workingDirectory.set(agent, dir, AbortSignal.timeout(10_000))
       await rememberPath(ctx, targetId, root, await canonicalPath(cwd))

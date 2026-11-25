@@ -252,8 +252,8 @@ export function assignWorkspace(
   sessionId: string,
   takeover = false,
   callerSessionId?: string,
-): Promise<{ sessionId: string; cwd: string }> {
-  return callSettings<{ sessionId: string; cwd: string }>('POST', 'assign', {
+): Promise<{ sessionId: string; cwd: string; pending?: boolean }> {
+  return callSettings<{ sessionId: string; cwd: string; pending?: boolean }>('POST', 'assign', {
     path,
     sessionId,
     takeover,

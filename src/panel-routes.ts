@@ -38,7 +38,7 @@ async function pluginVersion(): Promise<string> {
 }
 import { boundWorkspaceOf } from './bound.js'
 import { workspaceNameOf } from './ledger.js'
-import { bindingsOf, bindInLedger, forgetInLedger } from './ledger.js'
+import { bindingsOf, bindInLedger, forgetInLedger, settleInLedger } from './ledger.js'
 
 /** Prefix of every route this bundle serves. */
 export const PANEL_API_PATH = '/workspace/api'
@@ -375,7 +375,25 @@ export async function handlePanelRequest(
           .filter(id => id !== '')
       }
       // The ledger is the authority; live cwd only fills bindings it lacks.
-      const bindings = await bindingsOf(root)
+      let bindings = await bindingsOf(root)
+      // A pending assignment (owner was not running) is applied as soon as that
+      // Session appears, so "switch to that Session" works without a restart.
+      for (const agent of live) {
+        const id = agent.session.id ?? ''
+        if (id === '') continue
+        for (const [name, binding] of Object.entries(bindings)) {
+          if (binding.owner !== id || binding.pending !== true) continue
+          const target = (await canonicalPath(join(root, name)))
+          try {
+            await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
+            await settleInLedger(root, name)
+            bindings = await bindingsOf(root)
+            break
+          } catch {
+            // Retry on the next panel read.
+          }
+        }
+      }
       for (const row of sessionCwds) {
         const name = workspaceNameOf(row.cwd, await canonicalPath(root))
         if (name !== undefined && bindings[name] === undefined) {

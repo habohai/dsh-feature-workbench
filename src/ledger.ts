@@ -24,6 +24,8 @@ export interface WorkspaceBinding {
   boundAt: string
   updatedAt: string
   source: BindingSource
+  /** The owner was not running yet; apply the cwd when it appears. */
+  pending?: boolean
 }
 
 /** Per-Session display metadata the ledger maintains. */
@@ -129,7 +131,7 @@ export async function bindInLedger(
   root: string,
   workspace: string,
   sessionId: string,
-  options: { title?: string, source?: BindingSource } = {},
+  options: { title?: string, source?: BindingSource, pending?: boolean } = {},
 ): Promise<void> {
   if (workspace === '' || sessionId === '') return
   const canonicalRoot = await canonicalPath(root)
@@ -147,6 +149,7 @@ export async function bindInLedger(
       boundAt: previous?.owner === sessionId ? previous.boundAt : now,
       updatedAt: now,
       source: options.source ?? 'bind',
+      ...(options.pending === true ? { pending: true } : {}),
     }
     const session = project.sessions[sessionId] ?? { lastSeenAt: now }
     project.sessions[sessionId] = {
@@ -318,4 +321,18 @@ export async function pruneLedger(): Promise<Array<{ root: string, workspace: st
   }
   if (removed.length > 0) await writeLedger(ledger)
   return removed
+}
+
+
+/**
+ * Clear a pending flag once the owner has taken the directory.
+ * @param root - canonical project root.
+ * @param workspace - Workspace directory name.
+ */
+export async function settleInLedger(root: string, workspace: string): Promise<void> {
+  const canonicalRoot = await canonicalPath(root)
+  await update((ledger) => {
+    const binding = ledger.projects[canonicalRoot]?.workspaces[workspace]
+    if (binding !== undefined) delete binding.pending
+  })
 }
