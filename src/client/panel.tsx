@@ -425,11 +425,15 @@ function FeatureCard(props: {
   selfSessionId?: string
   /** Release every Session bound to this Workspace. */
   onRelease?: () => Promise<void>
+  /** In-card action to make this Workspace active for the panel Session. */
+  activate?: { label: string, onActivate: () => void }
+  /** Inline warning shown above the card body (ownership mismatch). */
+  warning?: string
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -563,6 +567,16 @@ function FeatureCard(props: {
                 style={ghostButton()}
               >
                 绑定
+              </button>
+            )}
+            {activate !== undefined && (
+              <button
+                type="button"
+                title={activate.label}
+                onClick={() => activate.onActivate()}
+                style={ghostButton()}
+              >
+                {activate.label}
               </button>
             )}
             {onAdd !== undefined && (
@@ -1780,6 +1794,18 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [load, loadSessions, sessionId])
 
+  const releaseHere = useCallback(async (workspace: PanelWorkspace): Promise<void> => {
+    setError(undefined)
+    try {
+      await releaseWorkspace(workspace.dir, sessionId)
+      await load(true)
+      await loadSessions()
+      await loadBindings()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, load, loadSessions, loadBindings])
+
   const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
     try {
@@ -2093,28 +2119,31 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         {session && workspaces
           .filter(workspace => workspace.owner === sessionId || workspace.name === boundName)
           .sort((left, right) => (left.name === boundName ? -1 : 0) - (right.name === boundName ? -1 : 0))
-          .map(workspace => (
-            <div key={workspace.dir}>
+          .map(workspace => {
+            const isActive = workspace.name === boundName
+            const ownedHere = workspace.owner === sessionId
+            const occupied = workspace.owner !== undefined && !ownedHere
+            return (
               <FeatureCard
+                key={workspace.dir}
                 workspace={workspace}
                 nameOf={sessionName}
                 selfSessionId={sessionId}
                 pulls={pullsOf(workspace)}
-                badge={workspace.name === boundName ? '当前' : '本会话'}
+                badge={isActive ? (occupied ? '被占用' : '当前') : '本会话'}
+                warning={occupied
+                  ? `当前目录在这个 Workspace 里，但它归属「${sessionName(workspace.owner ?? '')}」；点「接管到本会话」或先把目录移出去。`
+                  : undefined}
+                activate={isActive
+                  ? (occupied ? { label: '接管到本会话', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)
+                  : (ownedHere ? { label: '切换到这个 Workspace', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)}
                 onOpen={(row, doc) => void openDoc(row, doc)}
                 onAdd={() => addWorktree(workspace)}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
-                onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
+                onRelease={ownedHere ? () => releaseHere(workspace) : undefined}
               />
-              {workspace.name !== boundName && (
-                <div style={{ marginTop: -6, marginBottom: 10, paddingLeft: 2 }}>
-                  <button type="button" style={buttonStyle()} onClick={() => void bind(workspace.dir, workspace.name)}>
-                    切换到这个 Workspace
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
+            )
+          })}
 
         {!session && workspaces.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
