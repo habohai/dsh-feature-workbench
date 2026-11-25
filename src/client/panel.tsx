@@ -1610,8 +1610,9 @@ type SurfaceMode = 'session' | 'admin'
  * Shared surface: the Session view and the management view differ only in what
  * they list, so data loading, the create form, and document reading live here.
  */
-function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode }) {
-  const sessionId = useSessionId(ctx)
+function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: ClientContext, mode: SurfaceMode, sessionId?: string }) {
+  const mountedSessionId = useSessionId(ctx)
+  const sessionId = sessionIdProp ?? mountedSessionId
   const [snapshot, setSnapshot] = useState<PanelSnapshot>()
   const [pulls, setPulls] = useState<PanelPulls>()
   const [loading, setLoading] = useState(false)
@@ -2118,10 +2119,10 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 }
 
 /** The Session tab: only the worktrees this Session is bound to. */
-export function PanelBody(props: { ctx: ClientContext }) {
+export function PanelBody(props: { ctx: ClientContext, sessionId?: string }) {
   return (
     <ErrorBoundary label="工作台">
-      <WorkbenchSurface ctx={props.ctx} mode="session" />
+      <WorkbenchSurface ctx={props.ctx} mode="session" sessionId={props.sessionId} />
     </ErrorBoundary>
   )
 }

@@ -57,6 +57,7 @@ export interface ClientSlots {
       id?: string
       order?: number
       label?: () => string
+      children?: Record<string, unknown>
       inject?: () => Record<string, unknown>
     },
     component: unknown,

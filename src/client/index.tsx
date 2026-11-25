@@ -130,15 +130,6 @@ export function registerPanel(ctx: ClientContext): () => void {
   }
 
   registerTab({
-    id: TAB_ID,
-    kind: TAB_KIND,
-    title: '工作台',
-    guideTitle: '工作台',
-    description: '本会话绑定的 Workspace：一组仓库工作树、分支与 PR 文档',
-    order: 45,
-    body: <PanelBody ctx={ctx} />,
-  })
-  registerTab({
     id: ADMIN_TAB_ID,
     kind: ADMIN_TAB_KIND,
     title: '管理',
@@ -147,6 +138,19 @@ export function registerPanel(ctx: ClientContext): () => void {
     order: 46,
     body: <AdminBody ctx={ctx} />,
   })
+  // The Session-scoped view lives in the conversation's view ring (next to
+  // 轨迹 / 统计); only the management page stays in the right sidebar.
+  const SessionView = (props: { sessionId?: string }): ReactNode => <PanelBody ctx={ctx} sessionId={props.sessionId} />
+  try {
+    disposers.push(ctx.slots.inject('conversation.view', () => ctx.slots.register({
+      name: 'conversation.view',
+      id: TAB_ID,
+      order: 20,
+      label: () => '工作台',
+    }, SessionView)))
+  } catch {
+    console.warn('[dsh-feature-workbench] conversation.view 槽位注册失败（工作台页签降级为无）')
+  }
   return () => {
     for (const dispose of disposers.reverse()) dispose()
   }

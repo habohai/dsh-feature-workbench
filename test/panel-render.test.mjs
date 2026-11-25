@@ -118,7 +118,7 @@ test('the panel renders and opens the create form', async () => {
     },
   }
   module.apply(ctx)
-  const Body = registered.get('sidebar.right.pane.tab:dsh-feature-workbench')
+  const Body = registered.get('conversation.view:dsh-feature-workbench')
   assert.ok(Body !== undefined, 'panel body registered')
 
   const { createRoot } = await import('react-dom/client')
@@ -282,7 +282,7 @@ test('a crashing panel reports the error instead of rendering blank', async () =
     },
   }
   module.apply(ctx)
-  const Body = registered.get('sidebar.right.pane.tab:dsh-feature-workbench')
+  const Body = registered.get('conversation.view:dsh-feature-workbench')
 
   const { createRoot } = await import('react-dom/client')
   const container = document.getElementById('root')

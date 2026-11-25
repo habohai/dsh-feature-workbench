@@ -71,18 +71,15 @@ test('the client artifact registers a factory that applies against the host serv
   }
   module.apply(ctx)
   assert.deepEqual(calls, [
-    'tab:dsh-feature-workbench',
-    'guide:工作台',
-    'sidebar.right.pane.tab',
-    'body:sidebar.right.pane.tab',
-    'sidebar.right.pane.tab.title',
-    'body:sidebar.right.pane.tab.title',
     'tab:dsh-feature-workbench-admin',
     'guide:工作台管理',
     'sidebar.right.pane.tab',
     'body:sidebar.right.pane.tab',
     'sidebar.right.pane.tab.title',
     'body:sidebar.right.pane.tab.title',
+    // The session-scoped view is a conversation View tab now.
+    'conversation.view',
+    'body:conversation.view',
     'settings.section',
     'body:settings.section',
   ])
