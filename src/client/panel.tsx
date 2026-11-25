@@ -517,6 +517,37 @@ function RepoRow(props: {
   )
 }
 
+/** Flat menu entry with a hover highlight, used by the floating context menu. */
+function MenuItem(props: { children: ReactNode; onSelect: () => void }): ReactNode {
+  const { children, onSelect } = props
+  const [hover, setHover] = useState(false)
+  return (
+    <button
+      type="button"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onMouseDown={() => setHover(true)}
+      onClick={onSelect}
+      style={{
+        appearance: 'none',
+        border: 'none',
+        background: hover ? TOKEN.hover : 'transparent',
+        color: TOKEN.text,
+        borderRadius: 6,
+        padding: '6px 10px',
+        fontSize: 12,
+        lineHeight: 1.4,
+        textAlign: 'left',
+        width: '100%',
+        cursor: 'pointer',
+        transition: 'background 100ms',
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
 /** One workspace node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
   workspace: PanelWorkspace
@@ -2827,38 +2858,38 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
 
         {pullMenu !== undefined && (
           <div
+            role="menu"
             style={{
               position: 'fixed',
               left: Math.max(8, Math.min(pullMenu.x, window.innerWidth - 210)),
-              top: Math.max(8, Math.min(pullMenu.y, window.innerHeight - 120)),
+              top: Math.max(8, Math.min(pullMenu.y, window.innerHeight - 128)),
               zIndex: 80,
               display: 'grid',
-              gap: 2,
-              background: TOKEN.surface,
+              gap: 1,
+              minWidth: 176,
+              background: TOKEN.popover,
               border: `1px solid ${TOKEN.border}`,
-              borderRadius: 6,
+              borderRadius: 9,
               padding: 4,
-              boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.08)',
             }}
             onClick={event => event.stopPropagation()}
           >
-            <button type="button" style={ghostButton()} onClick={() => { openPull(pullMenu.url); setPullMenu(undefined) }}>
+            <MenuItem onSelect={() => { openPull(pullMenu.url); setPullMenu(undefined) }}>
               在 DSH 浏览器打开
-            </button>
-            <button type="button" style={ghostButton()} onClick={() => { openExternal(pullMenu.url); setPullMenu(undefined) }}>
+            </MenuItem>
+            <MenuItem onSelect={() => { openExternal(pullMenu.url); setPullMenu(undefined) }}>
               在系统浏览器打开
-            </button>
-            <button
-              type="button"
-              style={ghostButton()}
-              onClick={() => {
+            </MenuItem>
+            <MenuItem
+              onSelect={() => {
                 const write = navigator.clipboard?.writeText(pullMenu.url)
                 if (write !== undefined) void write.catch(() => undefined)
                 setPullMenu(undefined)
               }}
             >
               复制链接
-            </button>
+            </MenuItem>
           </div>
         )}
         {snapshot !== undefined && snapshot.scannedAt !== '' && (
