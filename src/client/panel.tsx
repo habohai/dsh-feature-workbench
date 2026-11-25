@@ -1218,8 +1218,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
       setError('先填需求名，例如 feat-dcu-mlu')
       return
     }
-    if (total === 0) {
-      setError('至少选一个仓库')
+    if (total === 0 && adding) {
+      setError('添加仓库时至少选一个仓库')
       return
     }
     setBusy(true)
@@ -1420,7 +1420,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         </div>
 
         <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 6px' }}>
-          2. 已选 {total === 0 ? '（还没有选）' : `· ${total}`}
+          2. 已选 {total === 0 ? (adding ? '（还没有选）' : '（可不选：只建 docs 与索引，开发时再加仓库）') : `· ${total}`}
         </div>
         {total === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.7 }}>
@@ -1595,14 +1595,14 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         )}
         <button
           type="button"
-          style={primaryButton(busy || total === 0)}
-          disabled={busy || total === 0}
+          style={primaryButton(busy || (adding && total === 0))}
+          disabled={busy || (adding && total === 0)}
           onClick={() => void submit()}
         >
           {busy
             ? '处理中…'
             : total === 0
-              ? (adding ? '先勾选仓库' : '选择仓库后创建')
+              ? (adding ? '先勾选仓库' : '仅创建 Workspace（不含仓库）')
               : adding
                 ? `添加到 ${initialFeature}（${total}）`
                 : `创建（${total} 个 worktree）`}

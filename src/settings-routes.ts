@@ -250,11 +250,12 @@ export async function handleSettingsRequest(
       })
       if (body.enter === true && agent !== undefined) {
         const row = result.repos.find(item => item.status !== 'failed')
-        if (row !== undefined) {
-          result.entered = await ctx.workingDirectory.set(agent, row.path, exec.signal)
-          await rememberPath(ctx, sessionId, root, await canonicalPath(row.path))
-          await rememberInLedger(root, result.entered, agent.session.id ?? sessionId, 'create')
-        }
+        // A docs-only Workspace binds at its directory; with repositories the
+        // first usable worktree is the natural landing spot.
+        const target = row?.path ?? result.workspaceDir
+        result.entered = await ctx.workingDirectory.set(agent, target, exec.signal)
+        await rememberPath(ctx, sessionId, root, await canonicalPath(target))
+        await rememberInLedger(root, result.entered, agent.session.id ?? sessionId, 'create')
       }
       writeJson(res, { ok: true, value: result })
       return true

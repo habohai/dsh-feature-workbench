@@ -1442,6 +1442,33 @@ describe('legacy cache field', () => {
   })
 })
 
+describe('docs-only Workspace', () => {
+  test('creates without repositories and accepts them later', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const created = await call(built, 'workspace_create', { workspace: 'feat-investigate' }, root)
+    assert.equal(created.ok, true, JSON.stringify(created).slice(0, 300))
+    assert.deepEqual(created.repos, [])
+    assert.equal(await stat(join(root, 'feat-investigate', 'WORKSPACE.md')).then(() => true), true)
+    assert.equal(await stat(join(root, 'feat-investigate', 'docs', 'prd.md')).then(() => true), true)
+
+    const listed = await call(built, 'workspace_list', {}, root)
+    const workspace = listed.workspaces.find((row: { name: string }) => row.name === 'feat-investigate')
+    assert.deepEqual(workspace.repos, [])
+
+    // Development starts later: the same Workspace gains its first worktree.
+    const added = await call(built, 'workspace_create', {
+      workspace: 'feat-investigate',
+      repos: [{ name: 'taichu-info' }],
+    }, root)
+    assert.equal(added.ok, true, JSON.stringify(added).slice(0, 300))
+    assert.equal(added.repos.length, 1)
+    assert.ok(['created', 'attached', 'exists'].includes(added.repos[0].status), added.repos[0].status)
+    assert.equal(await stat(join(root, 'feat-investigate', 'taichu-info', '.git')).then(() => true), true)
+  })
+})
+
 describe('pull query scope', () => {
   test('session scope only queries the bound Workspace', { timeout: 60_000 }, async () => {
     const root = await tempProject()

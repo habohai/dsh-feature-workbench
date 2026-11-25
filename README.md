@@ -55,7 +55,8 @@ Workbench（本插件）
 ## 快速开始
 
 1. **安装**：DSH 插件页添加本目录（或 `plugin_manager` 安装本仓库），重启应用；
-2. **建 Workspace**：右侧栏「工作台」→ `＋ 新建`，填需求名（如 `feat-dcu-mlu`），勾选仓库、选分支，创建；
+2. **建 Workspace**：聊天视图「工作台」→ `＋ 新建`，填需求名（如 `feat-dcu-mlu`），勾选仓库、选分支，创建。
+   **调查类会话可以不勾仓库**：直接「仅创建 Workspace」，只生成 `docs/` 与 `WORKSPACE.md`，等真正开发时再对这张卡片点「添加仓库」（工具侧是 `workspace_create` 补传 `repos`，或 `workspace_adopt` 收编已有工作树）。
 3. **做事**：在 `Workspace/<仓库>/` 里改代码，用 `workspace_docs_write` 把方案/评审/QA 写进 `docs/`；
 4. **交接**：另一个 Session 打开同一个项目 →「绑定已有」选这个 Workspace（被占用时确认接管）→ 读文档继续。
 
@@ -82,7 +83,7 @@ Workbench（本插件）
 
 | 工具 | 作用 |
 | --- | --- |
-| `workspace_create` | 建 Workspace 和每个仓库的工作树；分支不存在则新建（默认 `feat/<需求>`），存在则直接挂上 |
+| `workspace_create` | 建 Workspace 和每个仓库的工作树；`repos` 可省略/传空 = 只建 docs（调查用），之后可再调一次补仓库；分支不存在则新建（默认 `feat/<需求>`），存在则直接挂上 |
 | `workspace_list` | 列出 Workspace、各仓库工作树与文档；也能列项目根目录遗留的 worktree |
 | `workspace_docs_write` | 按 kind 写到固定位置，默认追加并刷新 `WORKSPACE.md` |
 | `workspace_adopt` | 把一个已有 worktree `git worktree move` 进 Workspace |

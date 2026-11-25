@@ -213,8 +213,11 @@ export async function resolveRoot(
  * @returns normalized repository specifications.
  */
 function normalizeRepoSpecs(input: unknown): RepoSpec[] {
-  if (!Array.isArray(input) || input.length === 0) {
-    throw new Error('repos must be a non-empty array, for example [{ "name": "taichu-info" }]')
+  // Zero repositories is valid: an investigation Workspace only needs docs and
+  // an index until development starts.
+  if (input === undefined || input === null) return []
+  if (!Array.isArray(input)) {
+    throw new Error('repos must be an array, for example [{ "name": "taichu-info" }]')
   }
   if (input.length > MAX_REPOS) {
     throw new Error(`repos supports at most ${MAX_REPOS} repositories per call (got ${input.length})`)
@@ -452,6 +455,12 @@ export async function createFeature(
     : (settings.autoEnter ? repos.find(row => row.status !== 'failed')?.name : undefined)
   if (enterName === undefined && settings.autoEnter === false && repos.some(row => row.status !== 'failed')) {
     warnings.push('本会话 Workspace 尚未绑定：可用 working_directory 进入某个工作树，或下次传 enter')
+  }
+  if (enterName === undefined && requested === '' && settings.autoEnter && repos.length === 0 && exec.agent !== undefined) {
+    // A docs-only Workspace still binds: the Session works in its directory.
+    entered = await ctx.workingDirectory.set(exec.agent, workspaceDir, exec.signal)
+    const sessionId = exec.agent.session.id ?? ''
+    if (sessionId !== '') await bindInLedger(root, workspace, sessionId, { source: 'create' })
   }
   if (enterName !== undefined) {
     const row = repos.find(candidate => candidate.name === enterName || candidate.slot === enterName)

@@ -196,8 +196,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       + 'It also scaffolds <workspace>/docs (prd.md, pr/, bugs/) and the WORKSPACE.md index. '
       + 'An existing worktree or branch is reused, and failures are reported per repository so the rest still proceed. '
       + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL without a local '
-      + 'checkout is cloned to <project>/<repo> first. Entering a worktree binds this Session to that Workspace. '
-      + 'Returns each worktree path and branch.',
+      + 'checkout is cloned to <project>/<repo> first. Pass repos: [] to create a docs-only Workspace for an '
+      + 'investigation, then add repositories later with the same tool. Entering a worktree binds this Session to '
+      + 'the Workspace. Returns each worktree path and branch.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -208,7 +209,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         },
         repos: {
           type: 'array',
-          description: 'Repositories to check out. Each keeps its own name as the worktree directory name.',
+          description: 'Repositories to check out; omit or pass [] for a docs-only Workspace. Each keeps its own name as the worktree directory name.',
           items: {
             type: 'object',
             additionalProperties: false,
@@ -235,7 +236,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           description: 'Fetch origin before creating, so the base follows the remote trunk. Defaults to false (offline-friendly).',
         },
       },
-      required: ['workspace', 'repos'],
+      required: ['workspace'],
     },
     output: {
       schema: {
