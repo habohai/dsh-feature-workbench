@@ -641,6 +641,7 @@ function FeatureCard(props: {
             }))}
             placeholder="搜索会话名…"
             searchPlaceholder="搜索会话名…"
+            inline
             onChange={(value) => {
               setAssignValue(value)
               setAssignError(undefined)
@@ -955,10 +956,12 @@ function SearchSelect(props: {
   options: BranchOption[]
   placeholder: string
   searchPlaceholder?: string
+  /** Render the list in flow instead of an overlay (inside cards). */
+  inline?: boolean
   disabled?: boolean
   onChange: (value: string) => void
 }): ReactNode {
-  const { value, options, placeholder, searchPlaceholder = '搜索分支…', disabled = false, onChange } = props
+  const { value, options, placeholder, searchPlaceholder = '搜索分支…', inline = false, disabled = false, onChange } = props
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const chosen = options.find(option => option.value === value)
@@ -993,11 +996,9 @@ function SearchSelect(props: {
       </button>
       {open && (
         <div style={{
-          position: 'absolute',
-          zIndex: 20,
-          top: '100%',
-          left: 0,
-          right: 0,
+          ...(inline
+            ? { position: 'static' as const, maxHeight: 220, overflowY: 'auto' as const, overscrollBehavior: 'contain' as const }
+            : { position: 'absolute' as const, zIndex: 20, top: '100%', left: 0, right: 0 }),
           marginTop: 4,
           display: 'grid',
           gap: 2,
@@ -1005,7 +1006,7 @@ function SearchSelect(props: {
           border: `1px solid ${TOKEN.border}`,
           borderRadius: 6,
           padding: 4,
-          boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+          boxShadow: inline ? 'none' : '0 8px 24px rgba(0,0,0,0.18)',
         }}>
           <input
             autoFocus
