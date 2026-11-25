@@ -221,6 +221,17 @@ export function bindWorkspace(
   )
 }
 
+/**
+ * SSE endpoint that reports Host-side panel changes.
+ * @param sessionId - Session whose project the panel reflects.
+ * @returns absolute URL for EventSource.
+ */
+export function eventsUrl(sessionId: string | undefined): string {
+  const url = new URL(`${BASE}/events`, window.location.origin)
+  if (sessionId !== undefined && sessionId !== '') url.searchParams.set('sessionId', sessionId)
+  return url.toString()
+}
+
 /** One live Session as the assign picker lists it. */
 export interface LiveSession {
   id: string

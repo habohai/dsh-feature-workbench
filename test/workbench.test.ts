@@ -25,6 +25,8 @@ import { titleFromSessionLog } from '../src/session-titles.js'
 import { zstdCompressSync } from 'node:zlib'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
+import { handlePanelRequest } from '../src/panel-routes.js'
+import { publishWorkbenchChange } from '../src/events.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
@@ -1306,6 +1308,33 @@ describe('pending assignment to a closed Session', () => {
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
+  })
+})
+
+describe('panel change stream', () => {
+  test('pushes a change to the connected panel without polling', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const settings = normalizeConfig({ root })
+    let body = ''
+    let closeHandler: (() => void) | undefined
+    const res = {
+      writeHead() {},
+      setHeader() {},
+      write(chunk: string) { body += chunk; return true },
+      end() {},
+    }
+    const req = {
+      method: 'GET',
+      url: `/workspace/api/events?sessionId=session-under-test`,
+      on(name: string, handler: () => void) { if (name === 'close') closeHandler = handler },
+    }
+    const handled = await handlePanelRequest(built.ctx, settings, req as never, res as never)
+    assert.equal(handled, true)
+    publishWorkbenchChange({ kind: 'panel', root })
+    assert.match(body, /data: \{"kind":"panel"\}/u)
+    assert.match(body, /retry: 3000/u)
+    closeHandler?.()
   })
 })
 

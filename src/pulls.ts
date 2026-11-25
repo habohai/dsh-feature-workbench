@@ -15,6 +15,7 @@ import type { FetchLike } from './gitee.js'
 import { git } from './git.js'
 import { scanProjectCached } from './panel-data.js'
 import { mapLimit } from './async.js'
+import { publishWorkbenchChange } from './events.js'
 
 /** Fresh window: returned without any network work. */
 const CACHE_TTL_MS = 30_000
@@ -47,6 +48,7 @@ const refreshing = new Set<string>()
  * @param root - project root, or every root when omitted.
  */
 export function invalidatePulls(root?: string): void {
+  publishWorkbenchChange(root === undefined ? { kind: 'pulls' } : { kind: 'pulls', root })
   if (root === undefined) {
     cache.clear()
     refreshing.clear()

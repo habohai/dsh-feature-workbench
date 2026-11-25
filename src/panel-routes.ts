@@ -11,6 +11,7 @@ import type { WorkbenchSettings } from './config.js'
 import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
+import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
 import { readSessionProjections } from './session-state.js'
 import { readFile } from 'node:fs/promises'
@@ -323,7 +324,9 @@ export async function handlePanelRequest(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const pathname = url.pathname.replace(/\/+$/u, '')
-  const owned = pathname === `${PANEL_API_PATH}/workspaces` || pathname === `${PANEL_API_PATH}/doc`
+  const owned = pathname === `${PANEL_API_PATH}/workspaces`
+    || pathname === `${PANEL_API_PATH}/doc`
+    || pathname === `${PANEL_API_PATH}/events`
   if (!owned) return false
   if (req.method !== 'GET') {
     writeJson(res, { ok: false, error: `不支持的方法 ${req.method ?? '?'}（仅 GET）` })
@@ -332,6 +335,43 @@ export async function handlePanelRequest(
   try {
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
+    if (pathname === `${PANEL_API_PATH}/events`) {
+      // Server-Sent Events: the browser refreshes when something changes instead
+      // of polling a timer.
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      res.write('retry: 3000\n\n')
+      let closed = false
+      const write = (payload: string): void => {
+        if (closed) return
+        try {
+          res.write(payload)
+        } catch {
+          closed = true
+        }
+      }
+      const unsubscribe = onWorkbenchChange((change) => {
+        write(`data: ${JSON.stringify({ kind: change.kind })}\n\n`)
+      })
+      const heartbeat = setInterval(() => write(': ping\n\n'), 25_000)
+      const cleanup = (): void => {
+        closed = true
+        clearInterval(heartbeat)
+        unsubscribe()
+        try {
+          res.end()
+        } catch {
+          // The peer already closed.
+        }
+      }
+      req.on('close', cleanup)
+      req.on('error', cleanup)
+      return true
+    }
     if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
       const snapshot = await scanPanel(root, settings, refresh, undefined, { includeLegacy: url.searchParams.get('legacy') !== '0' })

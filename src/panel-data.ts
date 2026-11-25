@@ -14,6 +14,7 @@ import type { DocKind } from './layout.js'
 import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelWorkspace, PanelRepo, PanelSnapshot } from './panel-types.js'
 import { scanProject } from './workspaces.js'
 import { isWorkspaceDirectory } from './docs.js'
+import { publishWorkbenchChange } from './events.js'
 
 /** Largest document the panel serves to the browser. */
 export const MAX_DOCUMENT_BYTES = 512 * 1024
@@ -172,6 +173,7 @@ export async function scanPanel(
  * @param root - project root, or every root when omitted.
  */
 export function invalidatePanel(root?: string): void {
+  publishWorkbenchChange(root === undefined ? { kind: 'panel' } : { kind: 'panel', root })
   if (root === undefined) {
     cache.clear()
     scanCache.clear()

@@ -12,6 +12,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { canonicalPath } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
+import { publishWorkbenchChange } from './events.js'
 
 /** How a binding came into being. */
 export type BindingSource = 'create' | 'bind' | 'assign' | 'switch' | 'adopt' | 'cwd'
@@ -151,6 +152,7 @@ export async function bindInLedger(
       source: options.source ?? 'bind',
       ...(options.pending === true ? { pending: true } : {}),
     }
+    publishWorkbenchChange({ kind: 'panel', root: canonicalRoot })
     const session = project.sessions[sessionId] ?? { lastSeenAt: now }
     project.sessions[sessionId] = {
       lastSeenAt: now,
@@ -179,6 +181,7 @@ export async function releaseInLedger(root: string, workspace: string): Promise<
     previous = project.workspaces[workspace]?.owner
     delete project.workspaces[workspace]
   })
+  if (previous !== undefined) publishWorkbenchChange({ kind: 'panel', root: canonicalRoot })
   return previous
 }
 

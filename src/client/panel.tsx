@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
 import type { BindingEntry, BindingsSnapshot, LiveSession, OccupiedSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -1758,23 +1758,27 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   // Ownership changes in another Session: keep the usage hints reasonably fresh
   // while the tab is visible, and refresh immediately when it becomes visible.
   useEffect(() => {
+    // The Host pushes changes over SSE, so nothing polls on a timer. EventSource
+    // reconnects by itself; the visibility listener is only a safety net for a
+    // dropped stream.
+    const source = typeof EventSource === 'undefined' ? undefined : new EventSource(eventsUrl(sessionId))
+    if (source !== undefined) {
+      source.onmessage = () => {
+        void loadSessions()
+        void load(false, true)
+      }
+    }
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
       void loadSessions()
-      // Only rescan after the tab was hidden long enough for another Session to
-      // have changed the situation; the ownership poll above is cheap.
       if (Date.now() - lastLoadAt.current > 30_000) void load(false, true)
     }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return
-      void loadSessions()
-    }, 10_000)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
-      window.clearInterval(timer)
+      source?.close()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [load, loadSessions])
+  }, [load, loadSessions, sessionId])
 
   const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
