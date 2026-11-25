@@ -190,30 +190,21 @@ function stateLabel(state: string): string {
 function PullRow(props: { pull: PanelPull; docs: number; depth?: number }) {
   const { pull, docs, depth = 0 } = props
   const [hover, setHover] = useState(false)
-  return (
-    <div
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        display: 'flex',
-        alignItems: 'baseline',
-        gap: 6,
-        padding: `2px ${6 + depth * 14}px`,
-        borderRadius: 5,
-        background: hover ? TOKEN.hover : 'transparent',
-        fontSize: 11.5,
-        minWidth: 0,
-      }}
-    >
-      <a
-        href={pull.url === '' ? undefined : pull.url}
-        target="_blank"
-        rel="noreferrer"
-        style={{ color: TOKEN.text, fontFamily: MONO, textDecoration: 'none', flex: 'none' }}
-        title={pull.url}
-      >
-        #{pull.number}
-      </a>
+  const row: CSSProperties = {
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: 6,
+    padding: `2px ${6 + depth * 14}px`,
+    borderRadius: 5,
+    background: hover ? TOKEN.hover : 'transparent',
+    fontSize: 11.5,
+    minWidth: 0,
+    color: TOKEN.text,
+    textDecoration: 'none',
+  }
+  const content = (
+    <>
+      <span style={{ color: TOKEN.text, fontFamily: MONO, flex: 'none' }}>#{pull.number}</span>
       <span style={{ color: TOKEN.muted, flex: 'none' }}>{stateLabel(pull.state)}</span>
       <span
         title={pull.title}
@@ -222,7 +213,23 @@ function PullRow(props: { pull: PanelPull; docs: number; depth?: number }) {
         {pull.title}
       </span>
       {docs > 0 && <span style={{ color: TOKEN.muted, flex: 'none' }}>{docs} 篇记录</span>}
-    </div>
+    </>
+  )
+  if (pull.url === '') {
+    return <div style={row}>{content}</div>
+  }
+  return (
+    <a
+      href={pull.url}
+      target="_blank"
+      rel="noreferrer"
+      title={`在浏览器打开 PR #${pull.number}`}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={row}
+    >
+      {content}
+    </a>
   )
 }
 
@@ -350,6 +357,7 @@ function RepoRow(props: {
   docsOf: (pr: number) => number
 }): ReactNode {
   const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, docsOf } = props
+  const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
   return (
@@ -446,9 +454,27 @@ function RepoRow(props: {
       </div>
       {(pulls?.pulls.length ?? 0) > 0 || pulls?.error !== undefined ? (
         <div style={{ borderLeft: `1px solid ${TOKEN.border}`, marginLeft: 5, paddingLeft: 8, marginTop: 2 }}>
-          {pulls?.pulls.map(pull => (
+          {(pulls?.pulls ?? []).filter(pull => pull.state === 'open').map(pull => (
             <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} />
           ))}
+          {(() => {
+            const done = (pulls?.pulls ?? []).filter(pull => pull.state !== 'open')
+            if (done.length === 0) return null
+            return (
+              <>
+                <button
+                  type="button"
+                  style={{ ...ghostButton(), fontSize: 10.5, padding: '1px 6px' }}
+                  onClick={() => setShowDone(current => !current)}
+                >
+                  {showDone ? '收起' : `已合并/已关闭 ${done.length} 个`}
+                </button>
+                {showDone && done.map(pull => (
+                  <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} />
+                ))}
+              </>
+            )
+          })()}
           {pulls?.error !== undefined && (
             <div style={{ color: TOKEN.muted, fontSize: 11, padding: '1px 6px', lineHeight: 1.5 }}>{pulls.error}</div>
           )}
