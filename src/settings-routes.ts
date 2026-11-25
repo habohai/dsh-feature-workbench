@@ -18,7 +18,7 @@ import { listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
 import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwnerMap, workspaceOwners, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
-import { optionalService, readJsonBody, resolveRouteRoot, resolveSessionTitles, writeJson } from './panel-routes.js'
+import { optionalService, readJsonBody, resolveRouteRoot, resolveSessionTitles, withTimeout, writeJson } from './panel-routes.js'
 import {
   readConfigSnapshot,
   removeToken,
@@ -379,7 +379,7 @@ export async function handleSettingsRequest(
       // Every Session that has been used (not blank), running first and then by
       // recency, plus closed owners of a Workspace. DSH has no archive flag in
       // local storage, so "blank" is what we filter out.
-      const projections = await readSessionProjections()
+      const projections = await withTimeout(readSessionProjections(), 800, {})
       const ordered = Object.entries(projections)
         .filter(([id]) => !liveRows.some(row => row.id === id))
         .filter(([, projection]) => projection.blank !== true)
@@ -390,7 +390,7 @@ export async function handleSettingsRequest(
         ...ordered,
         ...Object.keys(workspacesBySession),
       ])].slice(0, 60)
-      const resolved = (await resolveSessionTitles(ctx, ids)).titles
+      const resolved = (await resolveSessionTitles(ctx, ids, { budgetMs: 0 })).titles
       const sessions = ids.map(id => {
         const row = liveRows.find(candidate => candidate.id === id)
         const projection = projections[id]

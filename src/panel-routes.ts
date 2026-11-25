@@ -17,6 +17,32 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+/**
+ * Resolve a promise or fall back after a deadline.
+ *
+ * Panel reads must stay responsive even when one optional source (a DSH
+ * projection scan, a title lookup) stalls; callers get the fallback instead.
+ * @param promise - work to bound.
+ * @param ms - deadline in milliseconds.
+ * @param fallback - value returned on timeout or failure.
+ * @returns the work's value or the fallback.
+ */
+export async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms)
+      }),
+    ])
+  } catch {
+    return fallback
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /** Version of the installed Host half, read once from package.json. */
 let cachedVersion: string | undefined
 
@@ -167,13 +193,13 @@ export async function resolveSessionTitles(
     for (const [id, title] of Object.entries(next)) if (titles[id] === undefined) titles[id] = title
   }
   // The query service answers in one batch when it supports titles at all.
-  merge(await readTitlesFromQuery(ctx, wanted))
+  merge(await withTimeout(readTitlesFromQuery(ctx, wanted), 1_500, {}))
   if (Object.keys(titles).length > 0) source = 'sessionQuery'
   const missing = (): string[] => wanted.filter(id => titles[id] === undefined)
   // DSH's per-Session projections carry every accepted title, live or closed.
   if (missing().length > 0) {
     try {
-      const projections = await readSessionProjections()
+      const projections = await withTimeout(readSessionProjections(), 1_000, {})
       for (const id of missing()) {
         const title = projections[id]?.title
         if (title !== undefined) {
@@ -188,7 +214,7 @@ export async function resolveSessionTitles(
   // The context projection cache covers older Sessions with the same titles.
   if (missing().length > 0) {
     try {
-      merge(await titlesFromOverviewCache())
+      merge(await withTimeout(titlesFromOverviewCache(), 1_000, {}))
       if (source === 'none' && Object.keys(titles).length > 0) source = 'overviewCache'
     } catch {
       // The cache is optional.
@@ -214,7 +240,7 @@ export async function resolveSessionTitles(
   const maxLogs = options.budgetMs === undefined ? 8 : Math.max(0, Math.floor(options.budgetMs))
   for (const id of missing().slice(0, maxLogs)) {
     try {
-      const title = await titleFromSessionLog(id)
+      const title = await withTimeout(titleFromSessionLog(id), 400, undefined)
       if (title !== undefined) {
         titles[id] = title
         if (source === 'none') source = 'sessionTitle'
@@ -376,24 +402,26 @@ export async function handlePanelRequest(
       }
       // The ledger is the authority; live cwd only fills bindings it lacks.
       let bindings = await bindingsOf(root)
-      // A pending assignment (owner was not running) is applied as soon as that
-      // Session appears, so "switch to that Session" works without a restart.
-      for (const agent of live) {
-        const id = agent.session.id ?? ''
-        if (id === '') continue
-        for (const [name, binding] of Object.entries(bindings)) {
-          if (binding.owner !== id || binding.pending !== true) continue
-          const target = (await canonicalPath(join(root, name)))
-          try {
-            await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
-            await settleInLedger(root, name)
-            bindings = await bindingsOf(root)
-            break
-          } catch {
-            // Retry on the next panel read.
+      // A pending assignment (owner was not running) is applied in the background:
+      // changing another Session's cwd can wait, the panel must not.
+      void (async () => {
+        for (const agent of live) {
+          const id = agent.session.id ?? ''
+          if (id === '') continue
+          for (const [name, binding] of Object.entries(bindings)) {
+            if (binding.owner !== id || binding.pending !== true) continue
+            try {
+              const target = await canonicalPath(join(root, name))
+              await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
+              await settleInLedger(root, name)
+              bindings = await bindingsOf(root)
+              break
+            } catch {
+              // Retry on the next panel read.
+            }
           }
         }
-      }
+      })().catch(() => undefined)
       for (const row of sessionCwds) {
         const name = workspaceNameOf(row.cwd, await canonicalPath(root))
         if (name !== undefined && bindings[name] === undefined) {
@@ -410,7 +438,7 @@ export async function handlePanelRequest(
       // DSH's projections remember which Session last worked in a directory,
       // including Sessions that are closed now. Seed missing bindings from them so
       // a restart does not erase who owns a Workspace.
-      const projections = await readSessionProjections()
+      const projections = await withTimeout(readSessionProjections(), 1_000, {})
       for (const [id, projection] of Object.entries(projections)) {
         if (projection.cwd === undefined) continue
         const name = workspaceNameOf(await canonicalPath(projection.cwd), await canonicalPath(root))

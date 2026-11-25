@@ -25,7 +25,7 @@ let cached: { at: number, titles: Record<string, string> } | undefined
 const logCache = new Map<string, { at: number, title: string }>()
 
 /** Refuse to decompress logs larger than this. */
-const MAX_LOG_BYTES = 64 * 1024 * 1024
+const MAX_LOG_BYTES = 8 * 1024 * 1024
 
 /** Upper bound on the decoded text kept from one log. */
 const MAX_TEXT_BYTES = 64 * 1024 * 1024
