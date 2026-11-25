@@ -419,8 +419,6 @@ function FeatureCard(props: {
   const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, nameOf, selfSessionId } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
-  const [switchError, setSwitchError] = useState<string>()
-  const [switchTakeover, setSwitchTakeover] = useState(false)
   const [confirmRelease, setConfirmRelease] = useState(false)
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
@@ -581,24 +579,16 @@ function FeatureCard(props: {
             {onAssignSession !== undefined && workspace.owner !== undefined && (
               <button
                 type="button"
-                title={`把 ${workspace.name} 切到当前会话${switchTakeover ? '（会先接管）' : ''}`}
+                title="把这个 Workspace 交给另一个会话（原会话会自动解绑）"
                 onClick={() => {
-                  void (async () => {
-                    if (selfSessionId === undefined) return
-                    setSwitchError(undefined)
-                    try {
-                      await onAssignSession(selfSessionId, switchTakeover)
-                      setSwitchTakeover(false)
-                    } catch (reason) {
-                      const message = reason instanceof Error ? reason.message : String(reason)
-                      setSwitchError(message)
-                      setSwitchTakeover(message.includes('接管'))
-                    }
-                  })()
+                  setAssignOpen(current => !current)
+                  setAssignError(undefined)
+                  setAssignValue(workspace.owner ?? '')
+                  setAssignTakeover(false)
                 }}
                 style={ghostButton()}
               >
-                {switchTakeover ? '确认切换' : '切换当前会话'}
+                {assignOpen ? '收起' : '切换会话'}
               </button>
             )}
             {onRelease !== undefined && workspace.owner !== undefined && (
@@ -631,13 +621,12 @@ function FeatureCard(props: {
           </span>
         </div>
       </div>
-      {switchError !== undefined && (
-        <div style={{ padding: '4px 10px', color: TOKEN.danger, fontSize: 11 }}>{switchError}</div>
-      )}
       {assignOpen && onAssignSession !== undefined && (
         <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '8px 10px', display: 'grid', gap: 6 }}>
-          <div style={{ color: TOKEN.muted, fontSize: 11 }}>
-            选一个会话，把 {workspace.name} 的工作目录切过去；被别的会话占用时会先确认接管。
+          <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>
+            {workspace.owner === undefined
+              ? `选一个会话，把 ${workspace.name} 的工作目录切过去。`
+              : `${workspace.name} 当前绑定在「${sessionName(workspace.owner)}」。选另一个会话后，原会话会自动解绑，工作目录回到项目根目录。`}
           </div>
           <SearchSelect
             value={assignValue}
@@ -663,7 +652,7 @@ function FeatureCard(props: {
               onClick={() => {
                 void (async () => {
                   try {
-                    await onAssignSession(assignValue, assignTakeover)
+                    await onAssignSession(assignValue, workspace.owner !== undefined || assignTakeover)
                     setAssignOpen(false)
                     setAssignValue('')
                   } catch (reason) {
@@ -674,7 +663,7 @@ function FeatureCard(props: {
                 })()
               }}
             >
-              {assignTakeover ? '接管并绑定' : '绑定'}
+              {workspace.owner !== undefined ? '切换并解绑原会话' : '绑定'}
             </button>
           </div>
         </div>
@@ -2049,11 +2038,6 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
               ))}
             </div>
           </>
-        )}
-        {!session && others.length > 0 && (
-          <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 6 }}>
-            另有 {others.length} 个 Workspace 未绑定到本会话；可以逐个「切换会话」交接。
-          </div>
         )}
 
         {pulls !== undefined && !pulls.tokenConfigured && (
