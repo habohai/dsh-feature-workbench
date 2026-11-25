@@ -786,19 +786,6 @@ function FeatureCard(props: {
       )}
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
-
-              {onAddReference !== undefined && (
-                <button
-                  type="button"
-                  style={buttonStyle()}
-                  title="添加只读参考仓库（同一个表单，参考仓库在下方）"
-                  onClick={() => onAddReference()}
-                >
-                  ＋ 添加参考仓库
-                </button>
-              )}
-            </div>
-          )}
           {workspace.repos.length > 0 && (
             <>
               {sectionLabel(`仓库 · ${workspace.repos.length}`)}
@@ -836,6 +823,30 @@ function FeatureCard(props: {
               </div>
             </>
           )}
+          {(onAdd !== undefined || onAddReference !== undefined) && (
+            <div style={{ display: 'flex', gap: 2, padding: '6px 2px 2px', alignItems: 'center' }}>
+              {onAdd !== undefined && (
+                <button
+                  type="button"
+                  style={ghostButton()}
+                  title="添加开发仓库（Git worktree）"
+                  onClick={() => onAdd()}
+                >
+                  ＋ 添加开发仓库
+                </button>
+              )}
+              {onAddReference !== undefined && (
+                <button
+                  type="button"
+                  style={ghostButton()}
+                  title="添加只读参考仓库（同一个表单，参考仓库在下方）"
+                  onClick={() => onAddReference()}
+                >
+                  ＋ 添加参考仓库
+                </button>
+              )}
+            </div>
+          )}
           {hasDocs && (
             <>
               {sectionLabel(`文档 · ${workspace.docs.length}`)}
@@ -866,18 +877,6 @@ function FeatureCard(props: {
               </div>
             </>
           )}
-          {(onAdd !== undefined || onAddReference !== undefined) && (
-            <div style={{ display: 'flex', gap: 8, padding: '6px 2px 2px' }}>
-              {onAdd !== undefined && (
-                <button
-                  type="button"
-                  style={buttonStyle()}
-                  title="添加开发仓库（Git worktree）"
-                  onClick={() => onAdd()}
-                >
-                  ＋ 添加开发仓库
-                </button>
-              )}
         </div>
       )}
     </section>
