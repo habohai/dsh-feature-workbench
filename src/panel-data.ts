@@ -19,7 +19,7 @@ import { isWorkspaceDirectory } from './docs.js'
 export const MAX_DOCUMENT_BYTES = 512 * 1024
 
 /** How long one scan is reused for repeated panel loads. */
-const CACHE_TTL_MS = 10_000
+const CACHE_TTL_MS = 30_000
 
 /** One cached snapshot and the time it was produced. */
 interface CacheEntry {

@@ -1659,16 +1659,27 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       ?? '未命名会话'
   }, [liveSessions, snapshot?.sessionTitles])
 
-  const load = useCallback(async (refresh: boolean) => {
-    setLoading(true)
+  const snapshotRef = useRef<PanelSnapshot | undefined>(undefined)
+  const loadingRef = useRef(false)
+  const lastLoadAt = useRef(0)
+  const load = useCallback(async (refresh: boolean, silent = false) => {
+    // A background refresh must not flash 扫描中: the spinner is for first paint
+    // and explicit reloads only.
+    const showSpinner = refresh || (snapshotRef.current === undefined && !silent)
+    if (showSpinner) setLoading(true)
+    if (loadingRef.current && !refresh) return
+    loadingRef.current = true
     try {
       const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
+      snapshotRef.current = next
+      lastLoadAt.current = Date.now()
       setSnapshot(next)
       setError(undefined)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
-      setLoading(false)
+      loadingRef.current = false
+      if (showSpinner) setLoading(false)
     }
   }, [sessionId])
 
@@ -1709,16 +1720,21 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   // Ownership changes in another Session: keep the usage hints reasonably fresh
   // while the tab is visible, and refresh immediately when it becomes visible.
   useEffect(() => {
-    const refresh = (): void => {
+    const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
       void loadSessions()
-      void load(false)
+      // Only rescan after the tab was hidden long enough for another Session to
+      // have changed the situation; the ownership poll above is cheap.
+      if (Date.now() - lastLoadAt.current > 30_000) void load(false, true)
     }
-    const timer = window.setInterval(refresh, 10_000)
-    document.addEventListener('visibilitychange', refresh)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      void loadSessions()
+    }, 10_000)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', refresh)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [load, loadSessions])
 
