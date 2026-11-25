@@ -623,26 +623,6 @@ function FeatureCard(props: {
                 {activate.label}
               </button>
             )}
-            {onAddReference !== undefined && (
-              <button
-                type="button"
-                title="添加只读参考仓库（与添加仓库同一个表单，开发仓库在上、参考仓库在下）"
-                onClick={() => onAddReference()}
-                style={ghostButton()}
-              >
-                添加参考仓库
-              </button>
-            )}
-            {onAdd !== undefined && (
-              <button
-                type="button"
-                title="给这个 Workspace 添加开发仓库（Git worktree）"
-                onClick={() => onAdd()}
-                style={ghostButton()}
-              >
-                添加仓库
-              </button>
-            )}
             {onAssignSession !== undefined && workspace.owner === undefined && (
               <button
                 type="button"
@@ -806,6 +786,19 @@ function FeatureCard(props: {
       )}
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
+
+              {onAddReference !== undefined && (
+                <button
+                  type="button"
+                  style={buttonStyle()}
+                  title="添加只读参考仓库（同一个表单，参考仓库在下方）"
+                  onClick={() => onAddReference()}
+                >
+                  ＋ 添加参考仓库
+                </button>
+              )}
+            </div>
+          )}
           {workspace.repos.length > 0 && (
             <>
               {sectionLabel(`仓库 · ${workspace.repos.length}`)}
@@ -873,6 +866,18 @@ function FeatureCard(props: {
               </div>
             </>
           )}
+          {(onAdd !== undefined || onAddReference !== undefined) && (
+            <div style={{ display: 'flex', gap: 8, padding: '6px 2px 2px' }}>
+              {onAdd !== undefined && (
+                <button
+                  type="button"
+                  style={buttonStyle()}
+                  title="添加开发仓库（Git worktree）"
+                  onClick={() => onAdd()}
+                >
+                  ＋ 添加开发仓库
+                </button>
+              )}
         </div>
       )}
     </section>
