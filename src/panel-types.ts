@@ -32,6 +32,28 @@ export interface PanelRepo {
   dirty: boolean
   /** Live Sessions whose working directory is inside this worktree. */
   sessions?: string[]
+  /** Configured integration/release branch, when any. */
+  integrationBranch?: string
+  /** Relationship between the feature branch and the release branch. */
+  release?: PanelRelease
+}
+
+/** Read-only relationship between the feature branch and its release branch. */
+export interface PanelRelease {
+  branch?: string
+  state: 'direct' | 'same' | 'missing' | 'merged' | 'pending'
+  ahead?: number
+  behind?: number
+}
+
+/** One read-only reference repository pinned to a branch. */
+export interface PanelReference {
+  slot: string
+  branch: string
+  ref: string
+  path: string
+  head?: string
+  present: boolean
 }
 
 /** One worktrees directory (a workspace). */
@@ -44,6 +66,8 @@ export interface PanelWorkspace {
   sessions?: string[]
   /** Session that owns this Workspace, when another live Session has it bound. */
   owner?: string
+  /** Read-only reference repositories attached to this Workspace. */
+  references?: PanelReference[]
 }
 
 /** A worktree that still sits directly in the project root. */

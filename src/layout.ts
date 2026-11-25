@@ -200,3 +200,28 @@ export function requirePrIdentifier(value: unknown): string {
 export function workspacePath(root: string, workspace: string): string {
   return join(root, workspace)
 }
+
+/** Schemes a `source` may use to name a remote instead of a local checkout. */
+const REMOTE_URL_PATTERN = /^(?:https?|ssh|git|file):\/\//iu
+/** SCP-style remote, such as `git@host:owner/repo.git`. */
+const SCP_URL_PATTERN = /^[\w.-]+@[\w.-]+:/u
+
+/**
+ * Whether a source string names a remote rather than a local checkout.
+ * @param value - `repos[].source`.
+ * @returns whether it looks like a Git URL.
+ */
+export function isRemoteSource(value: string): boolean {
+  return REMOTE_URL_PATTERN.test(value) || SCP_URL_PATTERN.test(value)
+}
+
+/**
+ * Derive a repository name from a remote URL.
+ * @param url - Git URL.
+ * @returns a safe directory name, or undefined when the URL has no usable tail.
+ */
+export function nameFromRemote(url: string): string | undefined {
+  const cleaned = url.trim().replace(/\/+$/u, '').replace(/\.git$/u, '')
+  const tail = cleaned.split(/[/:]/u).pop() ?? ''
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tail) ? tail : undefined
+}

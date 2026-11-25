@@ -20,8 +20,11 @@ import type {
 import { migrateLegacyWorktrees } from './migrate.js'
 import type { MigrateArgs, MigrateResult } from './migrate.js'
 import { ensureDocsTree, syncWorkspaceIndex, writeDoc } from './docs.js'
-import { DOC_KINDS, requireWorkspaceName } from './layout.js'
+import { DOC_KINDS, requireWorkspaceName, workspacePath } from './layout.js'
 import { invalidatePanel } from './panel-data.js'
+import { addReference, refreshReference, removeReference, type ReferenceInput, type ReferenceOutcome } from './refs.js'
+import { releaseStatus } from './integration.js'
+import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
 import { invalidatePulls } from './pulls.js'
 import type { DocKind } from './layout.js'
 import {
@@ -31,6 +34,7 @@ import {
   removeFeatureWorktrees,
   removeWorktree,
   resolveRoot,
+  scanProject,
 } from './workspaces.js'
 import type { RemoveFeatureArgs, RemoveFeatureResult } from './workspaces.js'
 import { boundWorkspaceName } from './bound.js'
@@ -60,6 +64,39 @@ const REPO_SCHEMA: JsonSchemaNode = {
     occupied: { type: 'string', description: 'Existing worktree that already holds the requested branch.' },
   },
   required: ['name', 'status', 'path', 'branch', 'source'],
+}
+
+/** Reference repository schema (read-only, fixed branch). */
+const REFERENCE_SCHEMA: JsonSchemaNode = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    slot: { type: 'string', description: 'Directory name under <workspace>/refs.' },
+    branch: { type: 'string', description: 'Pinned branch; never created.' },
+    ref: { type: 'string', description: 'Resolved revision, usually origin/<branch>.' },
+    path: { type: 'string', description: 'Absolute reference directory.' },
+    head: { type: 'string', description: 'Short HEAD commit, when readable.' },
+    present: { type: 'boolean', description: 'Whether the directory still exists.' },
+    status: { type: 'string', enum: ['added', 'refreshed'], description: 'What this call did.' },
+  },
+  required: ['slot', 'branch', 'ref', 'path', 'present'],
+}
+
+/** Integration/release status schema. */
+const RELEASE_SCHEMA: JsonSchemaNode = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    branch: { type: 'string', description: 'Configured integration branch, when any.' },
+    state: {
+      type: 'string',
+      enum: ['direct', 'same', 'missing', 'merged', 'pending'],
+      description: 'direct = release the feature branch itself; missing = origin/<branch> absent; pending = not merged yet.',
+    },
+    ahead: { type: 'number', description: 'Commits on the feature branch that the release branch lacks.' },
+    behind: { type: 'number', description: 'Commits on the release branch that the feature branch lacks.' },
+  },
+  required: ['state'],
 }
 
 /** Docs summary schema. */
@@ -119,6 +156,9 @@ function renderCreate(value: CreateResult): string {
     if (repo.status === 'failed') lines.push(`failed ${repo.slot} (${repo.name}): ${repo.error ?? 'unknown error'}`)
     else lines.push(`${repo.status} ${repo.slot} (${repo.name}) → ${repo.branch} (${repo.path})`)
   }
+  for (const reference of value.references ?? []) {
+    lines.push(`reference ${reference.slot} → ${reference.ref} (${reference.path})`)
+  }
   lines.push(`docs: ${value.docs.files.length} file(s) under ${value.docs.dir}`)
   lines.push(`index: ${value.workspaceFile}`)
   if (value.entered !== '') lines.push(`entered: ${value.entered}`)
@@ -131,6 +171,15 @@ function renderCreate(value: CreateResult): string {
  * @param value - canonical tool result.
  * @returns readable summary text.
  */
+/** Human labels for release states. */
+const RELEASE_LABEL: Record<string, string> = {
+  direct: '直接发布',
+  same: '无需合并',
+  missing: '远端不存在',
+  merged: '已合入',
+  pending: '待合并',
+}
+
 function renderList(value: ListResult): string {
   if (value.workspaces.length === 0 && value.legacy.length === 0) {
     return `no Workspace directories under ${value.root}`
@@ -140,7 +189,16 @@ function renderList(value: ListResult): string {
     lines.push(`${workspace.name} (${workspace.repos.length} repo(s), ${workspace.docs.length} doc(s)) ${workspace.dir}`)
     for (const repo of workspace.repos) {
       const dirty = repo.dirty === true ? ' dirty' : ''
-      lines.push(`  ${repo.name} [${repo.branch === '' ? 'detached' : repo.branch}]${dirty} ${repo.path}`)
+      const release = repo.release === undefined || repo.release.state === 'direct'
+        ? ' · 直接发布'
+        : repo.release.state === 'same'
+          ? ' · 无需合并'
+          : ` → ${repo.release.branch ?? '?'} · ${RELEASE_LABEL[repo.release.state]}`
+            + (repo.release.ahead === undefined ? '' : ` (领先 ${repo.release.ahead} / 落后 ${repo.release.behind ?? 0})`)
+      lines.push(`  ${repo.name} [${repo.branch === '' ? 'detached' : repo.branch}]${dirty}${release} ${repo.path}`)
+    }
+    for (const reference of workspace.references ?? []) {
+      lines.push(`  ref ${reference.slot} [${reference.branch}]${reference.present ? '' : ' (missing)'} ${reference.path}`)
     }
   }
   if (value.legacy.length > 0) {
@@ -172,6 +230,27 @@ interface DocsWriteResult {
   appended: boolean
   docs: string[]
   workspaceFile: string
+}
+
+/** Arguments of `workspace_configure`. */
+interface ConfigureArgs {
+  action: 'add-reference' | 'remove-reference' | 'refresh-reference'
+    | 'set-integration' | 'clear-integration' | 'apply-integration-all'
+  workspace?: string
+  slot?: string
+  name?: string
+  source?: string
+  branch?: string
+}
+
+/** Result of `workspace_configure`. */
+interface ConfigureResult {
+  ok: boolean
+  action: string
+  workspace: string
+  reference?: ReferenceOutcome
+  release?: { branch?: string, state: 'direct' | 'same' | 'missing' | 'merged' | 'pending', ahead?: number, behind?: number }
+  warnings: string[]
 }
 
 /** Arguments of `workspace_list`. */
@@ -223,6 +302,21 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
             required: ['name'],
           },
         },
+        refs: {
+          type: 'array',
+          description: 'Read-only reference repositories (another repo to read while developing). Each pins one existing branch; no branch is created and they never take part in PRs or releases.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              name: { type: 'string', description: 'Repository name; derived from source when omitted.' },
+              slot: { type: 'string', description: 'Directory name under <workspace>/refs. Defaults to name.' },
+              source: { type: 'string', description: 'Local checkout path or Git URL.' },
+              branch: { type: 'string', description: 'Existing branch to pin (remote branch preferred). Never created.' },
+            },
+            required: ['branch'],
+          },
+        },
         enter: {
           type: 'string',
           description: 'Repository name to cd into after creation; entering a worktree binds this Session to the workspace. Omit to stay put unless autoEnter is configured.',
@@ -249,6 +343,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           workspaceDir: { type: 'string' },
           workspaceFile: { type: 'string' },
           repos: { type: 'array', items: REPO_SCHEMA },
+          references: { type: 'array', items: REFERENCE_SCHEMA },
           docs: DOCS_SCHEMA,
           entered: { type: 'string' },
           warnings: { type: 'array', items: { type: 'string' } },
@@ -261,6 +356,107 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       const result = await createFeature(ctx, settings, exec, args)
       invalidatePanel(result.root)
       return result
+    },
+  }))
+
+  ctx.tools.register(tool<ConfigureArgs, ConfigureResult>({
+    name: 'workspace_configure',
+    description:
+      'Change a Workspace after creation: attach/remove/refresh read-only reference repositories (another repo to read; '
+      + 'one existing branch pinned, no branch created), or set the optional integration/release branch per development '
+      + 'repository (a shared branch such as dev that feature branches merge into). The tool never creates, merges, or '
+      + 'pushes branches; refresh only fetches the reference branch.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'add-reference', 'remove-reference', 'refresh-reference',
+            'set-integration', 'clear-integration', 'apply-integration-all',
+          ],
+          description: 'What to change.',
+        },
+        workspace: { type: 'string', description: 'Workspace name. Omit to use the Workspace this Session is working in.' },
+        slot: { type: 'string', description: 'Reference slot or development repository slot, depending on the action.' },
+        name: { type: 'string', description: 'Reference repository name (add-reference).' },
+        source: { type: 'string', description: 'Reference local path or Git URL (add-reference).' },
+        branch: { type: 'string', description: 'Existing reference branch, or the integration branch to set.' },
+      },
+      required: ['action'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          action: { type: 'string' },
+          workspace: { type: 'string' },
+          reference: REFERENCE_SCHEMA,
+          release: RELEASE_SCHEMA,
+          warnings: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['ok', 'action', 'workspace', 'warnings'],
+      },
+      render: value => `workspace ${value.workspace}: ${value.action}`
+        + (value.reference === undefined ? '' : ` ${value.reference.slot} → ${value.reference.ref}`)
+        + (value.release === undefined ? '' : ` release ${value.release.state}`)
+        + (value.warnings.length === 0 ? '' : `\n${value.warnings.join('\n')}`),
+    },
+    execute: async (args, exec) => {
+      const root = await resolveRoot(ctx, settings, exec)
+      const workspace = args.workspace !== undefined && args.workspace.trim() !== ''
+        ? requireWorkspaceName(args.workspace)
+        : await boundWorkspaceName(ctx, root, exec.agent)
+      if (workspace === undefined) {
+        throw new Error('无法确定 Workspace：传入 workspace，或先用 working_directory 进入 <Workspace>/<repo> 目录')
+      }
+      const workspaceDir = workspacePath(root, workspace)
+      const warnings: string[] = []
+      let reference: ReferenceOutcome | undefined
+      let release: ConfigureResult['release']
+      if (args.action === 'add-reference') {
+        if (args.branch === undefined || args.branch.trim() === '') throw new Error('add-reference 需要 branch（已存在的分支，不会新建）')
+        reference = await addReference(root, settings, exec, workspace, {
+          ...(args.name === undefined ? {} : { name: args.name }),
+          ...(args.source === undefined ? {} : { source: args.source }),
+          ...(args.slot === undefined ? {} : { slot: args.slot }),
+          branch: args.branch.trim(),
+        } satisfies ReferenceInput)
+      } else if (args.action === 'remove-reference' || args.action === 'refresh-reference') {
+        if (args.slot === undefined || args.slot.trim() === '') throw new Error(`${args.action} 需要 slot`)
+        if (args.action === 'remove-reference') await removeReference(root, settings, exec, workspace, args.slot.trim())
+        else reference = await refreshReference(root, settings, exec, workspace, args.slot.trim())
+      } else if (args.action === 'set-integration') {
+        if (args.slot === undefined || args.slot.trim() === '') throw new Error('set-integration 需要 slot（开发仓库目录名）')
+        if (args.branch === undefined || args.branch.trim() === '') throw new Error('set-integration 需要 branch')
+        await setIntegrationBranch(workspaceDir, args.slot.trim(), args.branch.trim())
+        const target = join(workspaceDir, args.slot.trim())
+        release = await releaseStatus(target, { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }, args.branch.trim())
+      } else if (args.action === 'clear-integration') {
+        if (args.slot === undefined || args.slot.trim() === '') throw new Error('clear-integration 需要 slot')
+        await setIntegrationBranch(workspaceDir, args.slot.trim(), undefined)
+        release = { state: 'direct' }
+      } else {
+        if (args.branch === undefined || args.branch.trim() === '') throw new Error('apply-integration-all 需要 branch')
+        const scan = await scanProject(root, settings, { signal: exec.signal, includeLegacy: false })
+        const target = scan.workspaces.find(candidate => candidate.name === workspace)
+        if (target === undefined) throw new Error(`Workspace 不存在：${workspace}`)
+        const slots = target.repos.map(repo => repo.name)
+        await setIntegrationBranchAll(workspaceDir, slots, args.branch.trim())
+        warnings.push(`已应用到 ${slots.length} 个开发仓库`)
+      }
+      invalidatePanel(root)
+      return {
+        ok: true,
+        action: args.action,
+        workspace,
+        ...(reference === undefined ? {} : { reference }),
+        ...(release === undefined ? {} : { release }),
+        warnings,
+      }
     },
   }))
 
@@ -309,11 +505,14 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
                       path: { type: 'string' },
                       branch: { type: 'string' },
                       dirty: { type: 'boolean' },
+                      integrationBranch: { type: 'string', description: 'Configured integration/release branch, when any.' },
+                      release: RELEASE_SCHEMA,
                     },
                     required: ['name', 'path', 'branch'],
                   },
                 },
                 docs: { type: 'array', items: { type: 'string' } },
+                references: { type: 'array', items: REFERENCE_SCHEMA },
               },
               required: ['name', 'dir', 'repos', 'docs'],
             },

@@ -187,7 +187,7 @@ const pluginModule = await import(new URL('../lib/index.js', import.meta.url).hr
 const fiber = root.plugin({ name: pluginModule.name, inject: pluginModule.inject, apply: pluginModule.apply }, { root: project })
 await fiber
 
-assert.equal(toolCount, 7, 'seven tools registered')
+assert.equal(toolCount, 8, 'eight tools registered')
 assert.equal(sections, 1, 'convention section added')
 assert.deepEqual(webServer.routes.map((route) => route.path), [
   '/workspace/api',

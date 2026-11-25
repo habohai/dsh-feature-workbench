@@ -10,6 +10,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import { canonicalPath, checkoutState, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
+import { describeReferences } from './refs.js'
 import { authorLabel, docRelativePath } from './layout.js'
 import type { DocKind } from './layout.js'
 
@@ -24,6 +25,25 @@ export const LEGACY_FEATURE_INDEX = 'FEATURE.md'
  * @param directory - workspace directory.
  * @returns true when either index file exists.
  */
+/**
+ * Resolve the project root above a directory that may itself be a Workspace.
+ *
+ * A Session can be opened directly in `<project>/<workspace>` (or inside one of
+ * its worktrees); the project root is the Workspace's parent, not the Workspace.
+ * @param directory - absolute directory to inspect.
+ * @returns the project root.
+ */
+export async function projectRootOf(directory: string): Promise<string> {
+  let probe = await canonicalPath(directory)
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (await isWorkspaceDirectory(probe)) return dirname(probe)
+    const parent = dirname(probe)
+    if (parent === probe) break
+    probe = parent
+  }
+  return canonicalPath(directory)
+}
+
 export async function isWorkspaceDirectory(directory: string): Promise<boolean> {
   return await pathExists(join(directory, WORKSPACE_INDEX)) || await pathExists(join(directory, LEGACY_FEATURE_INDEX))
 }
@@ -119,7 +139,13 @@ function prdTemplate(workspace: string): string {
  * @param docsDir - configured docs directory name.
  * @returns Markdown document.
  */
-function workspaceIndex(workspace: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
+function workspaceIndex(
+  workspace: string,
+  repos: FeatureRepo[],
+  docs: string[],
+  docsDir: string,
+  references: Array<{ slot: string, branch: string, ref: string, present?: boolean }> = [],
+): string {
   const repoRows = repos.length === 0
     ? '| — | — | — | — |'
     : repos.map(repo => `| \`${repo.name}\` | \`${repo.repository ?? repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
@@ -138,7 +164,13 @@ function workspaceIndex(workspace: string, repos: FeatureRepo[], docs: string[],
 | Worktree | 真实仓库 | 分支 | 目录 |
 | --- | --- | --- | --- |
 ${repoRows}
+${references.length === 0 ? '' : `
+## 参考仓库（只读）
 
+| Slot | 分支 | 说明 |
+| --- | --- | --- |
+${references.map(reference => `| \`${reference.slot}\` | \`${reference.branch}\` | 只读参考，固定在 \`${reference.ref}\`；不建分支、不参与 PR |`).join('\n')}
+`}
 ## 文档
 
 ${docLines}
@@ -264,7 +296,10 @@ export async function describeWorkspaceRepos(
     return []
   }
   const directories = entries
-    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== settings.docsDir)
+    .filter(entry => entry.isDirectory()
+      && !entry.name.startsWith('.')
+      && entry.name !== settings.docsDir
+      && entry.name !== 'refs')
     .map(entry => entry.name)
   // Describe the worktrees concurrently: each one costs a couple of Git calls.
   const limit = 6
@@ -310,8 +345,9 @@ export async function syncWorkspaceIndex(
 ): Promise<{ path: string; docs: string[] }> {
   const repos = await describeWorkspaceRepos(workspaceDir, settings, options)
   const docs = await listDocs(workspaceDir, settings)
+  const references = await describeReferences(workspaceDir, { signal: options.signal, timeoutMs: options.timeoutMs ?? 15_000 })
   const target = join(workspaceDir, WORKSPACE_INDEX)
-  await writeFile(target, workspaceIndex(workspace, repos, docs, settings.docsDir), 'utf8')
+  await writeFile(target, workspaceIndex(workspace, repos, docs, settings.docsDir, references), 'utf8')
   // The old marker is replaced, so one directory has exactly one index.
   if (target !== join(workspaceDir, LEGACY_FEATURE_INDEX)) {
     await rm(join(workspaceDir, LEGACY_FEATURE_INDEX), { force: true })

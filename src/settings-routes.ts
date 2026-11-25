@@ -12,10 +12,10 @@ import type { WorkbenchSettings } from './config.js'
 import type { ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
-import { canonicalPath, isDirectory } from './git.js'
+import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
 import { isInside } from './git.js'
-import { listLocalRepositories } from './panel-data.js'
-import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
+import { invalidatePanel, listLocalRepositories } from './panel-data.js'
+import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, scanProject, unbindSession } from './workspaces.js'
 import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwnerMap, workspaceOwners, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
 import { optionalService, readJsonBody, resolveRouteRoot, resolveSessionTitles, withTimeout, writeJson } from './panel-routes.js'
@@ -26,6 +26,9 @@ import {
   writeConfigSnapshot,
 } from './settings-store.js'
 import { collectPulls } from './pulls.js'
+import { addReference, listReferenceBranches, refreshReference, removeReference } from './refs.js'
+import { releaseStatus } from './integration.js'
+import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
 import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
 import { readSessionProjections } from './session-state.js'
 
@@ -177,6 +180,9 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/assign`
     || pathname === `${SETTINGS_API_PATH}/release`
     || pathname === `${SETTINGS_API_PATH}/leave`
+    || pathname === `${SETTINGS_API_PATH}/branches`
+    || pathname === `${SETTINGS_API_PATH}/reference`
+    || pathname === `${SETTINGS_API_PATH}/integration`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -248,6 +254,7 @@ export async function handleSettingsRequest(
       const result = await createFeature(ctx, scoped, exec, {
         workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repos: (Array.isArray(body.repos) ? body.repos : []) as never,
+        refs: (Array.isArray(body.refs) ? body.refs : []) as never,
         fetch: body.fetch === true,
       })
       if (body.enter === true && agent !== undefined) {
@@ -571,6 +578,79 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       await forgetWorktree(sessionId, await resolveFeatureDir(ctx, root, raw))
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/branches`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const target = url.searchParams.get('path') ?? ''
+      if (target === '') throw new Error('path 不能为空')
+      const canonicalTarget = await canonicalPath(target)
+      if (!(await isDirectory(canonicalTarget))) throw new Error(`目录不存在：${canonicalTarget}`)
+      const repository = await repositoryRoot(canonicalTarget, { timeoutMs: settings.gitTimeoutMs })
+      if (repository === undefined) throw new Error(`${canonicalTarget} 不是 Git 仓库`)
+      const branches = await listReferenceBranches(repository, { timeoutMs: settings.gitTimeoutMs })
+      writeJson(res, { ok: true, value: branches })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/reference`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = typeof body.workspace === 'string' ? body.workspace : ''
+      const action = typeof body.action === 'string' ? body.action : 'add'
+      if (workspace === '') throw new Error('workspace 不能为空')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, typeof body.sessionId === 'string' ? body.sessionId : ''))
+      const exec = { signal: AbortSignal.timeout(120_000) }
+      const reference = action === 'remove'
+        ? await removeReference(root, settings, exec, workspace, String(body.slot ?? '')).then(() => undefined)
+        : action === 'refresh'
+          ? await refreshReference(root, settings, exec, workspace, String(body.slot ?? ''))
+          : await addReference(root, settings, exec, workspace, {
+            ...(typeof body.name === 'string' ? { name: body.name } : {}),
+            ...(typeof body.source === 'string' ? { source: body.source } : {}),
+            ...(typeof body.slot === 'string' ? { slot: body.slot } : {}),
+            branch: String(body.branch ?? ''),
+          })
+      invalidatePanel(root)
+      writeJson(res, { ok: true, value: { action, ...(reference === undefined ? {} : { reference }) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/integration`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = typeof body.workspace === 'string' ? body.workspace : ''
+      const action = typeof body.action === 'string' ? body.action : 'set'
+      if (workspace === '') throw new Error('workspace 不能为空')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, typeof body.sessionId === 'string' ? body.sessionId : ''))
+      const workspaceDir = join(root, workspace)
+      if (!(await isDirectory(workspaceDir))) throw new Error(`Workspace 不存在：${workspaceDir}`)
+      const branch = typeof body.branch === 'string' && body.branch.trim() !== '' ? body.branch.trim() : undefined
+      const slot = typeof body.slot === 'string' ? body.slot.trim() : ''
+      if (action === 'apply-all') {
+        if (branch === undefined) throw new Error('apply-all 需要 branch')
+        const scan = await scanProject(root, settings, { includeLegacy: false })
+        const target = scan.workspaces.find(candidate => candidate.name === workspace)
+        await setIntegrationBranchAll(workspaceDir, (target?.repos ?? []).map(repo => repo.name), branch)
+      } else {
+        if (slot === '') throw new Error('slot 不能为空')
+        if (action === 'clear') await setIntegrationBranch(workspaceDir, slot, undefined)
+        else {
+          if (branch === undefined) throw new Error('set 需要 branch')
+          await setIntegrationBranch(workspaceDir, slot, branch)
+        }
+      }
+      const target = join(workspaceDir, slot)
+      const release = slot === '' ? undefined : await releaseStatus(target, { timeoutMs: settings.gitTimeoutMs }, branch)
+      invalidatePanel(root)
+      writeJson(res, { ok: true, value: { action, ...(release === undefined ? {} : { release }) } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/leave`) {

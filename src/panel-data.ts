@@ -146,13 +146,21 @@ export async function scanPanel(
       path: repo.path,
       branch: repo.branch,
       dirty: repo.dirty === true,
+      ...(repo.integrationBranch === undefined ? {} : { integrationBranch: repo.integrationBranch }),
+      ...(repo.release === undefined ? {} : { release: repo.release }),
     }))
     const docs: PanelDoc[] = []
     for (const path of workspace.docs) {
       const doc = classifyDoc(settings, path)
       if (doc !== undefined) docs.push(doc)
     }
-    return { name: workspace.name, dir: workspace.dir, repos, docs }
+    return {
+      name: workspace.name,
+      dir: workspace.dir,
+      repos,
+      docs,
+      ...(workspace.references === undefined ? {} : { references: workspace.references }),
+    }
   })
   const value: PanelSnapshot = {
     root,

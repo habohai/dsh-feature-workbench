@@ -370,6 +370,7 @@ describe('workspace workspace', () => {
     const built = install(root, {})
     assert.deepEqual([...built.tools.keys()].sort(), [
       'workspace_adopt',
+      'workspace_configure',
       'workspace_create',
       'workspace_docs_write',
       'workspace_list',
@@ -1574,6 +1575,103 @@ describe('docs-only Workspace', () => {
     assert.equal(added.repos.length, 1)
     assert.ok(['created', 'attached', 'exists'].includes(added.repos[0].status), added.repos[0].status)
     assert.equal(await stat(join(root, 'feat-investigate', 'taichu-info', '.git')).then(() => true), true)
+  })
+})
+
+describe('reference repositories and integration branch', () => {
+  test('attaches a detached reference, computes release state, and never creates a branch', { timeout: 90_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'dev'], { cwd: repo })
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    // A local "remote" so fetch/status have real origin branches.
+    await run('git', ['remote', 'add', 'origin', repo], { cwd: repo })
+    await run('git', ['push', '-q', 'origin', 'main', 'dev'], { cwd: repo })
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-refs', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = join(root, 'feat-refs')
+    const featureBranch = 'feat/refs'
+    // Give the feature branch real work so it is genuinely ahead of dev.
+    await writeFile(join(workspaceDir, 'taichu-info', 'feature.txt'), 'x', 'utf8')
+    await run('git', ['add', '.'], { cwd: join(workspaceDir, 'taichu-info') })
+    await run('git', ['commit', '-qm', 'feature work'], { cwd: join(workspaceDir, 'taichu-info') })
+    const branchesBefore = (await run('git', ['branch', '--format=%(refname:short)'], { cwd: repo })).stdout.trim().split('\n').sort()
+
+    const added = await call(built, 'workspace_configure', {
+      action: 'add-reference',
+      workspace: 'feat-refs',
+      name: 'taichu-info-docs',
+      source: repo,
+      branch: 'dev',
+    }, root)
+    assert.equal(added.ok, true, JSON.stringify(added).slice(0, 400))
+    assert.equal(added.reference.status, 'added')
+    assert.equal(added.reference.ref, 'origin/dev')
+    const referenceDir = join(workspaceDir, 'refs', 'taichu-info-docs')
+    assert.equal(await stat(referenceDir).then(() => true), true)
+    const headBranch = (await run('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: referenceDir }).catch(() => ({ stdout: '' }))).stdout.trim()
+    assert.equal(headBranch, '', 'reference worktree must be detached')
+    // No local branch was created by adding the reference.
+    const branchesAfter = (await run('git', ['branch', '--format=%(refname:short)'], { cwd: repo })).stdout.trim().split('\n').sort()
+    assert.deepEqual(branchesAfter, branchesBefore)
+
+    // dev does not contain the feature yet.
+    const listed = await call(built, 'workspace_list', { workspace: 'feat-refs' }, root)
+    const workspaceRow = listed.workspaces.find((row: { name: string }) => row.name === 'feat-refs')
+    assert.equal(workspaceRow.references.length, 1)
+    assert.equal(workspaceRow.references[0].slot, 'taichu-info-docs')
+
+    const pending = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: 'dev',
+    }, root)
+    assert.equal(pending.release.state, 'pending', JSON.stringify(pending))
+
+    // Merge the feature into dev and push, then the status becomes merged.
+    await run('git', ['checkout', '-q', 'dev'], { cwd: repo })
+    await run('git', ['merge', '-q', '--no-ff', featureBranch, '-m', 'merge feature'], { cwd: repo })
+    await run('git', ['push', '-q', 'origin', 'dev'], { cwd: repo })
+    const merged = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: 'dev',
+    }, root)
+    assert.equal(merged.release.state, 'merged')
+
+    const same = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: featureBranch,
+    }, root)
+    assert.equal(same.release.state, 'same')
+
+    const missing = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: 'does-not-exist',
+    }, root)
+    assert.equal(missing.release.state, 'missing')
+
+    const direct = await call(built, 'workspace_configure', {
+      action: 'clear-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+    }, root)
+    assert.equal(direct.release.state, 'direct')
+
+    const removed = await call(built, 'workspace_configure', {
+      action: 'remove-reference',
+      workspace: 'feat-refs',
+      slot: 'taichu-info-docs',
+    }, root)
+    assert.equal(removed.ok, true)
+    await assert.rejects(stat(referenceDir))
   })
 })
 

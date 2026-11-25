@@ -104,6 +104,14 @@ Workbench（本插件）
 { "dryRun": true, "workspace": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
 ```
 
+## 参考仓库与集成发布分支
+
+- **参考仓库**（只读）：挂在 `<Workspace>/refs/<目录名>`，固定一个已有分支，`git worktree --detach` 实现，**不创建任何本地分支**；不参与 PR、发布与“移除工作树”。面板卡片「参考仓库」区可刷新/移除，也可「＋ 添加参考仓库」。
+- **集成发布分支**（可选，按仓库）：多个同事共用一个 dev 环境时，从 main/master 拉出的共享发布分支（如 `dev`）。特性分支合入它再发布。
+  - 未设置：显示 `直接发布`，发布目标就是本 Workspace 的 feat 分支；
+  - 已设置：只读比较 `feat` 与 **`origin/<分支>`**，状态是 `待合并 / 已合入 / 远端不存在 / 无需合并`，刷新后才显示领先/落后提交数；
+  - 插件**不创建**该分支、不 merge、不 push；面板「集成分支」可设置、清除或应用到全部开发仓库。
+
 ## 目录与命名
 
 ```text

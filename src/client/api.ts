@@ -298,6 +298,53 @@ export function leaveWorkspace(sessionId: string | undefined): Promise<{ cwd: st
   )
 }
 
+/** Branch lists for pickers. */
+export interface BranchChoices {
+  remote: string[]
+  local: string[]
+}
+
+/**
+ * List a repository's existing branches (remote first).
+ * @param path - repository or worktree path.
+ * @returns branch names.
+ */
+export function fetchBranches(path: string): Promise<BranchChoices> {
+  return callSettings<BranchChoices>('GET', `branches?path=${encodeURIComponent(path)}`)
+}
+
+/**
+ * Add, refresh, or remove a read-only reference repository.
+ * @param input - workspace and action payload.
+ * @returns the resulting reference, when any.
+ */
+export function referenceAction(input: {
+  action: 'add' | 'remove' | 'refresh'
+  workspace: string
+  slot?: string
+  name?: string
+  source?: string
+  branch?: string
+  sessionId?: string
+}): Promise<{ action: string, reference?: { slot: string, ref: string } }> {
+  return callSettings('POST', 'reference', input)
+}
+
+/**
+ * Set, clear, or apply-all the integration/release branch.
+ * @param input - workspace and action payload.
+ * @returns the resulting release status, when any.
+ */
+export function integrationAction(input: {
+  action: 'set' | 'clear' | 'apply-all'
+  workspace: string
+  slot?: string
+  branch?: string
+  sessionId?: string
+}): Promise<{ action: string, release?: { state: string } }> {
+  return callSettings('POST', 'integration', input)
+}
+
 /** One live Session that already sits inside a directory. */
 export interface OccupiedSession {
   sessionId: string

@@ -26,8 +26,12 @@ import {
   repositoryRoot,
   worktreeEntries,
 } from './git.js'
-import { branchForFeature, workspacePath, requireWorkspaceName, requireRepositoryName } from './layout.js'
+import { branchForFeature, isRemoteSource, nameFromRemote, workspacePath, requireWorkspaceName, requireRepositoryName } from './layout.js'
 import { mapLimit } from './async.js'
+import { addReference, describeReferences, type ReferenceInput, type ReferenceOutcome } from './refs.js'
+import { projectRootOf } from './docs.js'
+import { releaseStatus } from './integration.js'
+import { readManifest } from './workspace-manifest.js'
 import { bindInLedger } from './ledger.js'
 
 /** Upper bound on repositories per workspace request. */
@@ -36,30 +40,7 @@ const MAX_REPOS = 20
 /** Timeout for a first clone: much larger than an ordinary Git call. */
 const CLONE_TIMEOUT_MS = 600_000
 
-/** Schemes a `source` may use to name a remote instead of a local checkout. */
-const REMOTE_URL_PATTERN = /^(?:https?|ssh|git|file):\/\//iu
-/** SCP-style remote, such as `git@host:owner/repo.git`. */
-const SCP_URL_PATTERN = /^[\w.-]+@[\w.-]+:/u
-
-/**
- * Whether a source string names a remote rather than a local checkout.
- * @param value - `repos[].source`.
- * @returns whether it looks like a Git URL.
- */
-export function isRemoteSource(value: string): boolean {
-  return REMOTE_URL_PATTERN.test(value) || SCP_URL_PATTERN.test(value)
-}
-
-/**
- * Derive a repository name from a remote URL.
- * @param url - Git URL.
- * @returns a safe directory name, or undefined when the URL has no usable tail.
- */
-export function nameFromRemote(url: string): string | undefined {
-  const cleaned = url.trim().replace(/\/+$/u, '').replace(/\.git$/u, '')
-  const tail = cleaned.split(/[/:]/u).pop() ?? ''
-  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tail) ? tail : undefined
-}
+export { isRemoteSource, nameFromRemote } from './layout.js'
 
 /** One repository requested by `workspace_create`. */
 export interface RepoSpecInput {
@@ -89,6 +70,8 @@ export interface RepoSpec {
 export interface CreateArgs {
   workspace: string
   repos: RepoSpecInput[]
+  /** Read-only reference repositories to attach (no new branch). */
+  refs?: ReferenceInput[]
   enter?: string
   docs?: boolean
   /** Fetch `origin` before creating, so the base follows the remote trunk. */
@@ -110,6 +93,8 @@ export interface RepoOutcome {
 
 /** Result of `workspace_create`. */
 export interface CreateResult {
+  /** References attached in this call. */
+  references?: ReferenceOutcome[]
   ok: boolean
   root: string
   workspace: string
@@ -128,6 +113,10 @@ export interface ListedRepo {
   path: string
   branch: string
   dirty?: boolean
+  /** Configured integration/release branch, when any. */
+  integrationBranch?: string
+  /** Read-only relationship between the feature branch and the release branch. */
+  release?: { branch?: string, state: 'direct' | 'same' | 'missing' | 'merged' | 'pending', ahead?: number, behind?: number }
 }
 
 /** One listed workspace workspace. */
@@ -136,6 +125,8 @@ export interface ListedWorkspace {
   dir: string
   repos: ListedRepo[]
   docs: string[]
+  /** Read-only reference repositories recorded in the manifest. */
+  references?: Array<{ slot: string, branch: string, ref: string, path: string, head?: string, present: boolean }>
 }
 
 /** A worktree still parked directly in the project root. */
@@ -198,11 +189,11 @@ export async function resolveRoot(
   }
   const opened = exec.agent?.session.header.cwd
   if (typeof opened === 'string' && opened !== '' && (await isDirectory(opened))) {
-    return canonicalPath(opened)
+    return projectRootOf(opened)
   }
   if (exec.agent !== undefined) {
     const current = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
-    if (await isDirectory(current)) return canonicalPath(current)
+    if (await isDirectory(current)) return projectRootOf(current)
   }
   throw new Error('feature-workbench: cannot resolve the session project directory; set config.root to the project path')
 }
@@ -443,6 +434,14 @@ export async function createFeature(
       })
     }
   }
+  const references: ReferenceOutcome[] = []
+  for (const input of args.refs ?? []) {
+    try {
+      references.push(await addReference(root, settings, exec, workspace, input))
+    } catch (error) {
+      warnings.push(`reference ${input.slot ?? input.name ?? input.branch} failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   if (args.docs !== false) await ensureDocsTree(workspaceDir, settings, workspace)
   const index = await syncWorkspaceIndex(workspaceDir, settings, workspace, {
     signal: exec.signal,
@@ -476,6 +475,7 @@ export async function createFeature(
   }
   return {
     ok: repos.every(row => row.status !== 'failed'),
+    ...(references.length === 0 ? {} : { references }),
     root,
     workspace,
     workspaceDir,
@@ -541,19 +541,26 @@ export async function scanProject(
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a workspace.
     if (!(await isWorkspaceDirectory(dir))) return undefined
-    const [repos, docs] = await Promise.all([
+    const [repos, docs, references, manifest] = await Promise.all([
       describeWorkspaceRepos(dir, settings, describe),
       listDocs(dir, settings),
+      describeReferences(dir, { signal: options.signal, timeoutMs: settings.gitTimeoutMs }),
+      readManifest(dir),
     ])
+    const described = await Promise.all(repos.map(async (repo): Promise<ListedRepo> => {
+      const row: ListedRepo = { name: repo.name, repository: repo.repository, path: repo.path, branch: repo.branch }
+      if (repo.dirty !== undefined) row.dirty = repo.dirty
+      const integrationBranch = manifest.repos[repo.name]?.integrationBranch
+      if (integrationBranch !== undefined) row.integrationBranch = integrationBranch
+      row.release = await releaseStatus(repo.path, describe, integrationBranch)
+      return row
+    }))
     return {
       name,
       dir,
-      repos: repos.map(repo => {
-        const row: ListedRepo = { name: repo.name, repository: repo.repository, path: repo.path, branch: repo.branch }
-        if (repo.dirty !== undefined) row.dirty = repo.dirty
-        return row
-      }),
+      repos: described,
       docs,
+      ...(references.length === 0 ? {} : { references }),
     }
   })
   const workspaces = described.filter((workspace): workspace is ListedWorkspace => workspace !== undefined)
