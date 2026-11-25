@@ -530,10 +530,7 @@ function FeatureCard(props: {
             title={workspace.sessions === undefined || workspace.sessions.length === 0 ? undefined : `绑定：${workspace.sessions.map(sessionName).join('、')}`}
             style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
           >
-            {workspace.repos.length} 仓库 · {workspace.docs.length} 文档
-            {workspace.sessions !== undefined && workspace.sessions.length > 0
-              ? ` · ${workspace.sessions.length} 个会话绑定`
-              : ''}
+            {workspace.repos.length} 仓库 · {workspace.docs.length} 文档 · {ownerLabel}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
