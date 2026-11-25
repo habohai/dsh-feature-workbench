@@ -81,11 +81,11 @@ export async function scanProjectCached(
 }
 
 /**
- * Classify one Markdown document by its path inside a feature.
+ * Classify one Markdown document by its path inside a workspace.
  *
  * `docs/README.md` is the directory guide and is not listed.
  * @param settings - normalized plugin settings.
- * @param relativePath - path relative to the feature directory.
+ * @param relativePath - path relative to the workspace directory.
  * @returns the document descriptor, or undefined for files the panel skips.
  */
 export function classifyDoc(settings: WorkbenchSettings, relativePath: string): PanelDoc | undefined {
@@ -135,8 +135,8 @@ export async function scanPanel(
   const cached = cache.get(cacheKey)
   if (!refresh && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
   const scan = await scanProjectCached(root, settings, { includeStatus: true, includeLegacy, signal })
-  const features: PanelWorkspace[] = scan.features.map(feature => {
-    const repos: PanelRepo[] = feature.repos.map(repo => ({
+  const workspaces: PanelWorkspace[] = scan.workspaces.map(workspace => {
+    const repos: PanelRepo[] = workspace.repos.map(repo => ({
       name: repo.name,
       repository: repo.repository,
       path: repo.path,
@@ -144,18 +144,18 @@ export async function scanPanel(
       dirty: repo.dirty === true,
     }))
     const docs: PanelDoc[] = []
-    for (const path of feature.docs) {
+    for (const path of workspace.docs) {
       const doc = classifyDoc(settings, path)
       if (doc !== undefined) docs.push(doc)
     }
-    return { name: feature.name, dir: feature.dir, repos, docs }
+    return { name: workspace.name, dir: workspace.dir, repos, docs }
   })
   const value: PanelSnapshot = {
     root,
-    features,
+    workspaces,
     legacy: scan.legacy,
     warnings: scan.warnings,
-    boundFeature: '',
+    boundWorkspace: '',
     boundRepo: '',
     scannedAt: new Date().toISOString(),
     truncated: scan.warnings.some(warning => warning.includes('truncated')),
@@ -183,22 +183,22 @@ export function invalidatePanel(root?: string): void {
 /**
  * Read one document the panel requested.
  *
- * Only Markdown files under `<root>/<feature>/<docsDir>/` are readable, the
+ * Only Markdown files under `<root>/<workspace>/<docsDir>/` are readable, the
  * resolved path must stay under that directory, and the response is bounded.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param feature - feature directory name.
- * @param relativePath - path relative to the feature directory.
+ * @param workspace - workspace directory name.
+ * @param relativePath - path relative to the workspace directory.
  * @returns the bounded document text.
  * @throws when the path is outside the docs directory or unreadable.
  */
 export async function readPanelDocument(
   root: string,
   settings: WorkbenchSettings,
-  feature: string,
+  workspace: string,
   relativePath: string,
 ): Promise<PanelDocument> {
-  const name = requireWorkspaceName(feature)
+  const name = requireWorkspaceName(workspace)
   const normalized = String(relativePath).split('/').join(sep)
   if (normalized === '' || normalized.split(sep).includes('..') || !normalized.endsWith('.md')) {
     throw new Error('文档路径必须是 docs 目录下的 .md 文件')
@@ -227,7 +227,7 @@ export async function readPanelDocument(
  * List the checkouts the create form can offer.
  *
  * The project root's own checkouts come first. A plain folder that groups
- * several checkouts — `frontend-workspaces`, for example — is not a feature
+ * several checkouts — `frontend-workspaces`, for example — is not a workspace
  * (it has no `FEATURE.md`) but its checkouts are still selectable. Nested
  * checkouts are resolved to the main checkout behind them, so creating a
  * worktree never starts from a linked worktree.

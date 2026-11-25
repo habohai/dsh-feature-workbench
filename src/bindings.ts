@@ -24,9 +24,9 @@ export const MAX_REMEMBERED = 10
 export interface RememberedWorktree {
   /** Absolute, canonical worktree path. */
   path: string
-  /** Feature directory name the worktree lives under. */
-  feature: string
-  /** Worktree directory name inside the feature. */
+  /** Workspace directory name the worktree lives under. */
+  workspace: string
+  /** Worktree directory name inside the workspace. */
   slot: string
   /** Branch checked out when it was remembered. */
   branch: string
@@ -89,7 +89,12 @@ async function readStore(): Promise<StoreFile> {
           .filter(entry => entry !== null && typeof entry === 'object' && typeof entry.path === 'string')
           .map(entry => ({
             path: entry.path,
-            feature: typeof entry.feature === 'string' ? entry.feature : '',
+            // Older caches stored the field as `feature`; keep them readable.
+            workspace: typeof entry.workspace === 'string'
+              ? entry.workspace
+              : typeof (entry as { feature?: unknown }).feature === 'string'
+                ? String((entry as { feature?: string }).feature)
+                : '',
             slot: typeof entry.slot === 'string' ? entry.slot : '',
             branch: typeof entry.branch === 'string' ? entry.branch : '',
             lastUsedAt: typeof entry.lastUsedAt === 'string' ? entry.lastUsedAt : '',
@@ -126,12 +131,12 @@ function writeStore(store: StoreFile): Promise<void> {
  * Remember one worktree for a Session, moving it to the front.
  * @param sessionId - owning Session.
  * @param projectRoot - canonical project root.
- * @param entry - path, feature, slot, and branch.
+ * @param entry - path, workspace, slot, and branch.
  */
 export async function rememberWorktree(
   sessionId: string,
   projectRoot: string,
-  entry: { path: string, feature: string, slot: string, branch: string },
+  entry: { path: string, workspace: string, slot: string, branch: string },
 ): Promise<void> {
   if (sessionId === '') return
   const store = await readStore()
@@ -140,7 +145,7 @@ export async function rememberWorktree(
   const entries = current.entries.filter(item => item.path !== canonical)
   entries.unshift({
     path: canonical,
-    feature: entry.feature,
+    workspace: entry.workspace,
     slot: entry.slot,
     branch: entry.branch,
     lastUsedAt: new Date().toISOString(),
@@ -185,14 +190,14 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
   const seen = new Set<string>()
   let changed = false
   for (const entry of current.entries) {
-    const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(canonicalRoot, entry.feature))
+    const featureValid = entry.workspace !== '' && await isWorkspaceDirectory(join(canonicalRoot, entry.workspace))
     if (!featureValid) {
       changed = true
       continue
     }
-    // Binding is feature-level: an older entry that pointed at a repository
+    // Binding is workspace-level: an older entry that pointed at a repository
     // worktree collapses into its Worktrees directory.
-    const workspaceDir = await canonicalPath(join(canonicalRoot, entry.feature))
+    const workspaceDir = await canonicalPath(join(canonicalRoot, entry.workspace))
     if (entry.path !== workspaceDir) {
       changed = true
     }
@@ -201,7 +206,7 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
       continue
     }
     seen.add(workspaceDir)
-    kept.push({ path: workspaceDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
+    kept.push({ path: workspaceDir, workspace: entry.workspace, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
   }
   if (changed) {
     current.entries = kept
@@ -232,18 +237,18 @@ export async function migrateBindings(): Promise<{ sessions: number, entries: nu
     const kept: RememberedWorktree[] = []
     const seen = new Set<string>()
     for (const entry of record.entries) {
-      const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(root, entry.feature))
+      const featureValid = entry.workspace !== '' && await isWorkspaceDirectory(join(root, entry.workspace))
       if (!featureValid) {
         dropped += 1
         continue
       }
-      const workspaceDir = await canonicalPath(join(root, entry.feature))
+      const workspaceDir = await canonicalPath(join(root, entry.workspace))
       if (seen.has(workspaceDir)) {
         dropped += 1
         continue
       }
       seen.add(workspaceDir)
-      kept.push({ path: workspaceDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
+      kept.push({ path: workspaceDir, workspace: entry.workspace, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
     }
     if (kept.length === 0) {
       delete store.sessions[sessionId]
@@ -260,13 +265,13 @@ export async function migrateBindings(): Promise<{ sessions: number, entries: nu
  * Rewrite remembered paths after a worktree moved.
  * @param from - old absolute path.
  * @param to - new absolute path.
- * @param patch - feature and slot of the destination, when they changed.
+ * @param patch - workspace and slot of the destination, when they changed.
  * @returns how many entries changed.
  */
 export async function rewriteRemembered(
   from: string,
   to: string,
-  patch: { feature?: string, slot?: string } = {},
+  patch: { workspace?: string, slot?: string } = {},
 ): Promise<number> {
   const store = await readStore()
   let changed = 0
@@ -274,7 +279,7 @@ export async function rewriteRemembered(
     for (const entry of record.entries) {
       if (entry.path !== from && !entry.path.startsWith(`${from}${sep}`)) continue
       entry.path = `${to}${entry.path.slice(from.length)}`
-      if (patch.feature !== undefined) entry.feature = patch.feature
+      if (patch.workspace !== undefined) entry.workspace = patch.workspace
       if (patch.slot !== undefined) entry.slot = patch.slot
       changed += 1
     }
@@ -284,7 +289,7 @@ export async function rewriteRemembered(
 }
 
 /**
- * Drop every remembered entry that lives under a path (or inside a feature).
+ * Drop every remembered entry that lives under a path (or inside a workspace).
  * @param match - predicate over the entry and its Session record.
  * @returns how many entries were removed.
  */
@@ -309,7 +314,7 @@ export async function dropRemembered(
  * Live Sessions whose working directory is inside a path.
  * @param ctx - plugin context.
  * @param root - canonical project root.
- * @param path - worktree or feature directory.
+ * @param path - worktree or workspace directory.
  * @returns one row per Session, excluding none.
  */
 export async function sessionsUsing(

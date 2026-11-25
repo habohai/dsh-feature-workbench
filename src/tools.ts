@@ -1,5 +1,5 @@
 /**
- * Model-facing tools of the feature workbench.
+ * Model-facing tools of the workspace workbench.
  *
  * Definitions are assembled here instead of through `defineTool` so the bundle
  * has no runtime import from the running installation; the registry only
@@ -51,7 +51,7 @@ const REPO_SCHEMA: JsonSchemaNode = {
   additionalProperties: false,
   properties: {
     name: { type: 'string', description: 'Real repository name.' },
-    slot: { type: 'string', description: 'Worktree directory name inside the feature.' },
+    slot: { type: 'string', description: 'Worktree directory name inside the workspace.' },
     status: { type: 'string', enum: [...REPO_STATUSES], description: 'What happened to this worktree.' },
     path: { type: 'string', description: 'Absolute worktree path.' },
     branch: { type: 'string', description: 'Branch checked out in the worktree.' },
@@ -68,7 +68,7 @@ const DOCS_SCHEMA: JsonSchemaNode = {
   additionalProperties: false,
   properties: {
     dir: { type: 'string', description: 'Absolute docs directory.' },
-    files: { type: 'array', items: { type: 'string' }, description: 'Markdown files relative to the feature directory.' },
+    files: { type: 'array', items: { type: 'string' }, description: 'Markdown files relative to the workspace directory.' },
   },
   required: ['dir', 'files'],
 }
@@ -109,12 +109,12 @@ function tool<Args, Value>(spec: ToolSpec<Args, Value>): ToolDefinitionLike {
 }
 
 /**
- * Format a created feature result for the transcript.
+ * Format a created workspace result for the transcript.
  * @param value - canonical tool result.
  * @returns readable summary text.
  */
 function renderCreate(value: CreateResult): string {
-  const lines = [`feature ${value.feature} → ${value.workspaceDir}`]
+  const lines = [`workspace ${value.workspace} → ${value.workspaceDir}`]
   for (const repo of value.repos) {
     if (repo.status === 'failed') lines.push(`failed ${repo.slot} (${repo.name}): ${repo.error ?? 'unknown error'}`)
     else lines.push(`${repo.status} ${repo.slot} (${repo.name}) → ${repo.branch} (${repo.path})`)
@@ -127,18 +127,18 @@ function renderCreate(value: CreateResult): string {
 }
 
 /**
- * Format a feature listing for the transcript.
+ * Format a workspace listing for the transcript.
  * @param value - canonical tool result.
  * @returns readable summary text.
  */
 function renderList(value: ListResult): string {
-  if (value.features.length === 0 && value.legacy.length === 0) {
+  if (value.workspaces.length === 0 && value.legacy.length === 0) {
     return `no Workspace directories under ${value.root}`
   }
   const lines = [`project: ${value.root}`]
-  for (const feature of value.features) {
-    lines.push(`${feature.name} (${feature.repos.length} repo(s), ${feature.docs.length} doc(s)) ${feature.dir}`)
-    for (const repo of feature.repos) {
+  for (const workspace of value.workspaces) {
+    lines.push(`${workspace.name} (${workspace.repos.length} repo(s), ${workspace.docs.length} doc(s)) ${workspace.dir}`)
+    for (const repo of workspace.repos) {
       const dirty = repo.dirty === true ? ' dirty' : ''
       lines.push(`  ${repo.name} [${repo.branch === '' ? 'detached' : repo.branch}]${dirty} ${repo.path}`)
     }
@@ -153,7 +153,7 @@ function renderList(value: ListResult): string {
 
 /** Arguments of `workspace_docs_write`. */
 interface DocsWriteArgs {
-  feature?: string
+  workspace?: string
   kind: DocKind
   title: string
   content: string
@@ -165,7 +165,7 @@ interface DocsWriteArgs {
 /** Result of `workspace_docs_write`. */
 interface DocsWriteResult {
   ok: boolean
-  feature: string
+  workspace: string
   path: string
   relativePath: string
   created: boolean
@@ -176,7 +176,7 @@ interface DocsWriteResult {
 
 /** Arguments of `workspace_list`. */
 interface ListArgs {
-  feature?: string
+  workspace?: string
   status?: boolean
   scope?: 'project' | 'session'
 }
@@ -191,9 +191,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
     name: 'workspace_create',
     description:
       'Create one Workspace directory for a requirement that needs its own branch or spans several repositories, '
-      + 'then put each repository\'s worktree inside it as <feature>/<repo>, keeping the repository name. '
-      + 'Use it instead of creating sibling checkouts such as <repo>-<feature> or scattering worktrees in the project root. '
-      + 'It also scaffolds <feature>/docs (prd.md, pr/, bugs/) and the WORKSPACE.md index. '
+      + 'then put each repository\'s worktree inside it as <workspace>/<repo>, keeping the repository name. '
+      + 'Use it instead of creating sibling checkouts such as <repo>-<workspace> or scattering worktrees in the project root. '
+      + 'It also scaffolds <workspace>/docs (prd.md, pr/, bugs/) and the WORKSPACE.md index. '
       + 'An existing worktree or branch is reused, and failures are reported per repository so the rest still proceed. '
       + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL without a local '
       + 'checkout is cloned to <project>/<repo> first. Entering a worktree binds this Session to that Workspace. '
@@ -202,9 +202,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: {
+        workspace: {
           type: 'string',
-          description: 'Feature directory name under the session project, such as feat-dcu-mlu. Created when missing.',
+          description: 'Workspace directory name under the session project, such as feat-dcu-mlu. Created when missing.',
         },
         repos: {
           type: 'array',
@@ -214,9 +214,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
             additionalProperties: false,
             properties: {
               name: { type: 'string', description: 'Real repository name. May be omitted when source is a URL, then it comes from the URL tail.' },
-              slot: { type: 'string', description: 'Worktree directory name inside the feature. Defaults to name. Use this for multiple worktrees from one repository.' },
+              slot: { type: 'string', description: 'Worktree directory name inside the workspace. Defaults to name. Use this for multiple worktrees from one repository.' },
               source: { type: 'string', description: 'Existing main checkout path or a Git URL (https/ssh/git/file). A URL without a local checkout at <project>/<name> is cloned there first. Defaults to <project>/<name>.' },
-              branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<feature without prefix>.' },
+              branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<workspace without prefix>.' },
               base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to the repository\'s default trunk (origin/HEAD → main → master), falling back to HEAD.' },
             },
             required: ['name'],
@@ -224,7 +224,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         },
         enter: {
           type: 'string',
-          description: 'Repository name to cd into after creation; entering a worktree binds this Session to the feature. Omit to stay put unless autoEnter is configured.',
+          description: 'Repository name to cd into after creation; entering a worktree binds this Session to the workspace. Omit to stay put unless autoEnter is configured.',
         },
         docs: {
           type: 'boolean',
@@ -235,7 +235,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           description: 'Fetch origin before creating, so the base follows the remote trunk. Defaults to false (offline-friendly).',
         },
       },
-      required: ['feature', 'repos'],
+      required: ['workspace', 'repos'],
     },
     output: {
       schema: {
@@ -244,7 +244,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         properties: {
           ok: { type: 'boolean' },
           root: { type: 'string' },
-          feature: { type: 'string' },
+          workspace: { type: 'string' },
           workspaceDir: { type: 'string' },
           workspaceFile: { type: 'string' },
           repos: { type: 'array', items: REPO_SCHEMA },
@@ -252,7 +252,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           entered: { type: 'string' },
           warnings: { type: 'array', items: { type: 'string' } },
         },
-        required: ['ok', 'root', 'feature', 'workspaceDir', 'workspaceFile', 'repos', 'docs', 'entered', 'warnings'],
+        required: ['ok', 'root', 'workspace', 'workspaceDir', 'workspaceFile', 'repos', 'docs', 'entered', 'warnings'],
       },
       render: renderCreate,
     },
@@ -266,14 +266,14 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<ListArgs, ListResult>({
     name: 'workspace_list',
     description:
-      'List Workspace directories under the session project: each feature, its repository worktrees with branch and path, '
+      'List Workspace directories under the session project: each workspace, its repository worktrees with branch and path, '
       + 'and its documents. It also lists legacy worktrees that still sit directly in the project so they can be adopted. '
-      + 'Call it before creating a feature to reuse an existing one, or when locating the Workspace and docs for a bug.',
+      + 'Call it before creating a workspace to reuse an existing one, or when locating the Workspace and docs for a bug.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Only this feature directory. Omit to list every feature.' },
+        workspace: { type: 'string', description: 'Only this workspace directory. Omit to list every workspace.' },
         status: { type: 'boolean', description: 'Include whether each worktree has uncommitted changes. Defaults to false.' },
         scope: {
           type: 'string',
@@ -289,7 +289,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         additionalProperties: false,
         properties: {
           root: { type: 'string' },
-          features: {
+          workspaces: {
             type: 'array',
             items: {
               type: 'object',
@@ -332,7 +332,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           },
           warnings: { type: 'array', items: { type: 'string' } },
         },
-        required: ['root', 'features', 'legacy', 'warnings'],
+        required: ['root', 'workspaces', 'legacy', 'warnings'],
       },
       render: renderList,
     },
@@ -342,7 +342,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
   ctx.tools.register(tool<DocsWriteArgs, DocsWriteResult>({
     name: 'workspace_docs_write',
     description:
-      'Write a PRD, design note, PR review finding, QA record, bug detail, or note into a feature\'s docs directory '
+      'Write a PRD, design note, PR review finding, QA record, bug detail, or note into a workspace\'s docs directory '
       + 'and refresh its WORKSPACE.md index. Destinations: docs/prd.md, docs/design.md, '
       + 'docs/pr/<pr>/review-<agent>.md, docs/pr/<pr>/qa-<agent>.md, docs/bugs/<date>-<title>.md, docs/notes/<title>.md. '
       + 'Every reviewer agent must pass its own author so findings stay attributable; append mode keeps earlier questions '
@@ -351,7 +351,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Feature directory name. Omit to use the feature this Session is working in.' },
+        workspace: { type: 'string', description: 'Workspace directory name. Omit to use the workspace this Session is working in.' },
         kind: {
           type: 'string',
           enum: [...DOC_KINDS],
@@ -375,7 +375,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         additionalProperties: false,
         properties: {
           ok: { type: 'boolean' },
-          feature: { type: 'string' },
+          workspace: { type: 'string' },
           path: { type: 'string' },
           relativePath: { type: 'string' },
           created: { type: 'boolean' },
@@ -383,7 +383,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           docs: { type: 'array', items: { type: 'string' } },
           workspaceFile: { type: 'string' },
         },
-        required: ['ok', 'feature', 'path', 'relativePath', 'created', 'appended', 'docs', 'workspaceFile'],
+        required: ['ok', 'workspace', 'path', 'relativePath', 'created', 'appended', 'docs', 'workspaceFile'],
       },
       render: value => `wrote ${value.relativePath} (${value.created ? 'created' : value.appended ? 'appended' : 'replaced'})\nindex: ${value.workspaceFile}`,
     },
@@ -392,14 +392,14 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       if (typeof args.title !== 'string' || args.title.trim() === '') throw new Error('title must be a non-empty string')
       if (typeof args.content !== 'string' || args.content.trim() === '') throw new Error('content must be a non-empty string')
       const root = await resolveRoot(ctx, settings, exec)
-      const explicit = typeof args.feature === 'string' && args.feature.trim() !== ''
-        ? requireWorkspaceName(args.feature)
+      const explicit = typeof args.workspace === 'string' && args.workspace.trim() !== ''
+        ? requireWorkspaceName(args.workspace)
         : undefined
-      const feature = explicit ?? await boundWorkspaceName(ctx, root, exec.agent)
-      if (feature === undefined) {
-        throw new Error('无法确定本会话 Workspace：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
+      const workspace = explicit ?? await boundWorkspaceName(ctx, root, exec.agent)
+      if (workspace === undefined) {
+        throw new Error('无法确定本会话 Workspace：传入 workspace，或先用 working_directory 进入 <需求>/<仓库> 目录')
       }
-      const workspaceDir = join(root, feature)
+      const workspaceDir = join(root, workspace)
       const written = await writeDoc(workspaceDir, settings, {
         kind: args.kind,
         title: args.title.trim(),
@@ -408,15 +408,15 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         pr: args.pr,
         mode: args.mode,
       })
-      await ensureDocsTree(workspaceDir, settings, feature)
+      await ensureDocsTree(workspaceDir, settings, workspace)
       invalidatePanel(root)
-      const index = await syncWorkspaceIndex(workspaceDir, settings, feature, {
+      const index = await syncWorkspaceIndex(workspaceDir, settings, workspace, {
         signal: exec.signal,
         timeoutMs: settings.gitTimeoutMs,
       })
       return {
         ok: true,
-        feature,
+        workspace,
         path: written.path,
         relativePath: written.relativePath.split('\\').join('/'),
         created: written.created,
@@ -427,7 +427,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
     },
   }))
 
-  ctx.tools.register(tool<{ feature: string; repo: string; force?: boolean; deleteBranch?: boolean }, RemoveResult>({
+  ctx.tools.register(tool<{ workspace: string; repo: string; force?: boolean; deleteBranch?: boolean }, RemoveResult>({
     name: 'workspace_worktree_remove',
     description:
       'Remove one git worktree from a Workspace after its branch is merged or abandoned. '
@@ -437,12 +437,12 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Feature directory name. Omit to use the feature this Session is working in.' },
-        repo: { type: 'string', description: 'Worktree slot/directory name inside the feature directory.' },
+        workspace: { type: 'string', description: 'Workspace directory name. Omit to use the workspace this Session is working in.' },
+        repo: { type: 'string', description: 'Worktree slot/directory name inside the workspace directory.' },
         force: { type: 'boolean', description: 'Remove even when the worktree has uncommitted changes.' },
         deleteBranch: { type: 'boolean', description: 'Delete the branch after removing the worktree. Defaults to false.' },
       },
-      required: ['feature', 'repo'],
+      required: ['workspace', 'repo'],
     },
     output: {
       schema: {
@@ -450,7 +450,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         additionalProperties: false,
         properties: {
           ok: { type: 'boolean' },
-          feature: { type: 'string' },
+          workspace: { type: 'string' },
           repo: { type: 'string' },
           path: { type: 'string' },
           branch: { type: 'string' },
@@ -458,7 +458,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           branchDeleted: { type: 'boolean' },
           message: { type: 'string' },
         },
-        required: ['ok', 'feature', 'repo', 'path', 'branch', 'removed', 'branchDeleted', 'message'],
+        required: ['ok', 'workspace', 'repo', 'path', 'branch', 'removed', 'branchDeleted', 'message'],
       },
       render: value => value.removed
         ? `removed ${value.path}${value.branchDeleted ? ` and branch ${value.branch}` : ''}${value.message === '' ? '' : `\n${value.message}`}`
@@ -471,20 +471,20 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
     },
   }))
 
-  ctx.tools.register(tool<{ feature: string; path: string; repo?: string }, AdoptResult>({
+  ctx.tools.register(tool<{ workspace: string; path: string; repo?: string }, AdoptResult>({
     name: 'workspace_adopt',
     description:
-      'Move an existing Git worktree into a Workspace directory, so scattered checkouts end up under <feature>/<repo>. '
+      'Move an existing Git worktree into a Workspace directory, so scattered checkouts end up under <workspace>/<repo>. '
       + 'The branch and uncommitted changes move with it. Use workspace_list to discover legacy worktrees sitting in the project root.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Feature directory name, created when missing.' },
+        workspace: { type: 'string', description: 'Workspace directory name, created when missing.' },
         path: { type: 'string', description: 'Existing worktree directory to move.' },
         repo: { type: 'string', description: 'Destination repository name. Defaults to the directory name of path.' },
       },
-      required: ['feature', 'path'],
+      required: ['workspace', 'path'],
     },
     output: {
       schema: {
@@ -492,14 +492,14 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         additionalProperties: false,
         properties: {
           ok: { type: 'boolean' },
-          feature: { type: 'string' },
+          workspace: { type: 'string' },
           repo: { type: 'string' },
           from: { type: 'string' },
           to: { type: 'string' },
           branch: { type: 'string' },
           message: { type: 'string' },
         },
-        required: ['ok', 'feature', 'repo', 'from', 'to', 'branch', 'message'],
+        required: ['ok', 'workspace', 'repo', 'from', 'to', 'branch', 'message'],
       },
       render: value => `moved ${value.from} → ${value.to}${value.branch === '' ? '' : ` [${value.branch}]`}`,
     },
@@ -521,7 +521,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       type: 'object',
       additionalProperties: false,
       properties: {
-        feature: { type: 'string', description: 'Workspace directory name.' },
+        workspace: { type: 'string', description: 'Workspace directory name.' },
         mode: {
           type: 'string',
           enum: ['worktrees', 'all'],
@@ -530,7 +530,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         force: { type: 'boolean', description: 'Remove even when a worktree has uncommitted changes.' },
         deleteBranch: { type: 'boolean', description: 'Delete each local branch after removing its worktree. Defaults to false.' },
       },
-      required: ['feature'],
+      required: ['workspace'],
     },
     output: {
       schema: {
@@ -538,7 +538,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         additionalProperties: false,
         properties: {
           ok: { type: 'boolean' },
-          feature: { type: 'string' },
+          workspace: { type: 'string' },
           workspaceDir: { type: 'string' },
           removed: {
             type: 'array',
@@ -557,7 +557,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           deleted: { type: 'boolean' },
           warnings: { type: 'array', items: { type: 'string' } },
         },
-        required: ['ok', 'feature', 'workspaceDir', 'removed', 'keptDocs', 'deleted', 'warnings'],
+        required: ['ok', 'workspace', 'workspaceDir', 'removed', 'keptDocs', 'deleted', 'warnings'],
       },
       render: value => {
         const lines = [
@@ -588,7 +588,7 @@ function renderMigrate(value: MigrateResult): string {
   const lines = [`${value.dryRun ? '迁移计划（未执行）' : '迁移结果'} · 项目 ${value.root}`]
   if (value.rows.length === 0) lines.push('没有需要迁移的遗留工作树')
   for (const row of value.rows) {
-    const head = `${row.repo}${row.branch === '' ? '' : ` [${row.branch}]`} → ${row.feature === '' ? '?' : row.feature}/${row.repo}`
+    const head = `${row.repo}${row.branch === '' ? '' : ` [${row.branch}]`} → ${row.workspace === '' ? '?' : row.workspace}/${row.repo}`
     if (row.skip) {
       lines.push(`skip ${row.from}: ${row.reason ?? '跳过'}`)
       continue
@@ -621,15 +621,15 @@ export function registerMigrationTool(
   ctx.tools.register(tool<MigrateArgs, MigrateResult>({
     name: 'workspace_migrate',
     description:
-      'Migrate legacy worktrees that sit directly in the project root into the feature layout <feature>/<repo>. '
-      + 'A dry run is the default: it returns the inferred feature names and the live Sessions whose cwd would move, '
+      'Migrate legacy worktrees that sit directly in the project root into the workspace layout <workspace>/<repo>. '
+      + 'A dry run is the default: it returns the inferred workspace names and the live Sessions whose cwd would move, '
       + 'so the plan can be reviewed. With dryRun: false it moves each worktree with `git worktree move` '
       + '(branch and uncommitted changes travel with it) and re-points every live Session whose cwd was inside it. '
       + 'Main checkouts, locked worktrees, and targets that already exist are skipped and reported. '
-      + 'Feature names come from the branch when it has a feat/fix/chore kind, otherwise from the directory suffix; '
+      + 'Workspace names come from the branch when it has a feat/fix/chore kind, otherwise from the directory suffix; '
       + 'pass groups to overrule a row, for example when the branch is wt/monitor, and paths to migrate only the named '
       + 'legacy worktrees (an omitted paths migrates every legacy worktree under the root; groups only renames, it does '
-      + 'not narrow the set). Pass feature to gather repositories that sit on different branches into one requirement '
+      + 'not narrow the set). Pass workspace to gather repositories that sit on different branches into one requirement '
       + 'directory; each worktree keeps its own branch.',
     parameters: {
       type: 'object',
@@ -644,25 +644,25 @@ export function registerMigrationTool(
           description: 'Migrate only these legacy worktrees, by directory name or absolute path. Omit to migrate every legacy worktree; an empty list selects none.',
           items: { type: 'string' },
         },
-        feature: {
+        workspace: {
           type: 'string',
-          description: 'Put every migrated worktree into this feature directory, keeping each branch unchanged. Use it when several repositories of one requirement sit on different branches.',
+          description: 'Put every migrated worktree into this workspace directory, keeping each branch unchanged. Use it when several repositories of one requirement sit on different branches.',
         },
         groups: {
           type: 'array',
-          description: 'Manual grouping for rows whose feature name cannot be inferred. It renames rows; it does not narrow which rows migrate.',
+          description: 'Manual grouping for rows whose workspace name cannot be inferred. It renames rows; it does not narrow which rows migrate.',
           items: {
             type: 'object',
             additionalProperties: false,
             properties: {
-              feature: { type: 'string', description: 'Target feature directory name, such as feat-monitor.' },
+              workspace: { type: 'string', description: 'Target workspace directory name, such as feat-monitor.' },
               paths: {
                 type: 'array',
                 items: { type: 'string' },
                 description: 'Legacy worktree paths (absolute, or the directory name under the project root).',
               },
             },
-            required: ['feature', 'paths'],
+            required: ['workspace', 'paths'],
           },
         },
       },
@@ -683,7 +683,7 @@ export function registerMigrationTool(
               additionalProperties: false,
               properties: {
                 repo: { type: 'string' },
-                feature: { type: 'string' },
+                workspace: { type: 'string' },
                 from: { type: 'string' },
                 to: { type: 'string' },
                 branch: { type: 'string' },
@@ -693,7 +693,7 @@ export function registerMigrationTool(
                 reason: { type: 'string' },
                 error: { type: 'string' },
               },
-              required: ['repo', 'feature', 'from', 'to', 'branch', 'inferred', 'sessions', 'skip'],
+              required: ['repo', 'workspace', 'from', 'to', 'branch', 'inferred', 'sessions', 'skip'],
             },
           },
           featureDirs: { type: 'array', items: { type: 'string' } },

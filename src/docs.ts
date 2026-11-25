@@ -1,5 +1,5 @@
 /**
- * Feature documents: scaffolding, writes, and the generated `WORKSPACE.md` index.
+ * Workspace documents: scaffolding, writes, and the generated `WORKSPACE.md` index.
  *
  * Every review or QA note belongs to exactly one PR directory and one author
  * file, so the next person debugging a bug can jump from the PR to the finding
@@ -21,7 +21,7 @@ export const LEGACY_FEATURE_INDEX = 'FEATURE.md'
 
 /**
  * Whether a directory carries the Workspace marker (new or legacy name).
- * @param directory - feature directory.
+ * @param directory - workspace directory.
  * @returns true when either index file exists.
  */
 export async function isWorkspaceDirectory(directory: string): Promise<boolean> {
@@ -35,7 +35,7 @@ export interface DescribeOptions {
   timeoutMs?: number
 }
 
-/** One repository worktree inside a feature directory. */
+/** One repository worktree inside a workspace directory. */
 export interface FeatureRepo {
   /** Worktree slot/directory name. */
   name: string
@@ -64,10 +64,10 @@ export interface WrittenDoc {
   appended: boolean
 }
 
-/** Convention document placed in every feature's docs directory. */
+/** Convention document placed in every workspace's docs directory. */
 const DOCS_GUIDE = `# 文档目录规范
 
-本目录记录一个需求（feature）的全部文字材料。目录结构由 dsh-feature-workbench 维护，
+本目录记录一个需求（workspace）的全部文字材料。目录结构由 dsh-feature-workbench 维护，
 用 \`workspace_docs_write\` 写入可以自动落到正确位置并刷新 \`../WORKSPACE.md\` 索引。
 
 | 目录 / 文件 | 内容 | 写入方式 |
@@ -87,12 +87,12 @@ const DOCS_GUIDE = `# 文档目录规范
 `
 
 /**
- * Render the PRD scaffold for a feature.
- * @param feature - feature name.
+ * Render the PRD scaffold for a workspace.
+ * @param workspace - workspace name.
  * @returns Markdown template.
  */
-function prdTemplate(feature: string): string {
-  return `# ${feature} 需求说明（PRD）
+function prdTemplate(workspace: string): string {
+  return `# ${workspace} 需求说明（PRD）
 
 > 需求来源与原始链接（Gitee issue / PRD 文档）写在下面，验收标准必须可验证。
 
@@ -112,25 +112,25 @@ function prdTemplate(feature: string): string {
 }
 
 /**
- * Render the generated feature index.
- * @param feature - feature name.
+ * Render the generated workspace index.
+ * @param workspace - workspace name.
  * @param repos - repository table rows.
- * @param docs - document paths relative to the feature directory.
+ * @param docs - document paths relative to the workspace directory.
  * @param docsDir - configured docs directory name.
  * @returns Markdown document.
  */
-function workspaceIndex(feature: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
+function workspaceIndex(workspace: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
   const repoRows = repos.length === 0
     ? '| — | — | — | — |'
     : repos.map(repo => `| \`${repo.name}\` | \`${repo.repository ?? repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
   const docLines = docs.length === 0
     ? '- （尚未写入文档）'
     : docs.map(path => `- [\`${path}\`](${path.split(sep).join('/')})`).join('\n')
-  return `# ${feature}
+  return `# ${workspace}
 
 <!-- 本文件由 dsh-feature-workbench 生成：写入文档或创建/移除工作树时会刷新，手改会被覆盖。 -->
 
-> 一个需求一个目录：\`${feature}/<worktree-slot>\` 是各仓库的工作树；同一真实仓库可以有多个 slot，分支与仓库名保持不变；
+> 一个需求一个目录：\`${workspace}/<worktree-slot>\` 是各仓库的工作树；同一真实仓库可以有多个 slot，分支与仓库名保持不变；
 > 文档统一放在 \`${docsDir}/\`，评审与提问、Bug 详情都能从这里查到。
 
 ## 仓库工作树
@@ -166,31 +166,31 @@ async function writeIfMissing(target: string, content: string): Promise<boolean>
 }
 
 /**
- * Scaffold the docs tree of a feature without touching existing files.
- * @param workspaceDir - feature directory.
+ * Scaffold the docs tree of a workspace without touching existing files.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
- * @param feature - feature name.
+ * @param workspace - workspace name.
  * @returns relative document paths.
  */
 export async function ensureDocsTree(
   workspaceDir: string,
   settings: WorkbenchSettings,
-  feature: string,
+  workspace: string,
 ): Promise<string[]> {
   const docsDir = join(workspaceDir, settings.docsDir)
   await mkdir(join(docsDir, 'pr'), { recursive: true })
   await mkdir(join(docsDir, 'bugs'), { recursive: true })
   await mkdir(join(docsDir, 'notes'), { recursive: true })
   await writeIfMissing(join(docsDir, 'README.md'), DOCS_GUIDE)
-  await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(feature))
+  await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(workspace))
   return listDocs(workspaceDir, settings)
 }
 
 /**
- * List every Markdown document inside a feature, sorted by path.
- * @param workspaceDir - feature directory.
+ * List every Markdown document inside a workspace, sorted by path.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
- * @returns paths relative to the feature directory, using the platform separator.
+ * @returns paths relative to the workspace directory, using the platform separator.
  */
 export async function listDocs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
   const docsDir = join(workspaceDir, settings.docsDir)
@@ -214,7 +214,7 @@ export async function listDocs(workspaceDir: string, settings: WorkbenchSettings
 
 /**
  * Append or replace one document.
- * @param workspaceDir - feature directory.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
  * @param request - kind, title, body, author, PR, and write mode.
  * @returns the written path and whether it was created or appended.
@@ -245,8 +245,8 @@ export async function writeDoc(
 }
 
 /**
- * Describe the worktrees currently sitting in a feature directory.
- * @param workspaceDir - feature directory.
+ * Describe the worktrees currently sitting in a workspace directory.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
  * @param options - cancellation, timeout, and whether to include dirty state.
  * @returns repository rows sorted by name.
@@ -296,22 +296,22 @@ export async function describeWorkspaceRepos(
 
 /**
  * Regenerate `WORKSPACE.md` from the directory's current contents.
- * @param workspaceDir - feature directory.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
- * @param feature - feature name.
+ * @param workspace - workspace name.
  * @param options - cancellation and timeout.
  * @returns the index path and the documents it links.
  */
 export async function syncWorkspaceIndex(
   workspaceDir: string,
   settings: WorkbenchSettings,
-  feature: string,
+  workspace: string,
   options: DescribeOptions = {},
 ): Promise<{ path: string; docs: string[] }> {
   const repos = await describeWorkspaceRepos(workspaceDir, settings, options)
   const docs = await listDocs(workspaceDir, settings)
   const target = join(workspaceDir, WORKSPACE_INDEX)
-  await writeFile(target, workspaceIndex(feature, repos, docs, settings.docsDir), 'utf8')
+  await writeFile(target, workspaceIndex(workspace, repos, docs, settings.docsDir), 'utf8')
   // The old marker is replaced, so one directory has exactly one index.
   if (target !== join(workspaceDir, LEGACY_FEATURE_INDEX)) {
     await rm(join(workspaceDir, LEGACY_FEATURE_INDEX), { force: true })

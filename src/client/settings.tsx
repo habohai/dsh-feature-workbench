@@ -1,5 +1,5 @@
 /**
- * Settings page of the feature workbench.
+ * Settings page of the workspace workbench.
  *
  * Two independent concerns share this card: the plugin's own configuration
  * (written to the profile patch through the configuration editor) and the Gitee

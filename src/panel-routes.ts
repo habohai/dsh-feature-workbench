@@ -1,5 +1,5 @@
 /**
- * Host routes serving the Web panel: `/workspace/api/{features,doc}`.
+ * Host routes serving the Web panel: `/workspace/api/{workspaces,doc}`.
  *
  * A panel is a browser view of Git state, so it asks the Host. Responses use one
  * envelope shape (`{ ok, value, error }`); HTTP is always 200 and the client
@@ -241,7 +241,7 @@ export async function handlePanelRequest(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const pathname = url.pathname.replace(/\/+$/u, '')
-  const owned = pathname === `${PANEL_API_PATH}/features` || pathname === `${PANEL_API_PATH}/doc`
+  const owned = pathname === `${PANEL_API_PATH}/workspaces` || pathname === `${PANEL_API_PATH}/doc`
   if (!owned) return false
   if (req.method !== 'GET') {
     writeJson(res, { ok: false, error: `不支持的方法 ${req.method ?? '?'}（仅 GET）` })
@@ -250,7 +250,7 @@ export async function handlePanelRequest(
   try {
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
-    if (pathname === `${PANEL_API_PATH}/features`) {
+    if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
       const snapshot = await scanPanel(root, settings, refresh, undefined, { includeLegacy: url.searchParams.get('legacy') !== '0' })
       const sessions = optionalService(() => ctx.sessions)
@@ -297,7 +297,7 @@ export async function handlePanelRequest(
           titleSource = 'sessionLog'
         }
       }
-      // Which Sessions are working inside each feature and worktree. Read once,
+      // Which Sessions are working inside each workspace and worktree. Read once,
       // then test each path against the list.
       const live = optionalService(() => ctx.agents)?.list() ?? []
       const sessionCwds: Array<{ id: string, cwd: string }> = []
@@ -318,38 +318,38 @@ export async function handlePanelRequest(
           .map(row => row.id)
           .filter(id => id !== '')
       }
-      const features = await Promise.all(snapshot.features.map(async (feature) => {
-        const sessions = await sessionsIn(feature.dir)
-        const repos = await Promise.all(feature.repos.map(async (repo) => {
+      const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
+        const sessions = await sessionsIn(workspace.dir)
+        const repos = await Promise.all(workspace.repos.map(async (repo) => {
           const inside = await sessionsIn(repo.path)
           return inside.length === 0 ? repo : { ...repo, sessions: inside }
         }))
-        return { ...feature, repos, ...(sessions.length === 0 ? {} : { sessions }) }
+        return { ...workspace, repos, ...(sessions.length === 0 ? {} : { sessions }) }
       }))
-      const liveIds = [...new Set(features.flatMap(feature => [
-        ...(feature.sessions ?? []),
-        ...feature.repos.flatMap(repo => repo.sessions ?? []),
+      const liveIds = [...new Set(workspaces.flatMap(workspace => [
+        ...(workspace.sessions ?? []),
+        ...workspace.repos.flatMap(repo => repo.sessions ?? []),
       ]))]
       const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
       writeJson(res, {
         ok: true,
         value: {
           ...snapshot,
-          features,
+          workspaces,
           ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
           titleSource,
           titleDebug: await probeTitleSeams(ctx),
           pluginVersion: await pluginVersion(),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
-          boundFeature: bound?.feature ?? '',
+          boundWorkspace: bound?.workspace ?? '',
           boundRepo: bound?.repo ?? '',
         },
       })
       return true
     }
-    const feature = url.searchParams.get('feature') ?? ''
+    const workspace = url.searchParams.get('workspace') ?? ''
     const path = url.searchParams.get('path') ?? ''
-    writeJson(res, { ok: true, value: await readPanelDocument(root, settings, feature, path) })
+    writeJson(res, { ok: true, value: await readPanelDocument(root, settings, workspace, path) })
   } catch (error) {
     writeJson(res, { ok: false, error: error instanceof Error ? error.message : String(error) })
   }

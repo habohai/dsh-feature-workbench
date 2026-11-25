@@ -1,23 +1,23 @@
 /**
  * Naming and path conventions shared by every tool.
  *
- * The layout is `<session project>/<feature>/<repository>`: one directory per
+ * The layout is `<session project>/<workspace>/<repository>`: one directory per
  * requirement, and inside it one worktree per repository, keeping the
- * repository's own name. Documents live under `<feature>/<docsDir>`.
+ * repository's own name. Documents live under `<workspace>/<docsDir>`.
  */
 
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 
-/** Feature directory names are single path segments already safe for Git branch names. */
-const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
+/** Workspace directory names are single path segments already safe for Git branch names. */
+const WORKSPACE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
 /** Repository directory names are single path segments. */
 const REPO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
 
-/** Branch kind implied by a feature directory prefix. */
+/** Branch kind implied by a workspace directory prefix. */
 const BRANCH_KIND: Readonly<Record<string, string>> = {
   feat: 'feat',
-  feature: 'feat',
+  workspace: 'feat',
   fix: 'fix',
   bug: 'fix',
   hotfix: 'fix',
@@ -33,23 +33,23 @@ export type DocKind = 'prd' | 'design' | 'pr-review' | 'qa' | 'bug' | 'note'
 export const DOC_KINDS: readonly DocKind[] = ['prd', 'design', 'pr-review', 'qa', 'bug', 'note']
 
 /**
- * Validate a feature directory name.
- * @param value - model-supplied feature name.
+ * Validate a workspace directory name.
+ * @param value - model-supplied workspace name.
  * @returns the normalized name.
  * @throws when the name is not a single safe path segment.
  */
 export function requireWorkspaceName(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') {
-    throw new Error('feature must be a non-empty directory name, such as feat-dcu-mlu')
+    throw new Error('workspace must be a non-empty directory name, such as feat-dcu-mlu')
   }
-  const feature = value.trim()
-  if (feature === '.' || feature === '..' || feature.includes('/') || feature.includes('\\')) {
-    throw new Error(`feature must be one directory name without separators, got ${JSON.stringify(value)}`)
+  const workspace = value.trim()
+  if (workspace === '.' || workspace === '..' || workspace.includes('/') || workspace.includes('\\')) {
+    throw new Error(`workspace must be one directory name without separators, got ${JSON.stringify(value)}`)
   }
-  if (!FEATURE_PATTERN.test(feature) || feature.length > 80) {
-    throw new Error(`feature may contain only letters, digits, dot, underscore and hyphen (max 80), got ${JSON.stringify(value)}`)
+  if (!WORKSPACE_PATTERN.test(workspace) || workspace.length > 80) {
+    throw new Error(`workspace may contain only letters, digits, dot, underscore and hyphen (max 80), got ${JSON.stringify(value)}`)
   }
-  return feature
+  return workspace
 }
 
 /**
@@ -70,21 +70,21 @@ export function requireRepositoryName(value: unknown): string {
 }
 
 /**
- * Derive the development branch for a feature.
+ * Derive the development branch for a workspace.
  *
  * `feat-dcu-mlu` becomes `feat/dcu-mlu`, `fix-login` becomes `fix/login`, and
  * any other name gets the configured prefix.
- * @param feature - feature directory name.
+ * @param workspace - workspace directory name.
  * @param branchPrefix - prefix for names without a recognized kind prefix.
  * @returns the branch name.
  */
-export function branchForFeature(feature: string, branchPrefix: string): string {
-  const match = /^([A-Za-z]+)[-_](.+)$/u.exec(feature)
+export function branchForFeature(workspace: string, branchPrefix: string): string {
+  const match = /^([A-Za-z]+)[-_](.+)$/u.exec(workspace)
   if (match !== null) {
     const kind = BRANCH_KIND[match[1].toLowerCase()]
     if (kind !== undefined) return `${kind}/${match[2]}`
   }
-  return `${branchPrefix}/${feature}`
+  return `${branchPrefix}/${workspace}`
 }
 
 /**
@@ -150,7 +150,7 @@ export interface DocPathDetails {
  * @param settings - normalized plugin settings.
  * @param kind - document kind.
  * @param details - title, PR identifier, author, and date.
- * @returns the path relative to the feature directory.
+ * @returns the path relative to the workspace directory.
  */
 export function docRelativePath(settings: WorkbenchSettings, kind: DocKind, details: DocPathDetails): string {
   const docs = settings.docsDir
@@ -192,11 +192,11 @@ export function requirePrIdentifier(value: unknown): string {
 }
 
 /**
- * Absolute feature directory for a name.
+ * Absolute workspace directory for a name.
  * @param root - project root.
- * @param feature - validated feature name.
- * @returns the feature directory.
+ * @param workspace - validated workspace name.
+ * @returns the workspace directory.
  */
-export function workspacePath(root: string, feature: string): string {
-  return join(root, feature)
+export function workspacePath(root: string, workspace: string): string {
+  return join(root, workspace)
 }

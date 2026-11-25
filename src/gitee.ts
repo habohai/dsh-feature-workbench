@@ -2,7 +2,7 @@
  * Gitee V5 API access for the panel's PR column.
  *
  * The token lives in the credential store, not in plugin configuration. Repos
- * are resolved from each worktree's `origin` remote, so a feature usually needs
+ * are resolved from each worktree's `origin` remote, so a workspace usually needs
  * no extra mapping. Every call is bounded by a timeout and reports a readable
  * error instead of failing the whole panel.
  */
@@ -133,7 +133,7 @@ export function summarizePull(raw: unknown): PullSummary | undefined {
 }
 
 /**
- * Whether a pull belongs to a feature branch.
+ * Whether a pull belongs to a workspace branch.
  * @param pull - normalized pull.
  * @param branch - branch checked out in the worktree.
  * @returns whether the pull's head is that branch.

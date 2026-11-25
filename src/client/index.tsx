@@ -1,5 +1,5 @@
 /**
- * Client half: one right-sidebar tab that shows the feature workspaces of the
+ * Client half: one right-sidebar tab that shows the workspace workspaces of the
  * Session currently on screen.
  *
  * Registration follows the Host's two-stage tab contract: a tab type (which also

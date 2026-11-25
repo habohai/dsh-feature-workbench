@@ -1,7 +1,7 @@
 /**
- * Right-sidebar panel of the feature workbench.
+ * Right-sidebar panel of the workspace workbench.
  *
- * It is a read-only view: features, the branch of every repository worktree,
+ * It is a read-only view: workspaces, the branch of every repository worktree,
  * the documents grouped by purpose, and worktrees still parked in the project
  * root. Choosing a document loads its text into the same panel.
  */
@@ -82,7 +82,7 @@ export function useSessionId(ctx: ClientContext): string | undefined {
 }
 
 /**
- * Group a feature's documents for display.
+ * Group a workspace's documents for display.
  * @param docs - classified documents.
  * @returns fixed display groups.
  */
@@ -233,7 +233,7 @@ function shortSession(id: string): string {
 
 /** One requirement's remembered worktrees. */
 interface BindingGroup {
-  feature: string
+  workspace: string
   entries: BindingEntry[]
   active?: BindingEntry
 }
@@ -247,12 +247,12 @@ interface BindingGroup {
 function groupBindingEntries(entries: BindingEntry[], activePath: string): BindingGroup[] {
   const map = new Map<string, BindingEntry[]>()
   for (const entry of entries) {
-    const key = entry.feature === '' ? entry.path : entry.feature
+    const key = entry.workspace === '' ? entry.path : entry.workspace
     map.set(key, [...(map.get(key) ?? []), entry])
   }
-  return [...map.entries()].map(([feature, list]) => {
+  return [...map.entries()].map(([workspace, list]) => {
     const active = list.find(entry => entry.path === activePath || activePath.startsWith(`${entry.path}/`))
-    return { feature, entries: list, ...(active === undefined ? {} : { active }) }
+    return { workspace, entries: list, ...(active === undefined ? {} : { active }) }
   })
 }
 
@@ -274,7 +274,7 @@ function BindingSwitcher(props: {
         const target = group.entries[0]
         return (
           <div
-            key={group.feature}
+            key={group.workspace}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -287,7 +287,7 @@ function BindingSwitcher(props: {
             }}
           >
             <span style={{ fontFamily: MONO, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
-              {group.feature}
+              {group.workspace}
             </span>
             <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }}>
               {active === undefined
@@ -397,37 +397,37 @@ function RepoRow(props: {
   )
 }
 
-/** One feature node: repositories (with their PRs) then documents. */
+/** One workspace node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
-  feature: PanelWorkspace
+  workspace: PanelWorkspace
   titles?: Record<string, string>
   pulls?: PanelFeaturePulls
   badge?: string
-  onOpen: (feature: PanelWorkspace, doc: PanelDoc) => void
+  onOpen: (workspace: PanelWorkspace, doc: PanelDoc) => void
   onBind: (path: string) => void
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
 }) {
-  const { feature, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, titles } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, titles } = props
   const sessionName = (id: string): string => titles?.[id] ?? shortSession(id)
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
   const [copiedPath, setCopiedPath] = useState(false)
-  const groups = useMemo(() => groupDocs(feature.docs), [feature.docs])
+  const groups = useMemo(() => groupDocs(workspace.docs), [workspace.docs])
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
-    return feature.docs.filter(doc => doc.pr === key).length
-  }, [feature.docs])
+    return workspace.docs.filter(doc => doc.pr === key).length
+  }, [workspace.docs])
   const pullsByRepo = useMemo(() => {
     const map = new Map<string, PanelFeaturePulls['repos'][number]>()
     for (const repoPulls of pulls?.repos ?? []) map.set(repoPulls.repo, repoPulls)
     return map
   }, [pulls])
-  const hasDocs = feature.docs.length > 0
+  const hasDocs = workspace.docs.length > 0
   const duplicateRepos = new Set(
-    feature.repos
+    workspace.repos
       .map(repo => repo.repository ?? repo.name)
       .filter((name, index, all) => all.indexOf(name) !== index),
   )
@@ -450,7 +450,7 @@ function FeatureCard(props: {
           <button
             type="button"
             onClick={() => setOpen(current => !current)}
-            title={feature.dir}
+            title={workspace.dir}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -478,7 +478,7 @@ function FeatureCard(props: {
               textOverflow: 'ellipsis',
               minWidth: 0,
             }}>
-              {feature.name}
+              {workspace.name}
             </strong>
             {badge !== undefined && (
               <span style={{ color: ACCENT, fontSize: 10, border: `1px solid ${ACCENT}`, borderRadius: 999, padding: '0 6px', flex: 'none' }}>
@@ -489,17 +489,17 @@ function FeatureCard(props: {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 18, minWidth: 0 }}>
           <span
-            title={feature.dir}
+            title={workspace.dir}
             style={{ fontFamily: MONO, fontSize: 10, color: TOKEN.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}
           >
-            {feature.dir}
+            {workspace.dir}
           </span>
           <button
             type="button"
             style={ghostButton()}
             title="复制 Workspace 目录"
             onClick={() => {
-              const write = navigator.clipboard?.writeText(feature.dir)
+              const write = navigator.clipboard?.writeText(workspace.dir)
               if (write === undefined) return
               write.then(() => {
                 setCopiedPath(true)
@@ -512,12 +512,12 @@ function FeatureCard(props: {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
           <span
-            title={feature.sessions === undefined || feature.sessions.length === 0 ? undefined : `绑定：${feature.sessions.map(sessionName).join('、')}`}
+            title={workspace.sessions === undefined || workspace.sessions.length === 0 ? undefined : `绑定：${workspace.sessions.map(sessionName).join('、')}`}
             style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
           >
-            {feature.repos.length} 仓库 · {feature.docs.length} 文档
-            {feature.sessions !== undefined && feature.sessions.length > 0
-              ? ` · ${feature.sessions.length} 个会话绑定`
+            {workspace.repos.length} 仓库 · {workspace.docs.length} 文档
+            {workspace.sessions !== undefined && workspace.sessions.length > 0
+              ? ` · ${workspace.sessions.length} 个会话绑定`
               : ''}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
@@ -535,7 +535,7 @@ function FeatureCard(props: {
               <button
                 type="button"
                 title="把本会话绑定到这个 Workspace"
-                onClick={() => onBind(feature.dir)}
+                onClick={() => onBind(workspace.dir)}
                 style={ghostButton()}
               >
                 绑定
@@ -573,7 +573,7 @@ function FeatureCard(props: {
       )}
       {confirming && (
         <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '6px 10px', fontSize: 11.5 }}>
-          <div>删除 <code style={{ fontFamily: MONO }}>{feature.name}</code>？未提交改动会被拒绝，分支默认保留。</div>
+          <div>删除 <code style={{ fontFamily: MONO }}>{workspace.name}</code>？未提交改动会被拒绝，分支默认保留。</div>
           <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
             <button
               type="button"
@@ -601,16 +601,16 @@ function FeatureCard(props: {
       )}
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
-          {feature.repos.length > 0 && (
+          {workspace.repos.length > 0 && (
             <>
-              {sectionLabel(`仓库 · ${feature.repos.length}`)}
-              {feature.repos.map((repo, index) => (
+              {sectionLabel(`仓库 · ${workspace.repos.length}`)}
+              {workspace.repos.map((repo, index) => (
                 <RepoRow
                   key={repo.path}
                   repo={repo}
                   pulls={pullsByRepo.get(repo.name)}
                   duplicate={duplicateRepos.has(repo.repository ?? repo.name)}
-                  last={index === feature.repos.length - 1 && !hasDocs}
+                  last={index === workspace.repos.length - 1 && !hasDocs}
                   onRemove={setRemovingSlot}
                   docsOf={docCountOf}
                 />
@@ -619,10 +619,10 @@ function FeatureCard(props: {
           )}
           {hasDocs && (
             <>
-              {sectionLabel(`文档 · ${feature.docs.length}`)}
+              {sectionLabel(`文档 · ${workspace.docs.length}`)}
               <div style={treeStyle}>
                 {groups.overview.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(feature, row)} />
+                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
                 ))}
                 {groups.prs.map(group => (
                   <div key={`pr-${group.pr}`} style={{ marginTop: 2 }}>
@@ -633,16 +633,16 @@ function FeatureCard(props: {
                         doc={doc}
                         depth={2}
                         label={doc.author ?? doc.label}
-                        onOpen={row => onOpen(feature, row)}
+                        onOpen={row => onOpen(workspace, row)}
                       />
                     ))}
                   </div>
                 ))}
                 {groups.bugs.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(feature, row)} />
+                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
                 ))}
                 {groups.notes.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(feature, row)} />
+                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
                 ))}
               </div>
             </>
@@ -655,15 +655,15 @@ function FeatureCard(props: {
 
 /** Document reader shown inside the panel. */
 function DocumentView(props: {
-  feature: string
+  workspace: string
   doc: PanelDocument
   onBack: () => void
 }) {
-  const { feature, doc, onBack } = props
+  const { workspace, doc, onBack } = props
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
   const copy = () => {
-    const write = navigator.clipboard?.writeText(`${feature}/${doc.path}`)
+    const write = navigator.clipboard?.writeText(`${workspace}/${doc.path}`)
     if (write === undefined) {
       setError('当前环境不支持复制')
       return
@@ -678,13 +678,13 @@ function DocumentView(props: {
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: `1px solid ${TOKEN.border}`, flex: 'none' }}>
         <button type="button" onClick={onBack} style={buttonStyle()}>← 返回</button>
-        <span style={{ fontFamily: MONO, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }} title={`${feature}/${doc.path}`}>
+        <span style={{ fontFamily: MONO, fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }} title={`${workspace}/${doc.path}`}>
           {doc.path}
         </span>
         <button type="button" onClick={copy} style={buttonStyle(copied)}>{copied ? '已复制' : '复制路径'}</button>
       </div>
       <div style={{ color: TOKEN.muted, fontSize: 11, padding: '6px 12px 0', flex: 'none' }}>
-        {feature} · {Math.max(1, Math.round(doc.bytes / 1024))} KB{doc.truncated ? ' · 已截断（仅显示前 512 KB）' : ''}
+        {workspace} · {Math.max(1, Math.round(doc.bytes / 1024))} KB{doc.truncated ? ' · 已截断（仅显示前 512 KB）' : ''}
         {error === undefined ? '' : ` · ${error}`}
       </div>
       <div style={{ ...CONTENT, paddingTop: 6 }}>
@@ -704,14 +704,14 @@ interface BranchOption {
 }
 
 /** Preview of the branch the Host will create when none is chosen. */
-function previewBranch(feature: string): string {
-  const match = /^([A-Za-z]+)[-_](.+)$/u.exec(feature.trim())
+function previewBranch(workspace: string): string {
+  const match = /^([A-Za-z]+)[-_](.+)$/u.exec(workspace.trim())
   const kinds: Record<string, string> = {
-    feat: 'feat', feature: 'feat', fix: 'fix', bug: 'fix', hotfix: 'fix',
+    feat: 'feat', workspace: 'feat', fix: 'fix', bug: 'fix', hotfix: 'fix',
     chore: 'chore', refactor: 'refactor', docs: 'docs',
   }
   if (match !== null && kinds[match[1].toLowerCase()] !== undefined) return `${kinds[match[1].toLowerCase()]}/${match[2]}`
-  return feature.trim() === '' ? 'feat/<需求>' : `feat/${feature.trim()}`
+  return workspace.trim() === '' ? 'feat/<需求>' : `feat/${workspace.trim()}`
 }
 
 /**
@@ -977,7 +977,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [refreshing, setRefreshing] = useState(false)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [extra, setExtra] = useState('')
-  const [feature, setFeature] = useState(initialFeature ?? '')
+  const [workspace, setFeature] = useState(initialFeature ?? '')
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [slots, setSlots] = useState<Record<string, string>>({})
   const [bases, setBases] = useState<Record<string, string>>({})
@@ -1005,7 +1005,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     loadRepos(false)
   }, [loadRepos])
 
-  const autoBranch = previewBranch(feature)
+  const autoBranch = previewBranch(workspace)
   const extraSources = extra.split('\n').map(line => line.trim()).filter(line => line !== '')
   const chosen = (repos ?? []).filter(repo => picked[repo.path] === true)
   const baseOf = (repo: LocalRepository): string => {
@@ -1086,7 +1086,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   )
 
   const submit = async (): Promise<void> => {
-    if (feature.trim() === '') {
+    if (workspace.trim() === '') {
       setError('先填需求名，例如 feat-dcu-mlu')
       return
     }
@@ -1098,7 +1098,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     setError(undefined)
     try {
       const outcome = await createWorkspace(sessionId, {
-        feature: feature.trim(),
+        workspace: workspace.trim(),
         repos: entries.map(entry => ({
           ...(entry.name === undefined ? {} : { name: entry.name }),
           ...(entry.slot === '' ? {} : { slot: entry.slot }),
@@ -1164,10 +1164,10 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   <button
                     type="button"
                     style={{ ...buttonStyle(), marginTop: 6 }}
-                    title={`把 ${row.occupied} 移进 ${result.feature}/${row.slot ?? row.name}`}
+                    title={`把 ${row.occupied} 移进 ${result.workspace}/${row.slot ?? row.name}`}
                     onClick={() => {
                       void adoptIntoFeature(sessionId, {
-                        feature: result.feature,
+                        workspace: result.workspace,
                         path: row.occupied ?? '',
                         slot: row.slot ?? row.name,
                       }).then(onCreated, (reason: unknown) => {
@@ -1175,7 +1175,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                       })
                     }}
                   >
-                    移到 {result.feature}/{row.slot ?? row.name}（保留改动）
+                    移到 {result.workspace}/{row.slot ?? row.name}（保留改动）
                   </button>
                 )}
               </div>
@@ -1189,7 +1189,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 const rows = result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined)
                 void rows.reduce<Promise<unknown>>(
                   (chain, row) => chain.then(() => adoptIntoFeature(sessionId, {
-                    feature: result.feature,
+                    workspace: result.workspace,
                     path: row.occupied ?? '',
                     slot: row.slot ?? row.name,
                   })),
@@ -1199,7 +1199,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 })
               }}
             >
-              全部移到 {result.feature}（{result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length} 个）
+              全部移到 {result.workspace}（{result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length} 个）
             </button>
           )}
           {result.warnings.map(warning => (
@@ -1232,7 +1232,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         <FormLabel text="需求名" hint={adding ? '这个 Workspace 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
           <input
             type="text"
-            value={feature}
+            value={workspace}
             readOnly={adding}
             placeholder="feat-dcu-mlu"
             onChange={event => setFeature(event.target.value)}
@@ -1503,17 +1503,17 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const [pulls, setPulls] = useState<PanelPulls>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
-  const [view, setView] = useState<{ feature: string; doc: PanelDocument }>()
+  const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
   const [bindings, setBindings] = useState<BindingsSnapshot>()
   const [picking, setPicking] = useState(false)
-  const [claiming, setClaiming] = useState<{ path: string, feature: string, sessions: OccupiedSession[] }>()
-  const boundName = snapshot?.boundFeature ?? ''
-  const features = snapshot?.features ?? []
+  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[] }>()
+  const boundName = snapshot?.boundWorkspace ?? ''
+  const workspaces = snapshot?.workspaces ?? []
   const legacy = snapshot?.legacy ?? []
-  const bound = features.find(feature => feature.name === boundName)
-  const others = features.filter(feature => feature.name !== boundName)
+  const bound = workspaces.find(workspace => workspace.name === boundName)
+  const others = workspaces.filter(workspace => workspace.name !== boundName)
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
@@ -1566,12 +1566,12 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     }
   }, [sessionId, load, loadBindings])
 
-  const bind = useCallback(async (path: string, feature: string): Promise<void> => {
+  const bind = useCallback(async (path: string, workspace: string): Promise<void> => {
     setError(undefined)
     try {
       const occupancy = await fetchOccupancy(sessionId, path)
       if (occupancy.sessions.length > 0) {
-        setClaiming({ path, feature, sessions: occupancy.sessions })
+        setClaiming({ path, workspace, sessions: occupancy.sessions })
         return
       }
       await doBind(path, false)
@@ -1580,18 +1580,18 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     }
   }, [sessionId, doBind])
 
-  const addWorktree = useCallback((feature: PanelWorkspace): void => {
-    setCreatingFeature(feature.name)
+  const addWorktree = useCallback((workspace: PanelWorkspace): void => {
+    setCreatingFeature(workspace.name)
     setCreating(true)
   }, [])
 
-  const removeWorktrees = useCallback(async (feature: PanelWorkspace, mode: 'worktrees' | 'all' | 'single', slot?: string): Promise<void> => {
+  const removeWorktrees = useCallback(async (workspace: PanelWorkspace, mode: 'worktrees' | 'all' | 'single', slot?: string): Promise<void> => {
     setError(undefined)
     try {
       if (mode === 'single') {
-        await deleteSingleWorktree(sessionId, feature.name, slot ?? '')
+        await deleteSingleWorktree(sessionId, workspace.name, slot ?? '')
       } else {
-        await deleteWorktrees(sessionId, { feature: feature.name, mode })
+        await deleteWorktrees(sessionId, { workspace: workspace.name, mode })
       }
       await load(true)
       await loadPulls(true)
@@ -1634,11 +1634,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     }
   }, [sessionId, loadBindings])
 
-  const openDoc = useCallback(async (feature: PanelWorkspace, doc: PanelDoc) => {
+  const openDoc = useCallback(async (workspace: PanelWorkspace, doc: PanelDoc) => {
     setError(undefined)
     try {
-      const document = await fetchDocument(sessionId, feature.name, doc.path)
-      setView({ feature: feature.name, doc: document })
+      const document = await fetchDocument(sessionId, workspace.name, doc.path)
+      setView({ workspace: workspace.name, doc: document })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -1665,7 +1665,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     return (
       <div style={PANEL}>
         <div style={HEADER}>
-          <strong style={{ flex: '1 1 auto' }}>接管 {claiming.feature}</strong>
+          <strong style={{ flex: '1 1 auto' }}>接管 {claiming.workspace}</strong>
           <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
         </div>
         <div style={CONTENT}>
@@ -1689,7 +1689,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   }
 
   if (picking) {
-    const candidates = features.filter(feature => feature.name !== boundName)
+    const candidates = workspaces.filter(workspace => workspace.name !== boundName)
     return (
       <div style={PANEL}>
         <div style={HEADER}>
@@ -1706,24 +1706,24 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             </div>
           )}
           <div style={{ display: 'grid', gap: 6 }}>
-            {candidates.map(feature => (
+            {candidates.map(workspace => (
               <div
-                key={feature.dir}
+                key={workspace.dir}
                 style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '7px 9px', display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
               >
                 <span style={{ fontFamily: MONO, fontSize: 12, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {feature.name}
+                  {workspace.name}
                 </span>
-                <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{feature.repos.length} 仓库</span>
-                {(feature.sessions?.length ?? 0) > 0 && (
+                <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{workspace.repos.length} 仓库</span>
+                {(workspace.sessions?.length ?? 0) > 0 && (
                   <span
                     style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    title={feature.sessions?.join('、')}
+                    title={workspace.sessions?.join('、')}
                   >
-                    {feature.sessions?.length} 会话在用（{feature.sessions?.slice(0, 2).map(id => snapshot?.sessionTitles?.[id] ?? shortSession(id)).join('、')}）
+                    {workspace.sessions?.length} 会话在用（{workspace.sessions?.slice(0, 2).map(id => snapshot?.sessionTitles?.[id] ?? shortSession(id)).join('、')}）
                   </span>
                 )}
-                <button type="button" style={buttonStyle()} onClick={() => void bind(feature.dir, feature.name)}>
+                <button type="button" style={buttonStyle()} onClick={() => void bind(workspace.dir, workspace.name)}>
                   绑定
                 </button>
               </div>
@@ -1735,11 +1735,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   }
 
   if (view !== undefined) {
-    return <DocumentView feature={view.feature} doc={view.doc} onBack={() => setView(undefined)} />
+    return <DocumentView workspace={view.workspace} doc={view.doc} onBack={() => setView(undefined)} />
   }
 
-  const pullsOf = (feature: PanelWorkspace): PanelFeaturePulls | undefined =>
-    pulls?.features.find(candidate => candidate.feature === feature.name)
+  const pullsOf = (workspace: PanelWorkspace): PanelFeaturePulls | undefined =>
+    pulls?.workspaces.find(candidate => candidate.workspace === workspace.name)
   const session = mode === 'session'
   return (
     <div style={PANEL}>
@@ -1814,7 +1814,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         )}
         {session && bound !== undefined && (
           <FeatureCard
-            feature={bound}
+            workspace={bound}
             titles={snapshot?.sessionTitles}
             pulls={pullsOf(bound)}
             badge="本会话"
@@ -1826,30 +1826,30 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
           />
         )}
 
-        {!session && features.length === 0 && legacy.length === 0 && (
+        {!session && workspaces.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
             项目里还没有 Workspace。用「＋ 新建」建一个，或在会话里让 Agent 调
             <code style={{ fontFamily: MONO }}> workspace_create</code>。
           </div>
         )}
-        {!session && features.length > 0 && (
+        {!session && workspaces.length > 0 && (
           <>
-            {sectionLabel(`项目 Workspace · ${features.length}`)}
+            {sectionLabel(`项目 Workspace · ${workspaces.length}`)}
             <div style={{ display: 'grid', gap: 8 }}>
               {/* The bound Workspace comes first: it is the one this Session
                   works in, and the rest are context. */}
-              {(bound === undefined ? features : [bound, ...others]).map(feature => (
+              {(bound === undefined ? workspaces : [bound, ...others]).map(workspace => (
                 <FeatureCard
-                  key={feature.dir}
-                  feature={feature}
+                  key={workspace.dir}
+                  workspace={workspace}
                   titles={snapshot?.sessionTitles}
-                  pulls={pullsOf(feature)}
-                  badge={feature.name === boundName ? '本会话' : undefined}
+                  pulls={pullsOf(workspace)}
+                  badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
-                  onBind={path => void bind(path, feature.name)}
-                  onAdd={() => addWorktree(feature)}
-                  onDelete={(mode, slot) => void removeWorktrees(feature, mode, slot)}
-                  onUnbind={feature.name === boundName ? () => void unbind() : undefined}
+                  onBind={path => void bind(path, workspace.name)}
+                  onAdd={() => addWorktree(workspace)}
+                  onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
+                  onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
                 />
               ))}
             </div>

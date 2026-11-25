@@ -87,11 +87,11 @@ async function resolveTokenRef(ctx: WorkbenchContext, ref: string): Promise<stri
 }
 
 /**
- * Collect pull requests for every feature repository of a project.
+ * Collect pull requests for every workspace repository of a project.
  * @param ctx - plugin context carrying the credential seam.
  * @param settings - normalized plugin settings.
  * @param options - project root, cache bypass, cancellation, and fetch override.
- * @returns per-feature pull lists plus the token state.
+ * @returns per-workspace pull lists plus the token state.
  */
 export async function collectPulls(
   ctx: WorkbenchContext,
@@ -103,7 +103,7 @@ export async function collectPulls(
     fetchImpl?: FetchLike
     /** `session` limits the query to the bound Workspace; `project` covers all. */
     scope?: 'session' | 'project'
-    /** Feature to query when scope is `session`. */
+    /** Workspace to query when scope is `session`. */
     onlyFeature?: string
   },
 ): Promise<PanelPulls> {
@@ -160,16 +160,16 @@ async function buildPulls(
   // One row per repository, fetched concurrently: sequential network calls made
   // the PR column take many seconds on a slow instance.
   const scoped = options.onlyFeature === undefined
-    ? scan.features.slice(0, 10)
-    : scan.features.filter(feature => feature.name === options.onlyFeature)
+    ? scan.workspaces.slice(0, 10)
+    : scan.workspaces.filter(workspace => workspace.name === options.onlyFeature)
   const jobs: Array<{ workspaceIndex: number, repo: { name: string, path: string, branch: string } }> = []
-  for (const [workspaceIndex, feature] of scoped.entries()) {
-    for (const repo of feature.repos) {
+  for (const [workspaceIndex, workspace] of scoped.entries()) {
+    for (const repo of workspace.repos) {
       if (jobs.length >= MAX_REPOS) break
       jobs.push({ workspaceIndex, repo: { name: repo.name, path: repo.path, branch: repo.branch } })
     }
   }
-  const truncated = jobs.length >= MAX_REPOS && scoped.reduce((sum, feature) => sum + feature.repos.length, 0) > MAX_REPOS
+  const truncated = jobs.length >= MAX_REPOS && scoped.reduce((sum, workspace) => sum + workspace.repos.length, 0) > MAX_REPOS
 
   const rows = await mapLimit(jobs, MAX_PARALLEL, async (job): Promise<PanelRepoPulls> => {
     const repo = job.repo
@@ -228,14 +228,14 @@ async function buildPulls(
     return row
   })
 
-  const features: PanelPulls['features'] = scoped.map((feature, workspaceIndex) => ({
-    feature: feature.name,
+  const workspaces: PanelPulls['workspaces'] = scoped.map((workspace, workspaceIndex) => ({
+    workspace: workspace.name,
     repos: rows.filter((_row, index) => jobs[index]?.workspaceIndex === workspaceIndex),
   }))
   if (truncated) notes.push(`PR 查询已达到 ${MAX_REPOS} 个仓库上限，其余未查询`)
   const value: PanelPulls = {
     tokenConfigured: [...giteeTokens.values(), ...githubTokens.values()].some(value => value !== undefined),
-    features,
+    workspaces,
     notes,
     scannedAt: new Date().toISOString(),
   }

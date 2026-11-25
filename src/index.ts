@@ -1,5 +1,5 @@
 /**
- * Feature workbench: one directory per requirement, one worktree per repository.
+ * Workspace workbench: one directory per requirement, one worktree per repository.
  *
  * The bundle is Host-only and imports no DSH package, so a locally linked
  * install resolves with plain Node resolution from its own directory.
@@ -19,12 +19,12 @@ export const name = 'feature-workbench'
 export const inject = ['tools', 'workingDirectory', 'systemPrompt'] as const
 
 /** Deployment-wide convention paragraph added to every agent's system prompt. */
-const PROMPT_SECTION = `Feature Workspace: give each requirement one workspace directory under the session project, \
-<feature>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
-such as <repository>-<feature> or a new folder per branch. Create one with workspace_create, find an \
-existing Workspace directory or a legacy git worktree with workspace_list, and fold a scattered checkout into a feature \
+const PROMPT_SECTION = `Workspace: give each requirement one workspace directory under the session project, \
+<workspace>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
+such as <repository>-<workspace> or a new folder per branch. Create one with workspace_create, find an \
+existing Workspace directory or a legacy git worktree with workspace_list, and fold a scattered checkout into a workspace \
 with workspace_adopt.
-Feature documents live in <feature>/docs: prd.md and design.md at the top, per-PR review findings in \
+Workspace documents live in <workspace>/docs: prd.md and design.md at the top, per-PR review findings in \
 pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \
 Write them with workspace_docs_write, giving each reviewer agent its own author label, so later bug work can read \
 the questions that were raised on the PR.`

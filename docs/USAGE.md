@@ -32,11 +32,11 @@
 
 - 面板新建表单：已选仓库每个都有独立分支输入；
 - 工具：`repos[].branch` 按仓库传；
-- 存量工作树：`workspace_migrate` 加 `feature` 把多个不同分支的工作树并进同一个需求目录，
+- 存量工作树：`workspace_migrate` 加 `workspace` 把多个不同分支的工作树并进同一个需求目录，
   分支不变；`paths` 限定范围，先 dry-run 看每个仓库的分支：
 
 ```json
-{ "dryRun": true, "feature": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
+{ "dryRun": true, "workspace": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
 ```
 
 ## 新建的安全性
@@ -54,13 +54,13 @@
 你属于哪组 Workspace = 当前 Session 工作目录所在的需求。进入 `<项目>/<需求>/<仓库>` 后：
 
 - 面板顶部就是「本会话 Workspace」，其它需求折叠；
-- `workspace_docs_write` 不传 `feature` 自动写到本需求；
+- `workspace_docs_write` 不传 `workspace` 自动写到本需求；
 - `workspace_list` 传 `{ "scope": "session" }` 只看自己的。
 
 创建时传 `enter` 即完成绑定，例如：
 
 ```json
-{ "feature": "feat-dcu-mlu", "repos": [{ "source": "https://gitee.com/acme/taichu-info.git" }], "enter": "taichu-info" }
+{ "workspace": "feat-dcu-mlu", "repos": [{ "source": "https://gitee.com/acme/taichu-info.git" }], "enter": "taichu-info" }
 ```
 
 `source` 也可以是本地路径；是 URL 且本地没有检出时，先 clone 到 `<项目>/<仓库>` 再建工作树。
@@ -72,7 +72,7 @@
 
    ```json
    {
-     "feature": "feat-dcu-mlu",
+     "workspace": "feat-dcu-mlu",
      "repos": [{ "name": "taichu-info" }, { "name": "taichu-info-api" }]
    }
    ```
@@ -84,7 +84,7 @@
 
    ```json
    {
-     "feature": "feat-dcu-mlu",
+     "workspace": "feat-dcu-mlu",
      "kind": "prd",
      "title": "DCU MLU 多池监控",
      "content": "## 背景\n...\n## 验收标准\n- [ ] ..."
@@ -97,7 +97,7 @@
 
    ```json
    {
-     "feature": "feat-dcu-mlu",
+     "workspace": "feat-dcu-mlu",
      "kind": "pr-review",
      "pr": "128",
      "author": "code-review",
@@ -113,7 +113,7 @@
 
    ```json
    {
-     "feature": "feat-dcu-mlu",
+     "workspace": "feat-dcu-mlu",
      "kind": "bug",
      "title": "DCU 监控指标抖动",
      "content": "## 现象\n...\n## 根因\n...\n## 验证\n..."
@@ -142,7 +142,7 @@
   都不行就跳过，用 `groups` 指定：
 
 ```json
-{ "dryRun": true, "groups": [{ "feature": "feat-monitor", "paths": ["taichu-infra-monitor"] }] }
+{ "dryRun": true, "groups": [{ "workspace": "feat-monitor", "paths": ["taichu-infra-monitor"] }] }
 ```
 
 只迁其中几个（不写 = 全部）：
@@ -160,7 +160,7 @@
 ## 单个收编
 
 ```json
-{ "feature": "feat-dcu-mlu", "path": "/Users/me/code/ai-platform/taichu-infra-dcu-mlu" }
+{ "workspace": "feat-dcu-mlu", "path": "/Users/me/code/ai-platform/taichu-infra-dcu-mlu" }
 ```
 
 `workspace_adopt` 会把该工作树移动到 `feat-dcu-mlu/taichu-infra`（`repo` 默认取目录名），

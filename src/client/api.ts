@@ -49,14 +49,14 @@ async function callRoute<T>(method: string, params: Record<string, string | unde
  * Fetch one snapshot of the Session's project.
  * @param sessionId - Session the panel belongs to.
  * @param refresh - whether the Host should bypass its short-lived cache.
- * @returns features, repository branches, documents, and legacy worktrees.
+ * @returns workspaces, repository branches, documents, and legacy worktrees.
  */
 export function fetchFeatures(
   sessionId: string | undefined,
   refresh: boolean,
   options: { legacy?: boolean } = {},
 ): Promise<PanelSnapshot> {
-  return callRoute<PanelSnapshot>('features', {
+  return callRoute<PanelSnapshot>('workspaces', {
     sessionId,
     refresh: refresh ? '1' : undefined,
     legacy: options.legacy === true ? '1' : '0',
@@ -66,16 +66,16 @@ export function fetchFeatures(
 /**
  * Read one document for the panel.
  * @param sessionId - Session the panel belongs to.
- * @param feature - feature directory name.
- * @param path - document path relative to the feature directory.
+ * @param workspace - workspace directory name.
+ * @param path - document path relative to the workspace directory.
  * @returns the bounded document text.
  */
 export function fetchDocument(
   sessionId: string | undefined,
-  feature: string,
+  workspace: string,
   path: string,
 ): Promise<PanelDocument> {
-  return callRoute<PanelDocument>('doc', { sessionId, feature, path })
+  return callRoute<PanelDocument>('doc', { sessionId, workspace, path })
 }
 
 /**
@@ -143,10 +143,10 @@ export function clearGiteeToken(host: string): Promise<GiteeTokenStatus> {
 }
 
 /**
- * Read pull requests for the feature branches.
+ * Read pull requests for the workspace branches.
  * @param sessionId - Session whose project is scanned.
  * @param refresh - whether the Host should bypass its cache.
- * @returns per-feature pull lists and the token state.
+ * @returns per-workspace pull lists and the token state.
  */
 export function fetchPulls(
   sessionId: string | undefined,
@@ -164,7 +164,7 @@ export function fetchPulls(
 /** Outcome of one workspace created from the panel. */
 export interface CreatedWorkspace {
   ok: boolean
-  feature: string
+  workspace: string
   workspaceDir: string
   repos: Array<{ name: string; slot?: string; status: string; path: string; branch: string; error?: string; occupied?: string }>
   entered: string
@@ -187,13 +187,13 @@ export function fetchLocalRepositories(
 /**
  * Create a workspace from the panel form.
  * @param sessionId - Session that will own it.
- * @param input - feature name, repositories, and whether to enter it.
+ * @param input - workspace name, repositories, and whether to enter it.
  * @returns the created workspace.
  */
 export function createWorkspace(
   sessionId: string | undefined,
   input: {
-    feature: string
+    workspace: string
     repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string; release?: boolean }>
     enter: boolean
     /** Fetch origin before creating (the base then follows the remote trunk). */
@@ -207,14 +207,14 @@ export function createWorkspace(
  * Point the Session's working directory at an existing worktree.
  * @param sessionId - Session to move.
  * @param path - target directory.
- * @returns the new cwd and the feature it binds.
+ * @returns the new cwd and the workspace it binds.
  */
 export function bindWorkspace(
   sessionId: string | undefined,
   path: string,
   options: { takeover?: boolean } = {},
-): Promise<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }> {
-  return callSettings<{ cwd: string; boundFeature: string; previousFeature: string; previousRepo: string }>(
+): Promise<{ cwd: string; boundWorkspace: string; previousFeature: string; previousRepo: string }> {
+  return callSettings<{ cwd: string; boundWorkspace: string; previousFeature: string; previousRepo: string }>(
     'POST',
     `bind?sessionId=${encodeURIComponent(sessionId ?? '')}`,
     { path, ...options },
@@ -230,7 +230,7 @@ export interface OccupiedSession {
 /**
  * Live Sessions (other than this one) whose working directory is inside a path.
  * @param sessionId - asking Session.
- * @param path - feature or worktree directory.
+ * @param path - workspace or worktree directory.
  * @returns the occupying Sessions.
  */
 export function fetchOccupancy(sessionId: string | undefined, path: string): Promise<{ sessions: OccupiedSession[] }> {
@@ -244,7 +244,7 @@ export function fetchOccupancy(sessionId: string | undefined, path: string): Pro
 /** Outcome of deleting a Worktrees directory. */
 export interface DeletedWorktrees {
   ok: boolean
-  feature: string
+  workspace: string
   workspaceDir: string
   removed: Array<{ repo: string; path: string; branch: string }>
   keptDocs: boolean
@@ -255,21 +255,21 @@ export interface DeletedWorktrees {
 /**
  * Remove every worktree of a Worktrees directory, optionally the directory too.
  * @param sessionId - Session whose project is used.
- * @param input - feature, mode, and whether to discard uncommitted changes.
+ * @param input - workspace, mode, and whether to discard uncommitted changes.
  * @returns what was removed and what was kept.
  */
 export function deleteSingleWorktree(
   sessionId: string | undefined,
-  feature: string,
+  workspace: string,
   slot: string,
-): Promise<{ ok: boolean; feature: string; repo: string; path: string; branch: string; removed: boolean; branchDeleted: boolean; message: string }> {
-  return callSettings<{ ok: boolean; feature: string; repo: string; path: string; branch: string; removed: boolean; branchDeleted: boolean; message: string }>('POST', `remove?sessionId=${encodeURIComponent(sessionId ?? '')}`, { feature, repo: slot })
+): Promise<{ ok: boolean; workspace: string; repo: string; path: string; branch: string; removed: boolean; branchDeleted: boolean; message: string }> {
+  return callSettings<{ ok: boolean; workspace: string; repo: string; path: string; branch: string; removed: boolean; branchDeleted: boolean; message: string }>('POST', `remove?sessionId=${encodeURIComponent(sessionId ?? '')}`, { workspace, repo: slot })
 }
 
 /** Remove a whole Worktrees directory. */
 export function deleteWorktrees(
   sessionId: string | undefined,
-  input: { feature: string; mode: 'worktrees' | 'all'; force?: boolean },
+  input: { workspace: string; mode: 'worktrees' | 'all'; force?: boolean },
 ): Promise<DeletedWorktrees> {
   return callSettings<DeletedWorktrees>('POST', `delete?sessionId=${encodeURIComponent(sessionId ?? '')}`, input)
 }
@@ -287,7 +287,7 @@ export function unbindWorkspace(sessionId: string | undefined): Promise<{ cwd: s
 /** One remembered worktree of a Session. */
 export interface BindingEntry {
   path: string
-  feature: string
+  workspace: string
   slot: string
   branch: string
   lastUsedAt: string
@@ -296,7 +296,7 @@ export interface BindingEntry {
 
 /** Remembered worktrees plus the one currently active. */
 export interface BindingsSnapshot {
-  active?: { feature: string; slot: string; path: string }
+  active?: { workspace: string; slot: string; path: string }
   entries: BindingEntry[]
 }
 
@@ -346,16 +346,16 @@ export function forgetWorktreeRecord(
 
 
 /**
- * Adopt an existing worktree into a feature directory.
+ * Adopt an existing worktree into a workspace directory.
  * @param sessionId - Session whose project is used.
- * @param input - feature, existing path, and destination slot.
+ * @param input - workspace, existing path, and destination slot.
  * @returns the move result.
  */
 export function adoptIntoFeature(
   sessionId: string | undefined,
-  input: { feature: string; path: string; slot?: string },
-): Promise<{ ok: boolean; feature: string; repo: string; from: string; to: string; branch: string; message: string }> {
-  return callSettings<{ ok: boolean; feature: string; repo: string; from: string; to: string; branch: string; message: string }>(
+  input: { workspace: string; path: string; slot?: string },
+): Promise<{ ok: boolean; workspace: string; repo: string; from: string; to: string; branch: string; message: string }> {
+  return callSettings<{ ok: boolean; workspace: string; repo: string; from: string; to: string; branch: string; message: string }>(
     'POST',
     `adopt?sessionId=${encodeURIComponent(sessionId ?? '')}`,
     input,

@@ -8,9 +8,9 @@
 /** Document kinds the panel groups by. */
 export type PanelDocKind = 'prd' | 'design' | 'review' | 'qa' | 'bug' | 'note'
 
-/** One document inside a feature's docs directory. */
+/** One document inside a workspace's docs directory. */
 export interface PanelDoc {
-  /** Path relative to the feature directory, always with `/` separators. */
+  /** Path relative to the workspace directory, always with `/` separators. */
   path: string
   kind: PanelDocKind
   /** Short display label, such as the PR number for a review. */
@@ -21,7 +21,7 @@ export interface PanelDoc {
   author?: string
 }
 
-/** One repository worktree of a feature. */
+/** One repository worktree of a workspace. */
 export interface PanelRepo {
   /** Worktree slot/directory name. */
   name: string
@@ -34,13 +34,13 @@ export interface PanelRepo {
   sessions?: string[]
 }
 
-/** One worktrees directory (a feature). */
+/** One worktrees directory (a workspace). */
 export interface PanelWorkspace {
   name: string
   dir: string
   repos: PanelRepo[]
   docs: PanelDoc[]
-  /** Live Sessions whose working directory is inside this feature (filled by the Host). */
+  /** Live Sessions whose working directory is inside this workspace (filled by the Host). */
   sessions?: string[]
 }
 
@@ -70,12 +70,12 @@ export interface PanelSnapshot {
     overviewCacheEntries: number
     error?: string
   }
-  features: PanelWorkspace[]
+  workspaces: PanelWorkspace[]
   legacy: PanelLegacy[]
   warnings: string[]
-  /** Feature the requesting Session is working in, or an empty string when unbound. */
-  boundFeature: string
-  /** Repository inside that feature, or an empty string at the feature level. */
+  /** Workspace the requesting Session is working in, or an empty string when unbound. */
+  boundWorkspace: string
+  /** Repository inside that workspace, or an empty string at the workspace level. */
   boundRepo: string
   /** ISO timestamp of the scan that produced this value. */
   scannedAt: string
@@ -85,7 +85,7 @@ export interface PanelSnapshot {
 
 /** One document's content, bounded by the route. */
 export interface PanelDocument {
-  /** Path relative to the feature directory. */
+  /** Path relative to the workspace directory. */
   path: string
   text: string
   bytes: number
@@ -109,7 +109,7 @@ export interface PanelPull {
   updatedAt: string
 }
 
-/** Pull requests of one repository worktree of a feature. */
+/** Pull requests of one repository worktree of a workspace. */
 export interface PanelRepoPulls {
   repo: string
   /** Gitee instance host, or an empty string when the remote could not be parsed. */
@@ -122,16 +122,16 @@ export interface PanelRepoPulls {
   error?: string
 }
 
-/** Pull requests of one feature. */
+/** Pull requests of one workspace. */
 export interface PanelFeaturePulls {
-  feature: string
+  workspace: string
   repos: PanelRepoPulls[]
 }
 
 /** One Gitee scan across the project. */
 export interface PanelPulls {
   tokenConfigured: boolean
-  features: PanelFeaturePulls[]
+  workspaces: PanelFeaturePulls[]
   notes: string[]
   scannedAt: string
 }

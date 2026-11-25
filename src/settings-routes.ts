@@ -3,7 +3,7 @@
  *
  * `/workspace/api/settings` reads and writes the plugin's configuration
  * row, `/token` stores or removes the Gitee token through the credential seam,
- * and `/pulls` reports pull requests for the feature branches.
+ * and `/pulls` reports pull requests for the workspace branches.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -45,7 +45,7 @@ export interface SettingsRouteOptions {
  * @returns whether the request belonged to this module.
  */
 /**
- * Remember a worktree for a Session, deriving its feature, slot, and branch.
+ * Remember a worktree for a Session, deriving its workspace, slot, and branch.
  * @param ctx - plugin context.
  * @param sessionId - owning Session.
  * @param root - canonical project root.
@@ -55,11 +55,11 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
   if (sessionId === '') return
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
   if (bound === undefined) return
-  const workspaceDir = await canonicalPath(join(root, bound.feature))
+  const workspaceDir = await canonicalPath(join(root, bound.workspace))
   const branch = bound.repo === '' ? '' : await currentBranch(target, { timeoutMs: 10_000 }).catch(() => '')
   await rememberWorktree(sessionId, root, {
     path: workspaceDir,
-    feature: bound.feature,
+    workspace: bound.workspace,
     slot: '',
     branch,
   })
@@ -68,12 +68,12 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
 /**
  * Resolve any path inside a Worktrees directory to that directory itself.
  *
- * Binding is feature-level: a Session belongs to one Worktrees directory, even
+ * Binding is workspace-level: a Session belongs to one Worktrees directory, even
  * when its working directory is a repository worktree inside it.
  * @param ctx - plugin context.
  * @param root - canonical project root.
  * @param raw - user-supplied path.
- * @returns the canonical feature directory.
+ * @returns the canonical workspace directory.
  */
 async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: string): Promise<string> {
   const target = await canonicalPath(raw)
@@ -81,7 +81,7 @@ async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: strin
   if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
   if (bound === undefined) throw new Error('目标不在任何 Workspace 目录内；请选择一个 Workspace')
-  return canonicalPath(join(root, bound.feature))
+  return canonicalPath(join(root, bound.workspace))
 }
 
 /**
@@ -205,7 +205,7 @@ export async function handleSettingsRequest(
       // the project directory from.
       const scoped = { ...settings, root }
       const result = await createFeature(ctx, scoped, exec, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repos: (Array.isArray(body.repos) ? body.repos : []) as never,
         fetch: body.fetch === true,
       })
@@ -243,8 +243,8 @@ export async function handleSettingsRequest(
         ok: true,
         value: {
           cwd,
-          boundFeature: bound?.feature ?? '',
-          previousFeature: before?.feature ?? '',
+          boundWorkspace: bound?.workspace ?? '',
+          previousFeature: before?.workspace ?? '',
           previousRepo: before?.repo ?? '',
         },
       })
@@ -263,7 +263,7 @@ export async function handleSettingsRequest(
         signal: AbortSignal.timeout(600_000),
         ...(agent === undefined ? {} : { agent }),
       }, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repo: typeof body.repo === 'string' ? body.repo : '',
       })
       if (result.removed && agent !== undefined) {
@@ -291,7 +291,7 @@ export async function handleSettingsRequest(
       }
       const mode = body.mode === 'all' ? 'all' as const : body.mode === 'worktrees' ? 'worktrees' as const : undefined
       const result = await removeFeatureWorktrees(ctx, { ...settings, root }, exec, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         ...(mode === undefined ? {} : { mode }),
         ...(body.force === true ? { force: true } : {}),
         ...(body.deleteBranch === true ? { deleteBranch: true } : {}),
@@ -313,7 +313,7 @@ export async function handleSettingsRequest(
         signal: AbortSignal.timeout(600_000),
         ...(agent === undefined ? {} : { agent }),
       }, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         path: typeof body.path === 'string' ? body.path : '',
         ...(typeof body.slot === 'string' ? { repo: body.slot } : {}),
       })
@@ -347,7 +347,7 @@ export async function handleSettingsRequest(
       writeJson(res, {
         ok: true,
         value: {
-          active: active === undefined ? undefined : { feature: active.feature, slot: active.repo, path: active.cwd },
+          active: active === undefined ? undefined : { workspace: active.workspace, slot: active.repo, path: active.cwd },
           entries,
         },
       })
@@ -376,8 +376,8 @@ export async function handleSettingsRequest(
         ok: true,
         value: {
           cwd,
-          active: active === undefined ? undefined : { feature: active.feature, slot: active.repo, path: active.cwd },
-          previous: previous === undefined ? undefined : { feature: previous.feature, slot: previous.repo, path: previous.cwd },
+          active: active === undefined ? undefined : { workspace: active.workspace, slot: active.repo, path: active.cwd },
+          previous: previous === undefined ? undefined : { workspace: previous.workspace, slot: previous.repo, path: previous.cwd },
           entries: await listRemembered(sessionId, root),
         },
       })
@@ -427,7 +427,7 @@ export async function handleSettingsRequest(
     if (scope === 'session' && sessionId !== '') {
       const session = optionalService(() => ctx.sessions)?.get(sessionId)
       const bound = await boundWorkspaceOf(ctx, await canonicalPath(root), session)
-      onlyFeature = bound?.feature
+      onlyFeature = bound?.workspace
     }
     writeJson(res, {
       ok: true,

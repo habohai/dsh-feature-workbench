@@ -110,7 +110,7 @@ PR 列复用缓存后的扫描     ~35ms
 
 ```json
 {
-  "feature": "feat-api",
+  "workspace": "feat-api",
   "repos": [
     { "name": "taichu-contract", "slot": "contract-user", "branch": "feat/contract-user" },
     { "name": "taichu-contract", "slot": "contract-order", "branch": "feat/contract-order" }
@@ -124,6 +124,18 @@ PR 列复用缓存后的扫描     ~35ms
 
 单独移除时，`workspace_worktree_remove` 的 `repo` 传 **slot 目录名**，不会删除其它 slot。Session 仍只绑定一组需求。
 PR 按各 slot 的 origin 与分支查询。合并主干、打 tag 仍是显式的仓库发布操作，本插件不自动合并或打 tag，也尚未提供 tag 状态追踪。
+
+## 命名一致性（0.13 审计结论）
+
+层级只有三个，代码、工具、API、UI 都对齐到它：
+
+| 层 | 名字 | 出现在 |
+| --- | --- | --- |
+| 插件 | **Workbench** | 包名 `dsh-feature-workbench`、配置行 `feature-workbench`、页签「工作台」、设置分区「工作台」 |
+| 绑定单位 | **Workspace** | `Workspace` 类型、`workspace_*` 工具（参数 `workspace`）、`/workspace/api/workspaces`、`WORKSPACE.md`、`snapshot.workspaces`/`boundWorkspace` |
+| 单仓库检出 | **git worktree** | 目录 `<Workspace>/<仓库>`、`workspace_worktree_remove`、面板里的「工作树」「移除工作树」 |
+
+仍然保留 `feature` 字样的只有三处，都是有意为之：包名/配置行的产品标识、旧索引 `FEATURE.md` 常量（兼容旧目录）、以及会话缓存里旧字段的读取兼容。
 
 ## 名词
 
@@ -171,7 +183,7 @@ ai-platform/                        # Session 打开的项目目录
 | `workspace_adopt` | 把已有的旧工作树 `git worktree move` 进 `<需求>/<仓库>` |
 | `workspace_worktree_remove` | 移除需求里的某个工作树；默认保留分支，有未提交改动需要 `force` |
 | `workspace_remove` | 删除整个 Workspace：`mode: worktrees`（默认）只移除工作树、保留 `docs/` 与 `WORKSPACE.md`；`mode: all` 连目录一起删 |
-| `workspace_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部；`feature` 可把多个不同分支的旧工作树并进一个 Workspace |
+| `workspace_migrate` | 批量迁移项目根目录下的遗留 git worktree：默认 dry-run 出计划，执行时 `git worktree move` 进 `<需求>/<仓库>`，并把正在这些目录里的 Session 工作目录自动切到新路径。`paths` 可只迁指定几个（目录名或绝对路径），省略 = 全部；`workspace` 可把多个不同分支的旧工作树并进一个 Workspace |
 
 此外插件会向所有 Agent 注入一段约定，说明上述布局与文档目录，新会话无需重复交代。
 
@@ -181,7 +193,7 @@ ai-platform/                        # Session 打开的项目目录
 
 - 会话进入 `<项目>/<需求>/<仓库>`（或 `<项目>/<需求>`）就绑定到该需求；
 - 面板把它显示成「本会话 Workspace」并置顶，其它需求折叠进「项目其他 Workspace」；
-- `workspace_docs_write` 可以省略 `feature`（默认写到本会话 Workspace），`workspace_list({ scope: 'session' })` 只看自己的；
+- `workspace_docs_write` 可以省略 `workspace`（默认写到本会话 Workspace），`workspace_list({ scope: 'session' })` 只看自己的；
 - `workspace_create` 传 `enter`（或开 `autoEnter`）即完成绑定。
 
 ## 仓库地址：本地路径或 Git URL
@@ -255,10 +267,10 @@ docs 还要留着查；或者只是要换开发目标。解绑只改会话工作
 - **已有的、散落在根目录的工作树分支不同**：用迁移把它们收进同一个需求目录，分支保持原样：
 
 ```json
-{ "dryRun": true, "feature": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
+{ "dryRun": true, "workspace": "feat-monitor", "paths": ["taichu-infra-monitor", "taichu-infra-api-card"] }
 ```
 
-`feature` 参数表示「都放进这个需求」，`paths` 限定只搬哪几个；dry-run 输出里每个仓库会带自己的分支。
+`workspace` 参数表示「都放进这个需求」，`paths` 限定只搬哪几个；dry-run 输出里每个仓库会带自己的分支。
 确认后再传 `dryRun: false`。单个仓库也可以继续用 `workspace_adopt`。
 
 ## 新建会不会动到已有目录
@@ -381,6 +393,6 @@ pnpm build
 `verify:routes` 还会断言面板返回了「哪些会话在用某个需求」——面板路由的 `inject` 列表一旦漏掉 `agents`，
 这个字段就会静默变成空，脚本会失败。
 
-`verify:routes` 存在的原因：插件只能读取自己 `inject` 声明过的服务，未声明的服务读到 `undefined`，路由会静默消失、面板 404。脚本提供 `webServer` / `sessions` / `configEditor` / `credentials` 后加载插件，断言两条路由（面板、设置）均已注册，并实际调用 features / doc / settings / token。
+`verify:routes` 存在的原因：插件只能读取自己 `inject` 声明过的服务，未声明的服务读到 `undefined`，路由会静默消失、面板 404。脚本提供 `webServer` / `sessions` / `configEditor` / `credentials` 后加载插件，断言两条路由（面板、设置）均已注册，并实际调用 workspaces / doc / settings / token。
 
 更详细的用法见 [docs/USAGE.md](docs/USAGE.md)。

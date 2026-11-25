@@ -50,9 +50,9 @@ test('the panel renders and opens the create form', async () => {
   window.HTMLElement.prototype.scrollIntoView = () => {}
   window.requestAnimationFrame ??= (callback) => setTimeout(callback, 0)
 
-  const features = {
+  const workspaces = {
     root: '/tmp/project',
-    features: [{
+    workspaces: [{
       name: 'feat-demo',
       dir: '/tmp/project/feat-demo',
       repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
@@ -60,7 +60,7 @@ test('the panel renders and opens the create form', async () => {
     }],
     legacy: [],
     warnings: [],
-    boundFeature: 'feat-demo',
+    boundWorkspace: 'feat-demo',
     boundRepo: 'taichu-info',
     sessionLabel: 'dcu-mlu 监控',
     scannedAt: new Date().toISOString(),
@@ -78,21 +78,21 @@ test('the panel renders and opens the create form', async () => {
         dirty: false,
         currentBranch: 'main',
         defaultBranch: 'main',
-        branches: ['main', 'feat/some-long-feature', 'origin/main'],
+        branches: ['main', 'feat/some-long-workspace', 'origin/main'],
       }])
     }
-    if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, features: [], notes: [], scannedAt: '' })
+    if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, workspaces: [], notes: [], scannedAt: '' })
     if (String(url).includes('/bindings')) {
       return envelope({
-        active: { feature: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
+        active: { workspace: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
         entries: [
-          { path: '/tmp/project/feat-demo/taichu-info', feature: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
-          { path: '/tmp/project/feat-demo/taichu-api', feature: 'feat-demo', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
+          { path: '/tmp/project/feat-demo/taichu-info', workspace: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
+          { path: '/tmp/project/feat-demo/taichu-api', workspace: 'feat-demo', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
         ],
       })
     }
     if (String(url).includes('/doc')) return envelope({ path: 'docs/prd.md', text: '# PRD\n正文内容', bytes: 12, truncated: false })
-    return envelope(features)
+    return envelope(workspaces)
   }
 
   let loaded
@@ -206,16 +206,16 @@ test('the panel renders and opens the create form', async () => {
     search.value = 'some-long'
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
     assert.ok(option !== undefined, 'existing branch listed')
     option.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
     assert.equal(search.isConnected, false, 'picker closed after choosing')
-    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
     assert.ok(reassigned !== undefined, 'chosen branch shown on the trigger')
 
     // Choosing the branch the main checkout holds offers the release option.
-    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
     reopened.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
     const mainOption = [...container.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('main'))
@@ -245,10 +245,10 @@ test('a crashing panel reports the error instead of rendering blank', async () =
   globalThis.getComputedStyle = window.getComputedStyle.bind(window)
   globalThis.fetch = async () => envelope({
     root: '/tmp/project',
-    features: [],
+    workspaces: [],
     legacy: [],
     warnings: [],
-    boundFeature: 'feat-demo',
+    boundWorkspace: 'feat-demo',
     boundRepo: 'taichu-info',
     sessionLabel: 'dcu-mlu 监控',
     scannedAt: '',
