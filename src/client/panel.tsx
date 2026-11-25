@@ -2675,12 +2675,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                     await loadBindings()
                     return result.pending === true ? { pending: true } : {}
                   }}
-                  onRelease={async () => {
-                    await releaseWorkspace(workspace.dir, sessionId)
-                    await load(true)
-                    await loadSessions()
-                    await loadBindings()
-                  }}
+                  onRelease={() => releaseHere(workspace)}
                 />
               ))}
             </div>
