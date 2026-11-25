@@ -1917,7 +1917,12 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   }
 
   if (picking) {
-    const candidates = workspaces.filter(workspace => workspace.name !== boundName)
+    // Hide what this Session already owns, whether it is bound via cwd
+    // (boundName) or only in the ledger; otherwise the list differs between
+    // Sessions that sit in their Workspace and Sessions that do not.
+    const candidates = workspaces.filter(workspace =>
+      workspace.name !== boundName
+      && (sessionId === undefined || workspace.owner !== sessionId))
     return (
       <div style={PANEL}>
         <div style={HEADER}>
