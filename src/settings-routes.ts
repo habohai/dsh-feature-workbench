@@ -379,7 +379,10 @@ export async function handleSettingsRequest(
       // Every Session that has been used (not blank), running first and then by
       // recency, plus closed owners of a Workspace. DSH has no archive flag in
       // local storage, so "blank" is what we filter out.
-      const projections = await withTimeout(readSessionProjections(), 800, {})
+      // Polling view: running Sessions and Workspace owners only, no projection
+      // scan. The full used-Session list is loaded only when a picker opens.
+      const includeAll = url.searchParams.get('all') === '1'
+      const projections = includeAll ? await withTimeout(readSessionProjections(), 800, {}) : {}
       const ordered = Object.entries(projections)
         .filter(([id]) => !liveRows.some(row => row.id === id))
         .filter(([, projection]) => projection.blank !== true)
@@ -389,7 +392,7 @@ export async function handleSettingsRequest(
         ...liveRows.map(row => row.id),
         ...ordered,
         ...Object.keys(workspacesBySession),
-      ])].slice(0, 60)
+      ])].slice(0, includeAll ? 60 : 12)
       const resolved = (await resolveSessionTitles(ctx, ids, { budgetMs: 0 })).titles
       const sessions = ids.map(id => {
         const row = liveRows.find(candidate => candidate.id === id)

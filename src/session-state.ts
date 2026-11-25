@@ -26,7 +26,7 @@ export interface SessionProjection {
 }
 
 /** How long one scan of the projection directory is reused. */
-const CACHE_TTL_MS = 5_000
+const CACHE_TTL_MS = 60_000
 
 /** Upper bound on records read in one scan. */
 const MAX_FILES = 300

@@ -236,8 +236,11 @@ export interface LiveSession {
  * List the live Sessions with their titles, for the assign picker.
  * @returns live sessions.
  */
-export function fetchSessions(sessionId: string | undefined): Promise<{ sessions: LiveSession[] }> {
-  return callSettings<{ sessions: LiveSession[] }>('GET', `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+export function fetchSessions(sessionId: string | undefined, all = false): Promise<{ sessions: LiveSession[] }> {
+  return callSettings<{ sessions: LiveSession[] }>(
+    'GET',
+    `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}${all ? '&all=1' : ''}`,
+  )
 }
 
 /**

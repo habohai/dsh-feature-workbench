@@ -426,8 +426,10 @@ function FeatureCard(props: {
   /** Release every Session bound to this Workspace. */
   onRelease?: () => Promise<void>
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
+  /** Load the full Session list for the picker (the poll only keeps owners). */
+  onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, nameOf, selfSessionId } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -578,6 +580,7 @@ function FeatureCard(props: {
                 type="button"
                 title="把这个 Workspace 绑定到某个会话"
                 onClick={() => {
+                  if (!assignOpen) onRequestSessions?.()
                   setAssignOpen(current => !current)
                   setAssignError(undefined)
                   setAssignValue('')
@@ -593,6 +596,7 @@ function FeatureCard(props: {
                 type="button"
                 title="把这个 Workspace 交给另一个会话（原会话会自动解绑）"
                 onClick={() => {
+                  if (!assignOpen) onRequestSessions?.()
                   setAssignOpen(current => !current)
                   setAssignError(undefined)
                   setAssignValue(workspace.owner ?? '')
@@ -1717,10 +1721,16 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [cacheKey, sessionId])
 
-  const loadSessions = useCallback(async () => {
+  const loadSessions = useCallback(async (all = false) => {
     try {
-      const rows = (await fetchSessions(sessionId)).sessions
-      setLiveSessions(Array.isArray(rows) ? rows : [])
+      const rows = (await fetchSessions(sessionId, all)).sessions
+      if (!Array.isArray(rows)) {
+        setLiveSessions([])
+        return
+      }
+      // The cheap poll must not shrink a list the picker is showing: keep entries
+      // it did not return (closed Sessions) and only refresh the rest.
+      setLiveSessions(current => all ? rows : [...rows, ...current.filter(row => !rows.some(next => next.id === row.id))].slice(0, 80))
     } catch {
       // The picker still works with titles already present in the snapshot.
     }
@@ -2097,6 +2107,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   onAdd={() => addWorktree(workspace)}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   sessions={mode === 'admin' ? liveSessions : undefined}
+                  onRequestSessions={() => void loadSessions(true)}
                   onAssignSession={async (targetSessionId, takeover) => {
                     const result = await assignWorkspace(workspace.dir, targetSessionId, takeover, sessionId)
                     await load(true)
