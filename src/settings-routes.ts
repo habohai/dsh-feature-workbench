@@ -142,6 +142,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/adopt`
     || pathname === `${SETTINGS_API_PATH}/sessions`
     || pathname === `${SETTINGS_API_PATH}/assign`
+    || pathname === `${SETTINGS_API_PATH}/release`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -365,6 +366,23 @@ export async function handleSettingsRequest(
       const cwd = await ctx.workingDirectory.set(agent, dir, AbortSignal.timeout(10_000))
       await rememberPath(ctx, targetId, root, await canonicalPath(cwd))
       writeJson(res, { ok: true, value: { sessionId: targetId, cwd } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/release`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const raw = typeof body.path === 'string' ? body.path : ''
+      if (raw === '') throw new Error('path 不能为空')
+      const root = await resolveRouteRoot(ctx, settings, typeof body.callerSessionId === 'string' ? body.callerSessionId : '')
+      const dir = await resolveFeatureDir(ctx, root, raw)
+      // Release whoever owns it, then let the Sessions leave the directory.
+      const owners = await workspaceOwners(ctx, root, dir)
+      for (const owner of owners) if (owner.sessionId !== '') await forgetWorktree(owner.sessionId, dir)
+      await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
+      writeJson(res, { ok: true, value: { released: owners.map(owner => owner.sessionId) } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/adopt`) {

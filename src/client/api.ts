@@ -261,6 +261,16 @@ export function assignWorkspace(
   })
 }
 
+/**
+ * Release every Session bound to a Workspace.
+ * @param path - Workspace directory.
+ * @param callerSessionId - Session asking, used to resolve the project root.
+ * @returns ids of the released Sessions.
+ */
+export function releaseWorkspace(path: string, callerSessionId?: string): Promise<{ released: string[] }> {
+  return callSettings<{ released: string[] }>('POST', 'release', { path, callerSessionId: callerSessionId ?? '' })
+}
+
 /** One live Session that already sits inside a directory. */
 export interface OccupiedSession {
   sessionId: string

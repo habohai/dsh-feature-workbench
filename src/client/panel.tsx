@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
 import type { BindingEntry, BindingsSnapshot, LiveSession, OccupiedSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -410,17 +410,18 @@ function FeatureCard(props: {
   onUnbind?: () => void
   /** Sessions available for the assign picker (management tab only). */
   sessions?: LiveSession[]
-  /** Running Session that hosts this panel; ownership of it reads 本会话. */
+  /** Running Session that hosts this panel. */
   selfSessionId?: string
+  /** Release every Session bound to this Workspace. */
+  onRelease?: () => Promise<void>
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<void>
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, nameOf } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, nameOf, selfSessionId } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
-  const ownerLabel = workspace.owner === undefined
-    ? '未绑定'
-    : props.selfSessionId !== undefined && workspace.owner === props.selfSessionId
-      ? '本会话'
-      : `由 ${sessionName(workspace.owner)} 绑定`
+  const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
+  const [switchError, setSwitchError] = useState<string>()
+  const [switchTakeover, setSwitchTakeover] = useState(false)
+  const [confirmRelease, setConfirmRelease] = useState(false)
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
@@ -565,19 +566,59 @@ function FeatureCard(props: {
                 添加仓库
               </button>
             )}
-            {onAssignSession !== undefined && (
+            {onAssignSession !== undefined && workspace.owner === undefined && (
               <button
                 type="button"
                 title="把这个 Workspace 绑定到某个会话"
                 onClick={() => {
                   setAssignOpen(current => !current)
                   setAssignError(undefined)
-                  setAssignValue(workspace.owner ?? '')
+                  setAssignValue('')
                   setAssignTakeover(false)
                 }}
                 style={ghostButton()}
               >
-                {assignOpen ? '收起' : workspace.owner === undefined ? '绑定到会话' : '切换会话'}
+                {assignOpen ? '收起' : '绑定到会话'}
+              </button>
+            )}
+            {onAssignSession !== undefined && workspace.owner !== undefined && (
+              <button
+                type="button"
+                title={`把 ${workspace.name} 切到当前会话${switchTakeover ? '（会先接管）' : ''}`}
+                onClick={() => {
+                  void (async () => {
+                    if (selfSessionId === undefined) return
+                    setSwitchError(undefined)
+                    try {
+                      await onAssignSession(selfSessionId, switchTakeover)
+                      setSwitchTakeover(false)
+                    } catch (reason) {
+                      const message = reason instanceof Error ? reason.message : String(reason)
+                      setSwitchError(message)
+                      setSwitchTakeover(message.includes('接管'))
+                    }
+                  })()
+                }}
+                style={ghostButton()}
+              >
+                {switchTakeover ? '确认切换' : '切换当前会话'}
+              </button>
+            )}
+            {onRelease !== undefined && workspace.owner !== undefined && (
+              <button
+                type="button"
+                title="解除这个 Workspace 与会话的绑定"
+                onClick={() => {
+                  if (!confirmRelease) {
+                    setConfirmRelease(true)
+                    return
+                  }
+                  setConfirmRelease(false)
+                  void onRelease()
+                }}
+                style={ghostButton()}
+              >
+                {confirmRelease ? '确认解绑' : '解绑'}
               </button>
             )}
             {onDelete !== undefined && (
@@ -593,6 +634,9 @@ function FeatureCard(props: {
           </span>
         </div>
       </div>
+      {switchError !== undefined && (
+        <div style={{ padding: '4px 10px', color: TOKEN.danger, fontSize: 11 }}>{switchError}</div>
+      )}
       {assignOpen && onAssignSession !== undefined && (
         <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '8px 10px', display: 'grid', gap: 6 }}>
           <div style={{ color: TOKEN.muted, fontSize: 11 }}>
@@ -1994,8 +2038,14 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
                   sessions={mode === 'admin' ? liveSessions : undefined}
-                  onAssignSession={async (sessionId, takeover) => {
-                    await assignWorkspace(workspace.dir, sessionId, takeover, sessionId)
+                  onAssignSession={async (targetSessionId, takeover) => {
+                    await assignWorkspace(workspace.dir, targetSessionId, takeover, sessionId)
+                    await load(true)
+                    await loadSessions()
+                    await loadBindings()
+                  }}
+                  onRelease={async () => {
+                    await releaseWorkspace(workspace.dir, sessionId)
                     await load(true)
                     await loadSessions()
                     await loadBindings()

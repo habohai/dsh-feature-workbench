@@ -1204,6 +1204,15 @@ describe('assigning a Workspace to a Session', () => {
         callerSessionId: 'session-under-test',
       }), blocked.res)
       assert.equal((JSON.parse(blocked.read()) as { ok: boolean }).ok, false)
+
+      const released = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/release', {
+        path: workspaceDir,
+        callerSessionId: 'session-under-test',
+      }), released.res)
+      assert.equal((JSON.parse(released.read()) as { ok: boolean }).ok, true, released.read().slice(0, 200))
+      assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+      assert.deepEqual(await listRemembered('session-other', root), [])
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
