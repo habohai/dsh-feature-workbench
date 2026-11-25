@@ -1788,16 +1788,26 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     // reconnects by itself; the visibility listener is only a safety net for a
     // dropped stream.
     const source = typeof EventSource === 'undefined' ? undefined : new EventSource(eventsUrl(sessionId))
+    let opened = false
     if (source !== undefined) {
       source.onmessage = () => {
         void loadSessions()
         void load(false, true)
       }
+      // A reconnect may have missed events; refresh once when the stream is back.
+      source.onopen = () => {
+        if (opened) {
+          void loadSessions()
+          void load(false, true)
+        }
+        opened = true
+      }
     }
+    // Visibility is not a polling trigger: only the cheap ownership list is
+    // re-read, so a dropped stream cannot leave stale owners behind.
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
       void loadSessions()
-      if (Date.now() - lastLoadAt.current > 30_000) void load(false, true)
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
