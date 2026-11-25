@@ -285,6 +285,19 @@ export function releaseWorkspace(path: string, callerSessionId?: string): Promis
   return callSettings<{ released: string[] }>('POST', 'release', { path, callerSessionId: callerSessionId ?? '' })
 }
 
+/**
+ * Move the Session back to the project root without releasing its Workspace.
+ * @param sessionId - Session to move.
+ * @returns the new working directory.
+ */
+export function leaveWorkspace(sessionId: string | undefined): Promise<{ cwd: string, previousWorkspace: string }> {
+  return callSettings<{ cwd: string, previousWorkspace: string }>(
+    'POST',
+    `leave?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    {},
+  )
+}
+
 /** One live Session that already sits inside a directory. */
 export interface OccupiedSession {
   sessionId: string

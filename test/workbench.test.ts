@@ -1389,6 +1389,36 @@ describe('occupancy source', () => {
   })
 })
 
+describe('leaving a Workspace directory', () => {
+  test('moves the cwd back to the root but keeps ownership', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'faq-leave', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'faq-leave'))
+    const settings = normalizeConfig({})
+    // Ensure it is bound to this Session first.
+    const bound = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: workspaceDir }), bound.res)
+    assert.equal((JSON.parse(bound.read()) as { ok: boolean }).ok, true)
+    const ledgerBefore = JSON.parse(await readFile(join(SUITE_CACHE, 'bindings.json'), 'utf8')) as {
+      projects: Record<string, { workspaces: Record<string, { owner: string }> }>
+    }
+    const ownerBefore = ledgerBefore.projects[await canonicalPath(root)]?.workspaces['faq-leave']?.owner
+    assert.equal(ownerBefore, 'session-under-test')
+
+    const left = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/leave?sessionId=s1', {}), left.res)
+    const payload = JSON.parse(left.read()) as { ok: boolean, value: { cwd: string } }
+    assert.equal(payload.ok, true, left.read().slice(0, 300))
+    assert.equal(await canonicalPath(payload.value.cwd), await canonicalPath(root))
+    const ledgerAfter = JSON.parse(await readFile(join(SUITE_CACHE, 'bindings.json'), 'utf8')) as {
+      projects: Record<string, { workspaces: Record<string, { owner: string }> }>
+    }
+    assert.equal(ledgerAfter.projects[await canonicalPath(root)]?.workspaces['faq-leave']?.owner, 'session-under-test')
+  })
+})
+
 describe('panel change stream', () => {
   test('pushes a change to the connected panel without polling', { timeout: 60_000 }, async () => {
     const root = await tempProject()

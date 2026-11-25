@@ -176,6 +176,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/sessions`
     || pathname === `${SETTINGS_API_PATH}/assign`
     || pathname === `${SETTINGS_API_PATH}/release`
+    || pathname === `${SETTINGS_API_PATH}/leave`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -569,6 +570,24 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       await forgetWorktree(sessionId, await resolveFeatureDir(ctx, root, raw))
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/leave`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      if (agent === undefined) throw new Error('当前会话不在本进程内，无法退出目录')
+      // Leave the Workspace directory but keep its ownership: the ledger binding
+      // and the remembered shortcut are untouched.
+      const previous = await boundWorkspaceOf(ctx, root, agent.session)
+      const cwd = await ctx.workingDirectory.set(agent, root, AbortSignal.timeout(10_000))
+      writeJson(res, { ok: true, value: { cwd, previousWorkspace: previous?.workspace ?? '' } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/unbind`) {

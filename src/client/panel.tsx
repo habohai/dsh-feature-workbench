@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, leaveWorkspace, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
 import type { BindingEntry, BindingsSnapshot, LiveSession, OccupiedSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -427,13 +427,15 @@ function FeatureCard(props: {
   onRelease?: () => Promise<void>
   /** In-card action to make this Workspace active for the panel Session. */
   activate?: { label: string, onActivate: () => void }
+  /** Leave the active directory while keeping the binding. */
+  onLeave?: () => void
   /** Inline warning shown above the card body (ownership mismatch). */
   warning?: string
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -619,6 +621,16 @@ function FeatureCard(props: {
                 style={ghostButton()}
               >
                 {assignOpen ? '收起' : '切换会话'}
+              </button>
+            )}
+            {onLeave !== undefined && (
+              <button
+                type="button"
+                title="把工作目录移回项目根目录，但保留这个 Workspace 的归属"
+                onClick={() => onLeave()}
+                style={ghostButton()}
+              >
+                退出目录
               </button>
             )}
             {onRelease !== undefined && workspace.owner !== undefined && (
@@ -1794,6 +1806,18 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [load, loadSessions, sessionId])
 
+  const leaveHere = useCallback(async (): Promise<void> => {
+    setError(undefined)
+    try {
+      await leaveWorkspace(sessionId)
+      await load(true)
+      await loadSessions()
+      await loadBindings()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, load, loadSessions, loadBindings])
+
   const releaseHere = useCallback(async (workspace: PanelWorkspace): Promise<void> => {
     setError(undefined)
     try {
@@ -2171,6 +2195,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onAdd={() => addWorktree(workspace)}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                 onRelease={ownedHere ? () => releaseHere(workspace) : undefined}
+                onLeave={isActive && ownedHere ? () => void leaveHere() : undefined}
               />
             )
           })}
