@@ -453,26 +453,9 @@ export async function handlePanelRequest(
       }
       // The ledger is the authority; live cwd only fills bindings it lacks.
       let bindings = await bindingsOf(root)
-      // A pending assignment (owner was not running) is applied in the background:
-      // changing another Session's cwd can wait, the panel must not.
-      void (async () => {
-        for (const agent of live) {
-          const id = agent.session.id ?? ''
-          if (id === '') continue
-          for (const [name, binding] of Object.entries(bindings)) {
-            if (binding.owner !== id || binding.pending !== true) continue
-            try {
-              const target = await canonicalPath(join(root, name))
-              await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
-              await settleInLedger(root, name)
-              bindings = await bindingsOf(root)
-              break
-            } catch {
-              // Retry on the next panel read.
-            }
-          }
-        }
-      })().catch(() => undefined)
+      // A pending assignment is NOT applied automatically: moving another
+      // Session's cwd in the background injects a working-directory notice the
+      // user never asked for. The owner sees the card and switches explicitly.
       for (const row of sessionCwds) {
         const name = workspaceNameOf(row.cwd, await canonicalPath(root))
         if (name !== undefined && bindings[name] === undefined) {

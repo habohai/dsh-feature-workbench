@@ -428,9 +428,10 @@ export async function handleSettingsRequest(
       const name = workspaceNameOf(dir, canonicalRoot)
       if (name === undefined) throw new Error('目标不在任何 Workspace 目录内')
       if (agent === undefined || agent.session.id === undefined) {
-        // The target Session is not running: record the assignment and let the
-        // next panel read apply its cwd when it appears. A live previous owner is
-        // unbound first so exclusivity still holds.
+        // The target Session is not running: record the assignment only. Its cwd
+        // is never changed from here — that would inject a working-directory
+        // notice into a Session the user is not looking at. A live previous owner
+        // is unbound first so exclusivity still holds.
         await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
         await bindInLedger(canonicalRoot, name, wanted, { source: 'assign', pending: true })
         writeJson(res, { ok: true, value: { sessionId: wanted, cwd: '', pending: true } })

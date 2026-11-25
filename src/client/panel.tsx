@@ -702,7 +702,7 @@ function FeatureCard(props: {
                     setAssignOpen(false)
                     setAssignValue('')
                     if (result !== undefined && result.pending === true) {
-                      setAssignDone('已记录：该会话下次打开时会自动切换到这个 Workspace')
+                      setAssignDone('已记录：该会话下次打开后，在工作台里点「切换到这个 Workspace」即可进入')
                     }
                   } catch (reason) {
                     const message = reason instanceof Error ? reason.message : String(reason)

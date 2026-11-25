@@ -1280,7 +1280,7 @@ describe('plugin-owned binding ledger', () => {
 })
 
 describe('pending assignment to a closed Session', () => {
-  test('records the binding and applies it when that Session appears', { timeout: 60_000 }, async () => {
+  test('records the binding while that Session is closed', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-pending-'))
