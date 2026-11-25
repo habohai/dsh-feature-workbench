@@ -453,6 +453,7 @@ function FeatureCard(props: {
   onOpen: (workspace: PanelWorkspace, doc: PanelDoc) => void
   onBind?: (path: string) => void
   onAdd?: () => void
+  onAddReference?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
   /** Sessions available for the assign picker (management tab only). */
@@ -476,7 +477,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -622,14 +623,24 @@ function FeatureCard(props: {
                 {activate.label}
               </button>
             )}
+            {onAddReference !== undefined && (
+              <button
+                type="button"
+                title="添加只读参考仓库（与添加仓库同一个表单，开发仓库在上、参考仓库在下）"
+                onClick={() => onAddReference()}
+                style={ghostButton()}
+              >
+                添加参考仓库
+              </button>
+            )}
             {onAdd !== undefined && (
               <button
                 type="button"
-                title="给这个 Workspace 添加开发仓库（Git worktree）或只读参考仓库"
+                title="给这个 Workspace 添加开发仓库（Git worktree）"
                 onClick={() => onAdd()}
                 style={ghostButton()}
               >
-                添加仓库/参考仓库
+                添加仓库
               </button>
             )}
             {onAssignSession !== undefined && workspace.owner === undefined && (
@@ -2437,6 +2448,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   : (ownedHere ? { label: '激活这个 Workspace', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)}
                 onOpen={(row, doc) => void openDoc(row, doc)}
                 onAdd={() => addWorktree(workspace)}
+                onAddReference={() => addWorktree(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
@@ -2476,6 +2488,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
                   onAdd={() => addWorktree(workspace)}
+                onAddReference={() => addWorktree(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
