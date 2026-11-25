@@ -409,11 +409,40 @@ export async function workspaceOwnerMap(
     if (!(await isWorkspaceDirectory(workspaceDir))) continue
     owners[workspaceDir] = sessionId
   }
+  // Persisted Sessions record where they were working; a closed Session whose
+  // cwd is inside a Workspace is still its owner for display purposes.
+  try {
+    const query = typeof ctx.get === 'function'
+      ? ctx.get('sessionQuery') as {
+        listSessions?: () => Promise<Array<{ header?: { id?: string, cwd?: string, origin?: string } }>>
+      } | undefined
+      : undefined
+    for (const record of await query?.listSessions?.() ?? []) {
+      const id = record.header?.id ?? ''
+      const cwd = record.header?.cwd ?? ''
+      if (id === '' || cwd === '' || record.header?.origin === 'subagent') continue
+      const canonicalCwd = await canonicalPath(cwd)
+      if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
+      const name = canonicalCwd.slice(canonicalRoot.length + 1).split(sep)[0] ?? ''
+      if (name === '') continue
+      const workspaceDir = join(canonicalRoot, name)
+      if (!(await isWorkspaceDirectory(workspaceDir))) continue
+      owners[workspaceDir] ??= id
+    }
+  } catch {
+    // The query service is optional; live cwd and the cache still work.
+  }
   const store = await readStore()
+  // Bindings are durable ownership: a closed Session keeps its Workspaces until
+  // it releases them, so the panel can always name the owner.
   for (const [sessionId, record] of Object.entries(store.sessions)) {
-    if (!live.has(sessionId)) continue
     for (const entry of record.entries) {
       if (!entry.path.startsWith(canonicalRoot)) continue
+      try {
+        if (!(await isDirectory(entry.path))) continue
+      } catch {
+        continue
+      }
       owners[entry.path] ??= sessionId
     }
   }

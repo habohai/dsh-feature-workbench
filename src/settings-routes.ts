@@ -315,37 +315,35 @@ export async function handleSettingsRequest(
       // the Session header, so they are read in one batch.
       const root = await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? '')
       const agents = optionalService(() => ctx.agents)
-      // Only Sessions that are running in this Host: archived history cannot take
-      // a working directory, so listing it would offer actions that always fail.
-      const live = (agents?.list() ?? [])
-        .map(agent => {
-          let cwd = ''
-          try {
-            cwd = ctx.workingDirectory.get(agent.session)
-          } catch {
-            cwd = ''
-          }
-          return { id: agent.session.id ?? '', cwd }
-        })
-        .filter(row => row.id !== '')
-      const titles = (await resolveSessionTitles(ctx, live.map(row => row.id))).titles
+      const liveRows = (agents?.list() ?? []).map(agent => {
+        let cwd = ''
+        try {
+          cwd = ctx.workingDirectory.get(agent.session)
+        } catch {
+          cwd = ''
+        }
+        return { id: agent.session.id ?? '', cwd }
+      }).filter(row => row.id !== '')
       const owners = await workspaceOwnerMap(ctx, root)
       const ownersBySession: Record<string, string[]> = {}
       for (const [path, owner] of Object.entries(owners)) {
         ownersBySession[owner] = [...(ownersBySession[owner] ?? []), path]
       }
-      writeJson(res, {
-        ok: true,
-        value: {
-          sessions: live.map(row => ({
-            id: row.id,
-            ...(titles[row.id] === undefined ? {} : { title: titles[row.id] }),
-            cwd: row.cwd,
-            live: true,
-            workspaces: ownersBySession[row.id] ?? [],
-          })),
-        },
+      // Running Sessions plus the closed ones that still own a Workspace: both
+      // are meaningful in the picker, and only the running ones can be bound.
+      const ids = [...new Set([...liveRows.map(row => row.id), ...Object.keys(ownersBySession)])]
+      const titles = (await resolveSessionTitles(ctx, ids)).titles
+      const sessions = ids.slice(0, 80).map(id => {
+        const row = liveRows.find(candidate => candidate.id === id)
+        return {
+          id,
+          ...(titles[id] === undefined ? {} : { title: titles[id] }),
+          cwd: row?.cwd ?? '',
+          live: row !== undefined,
+          workspaces: ownersBySession[id] ?? [],
+        }
       })
+      writeJson(res, { ok: true, value: { sessions } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/assign`) {

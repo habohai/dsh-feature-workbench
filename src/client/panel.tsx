@@ -404,7 +404,7 @@ function FeatureCard(props: {
   pulls?: PanelFeaturePulls
   badge?: string
   onOpen: (workspace: PanelWorkspace, doc: PanelDoc) => void
-  onBind: (path: string) => void
+  onBind?: (path: string) => void
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
@@ -2033,10 +2033,8 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   pulls={pullsOf(workspace)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
-                  onBind={path => void bind(path, workspace.name)}
                   onAdd={() => addWorktree(workspace)}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
-                  onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
                   sessions={mode === 'admin' ? liveSessions : undefined}
                   onAssignSession={async (targetSessionId, takeover) => {
                     await assignWorkspace(workspace.dir, targetSessionId, takeover, sessionId)
