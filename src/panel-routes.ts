@@ -37,7 +37,8 @@ async function pluginVersion(): Promise<string> {
   return cachedVersion
 }
 import { boundWorkspaceOf } from './bound.js'
-import { workspaceOwnerMap } from './bindings.js'
+import { workspaceNameOf } from './ledger.js'
+import { bindingsOf, bindInLedger, forgetInLedger } from './ledger.js'
 
 /** Prefix of every route this bundle serves. */
 export const PANEL_API_PATH = '/workspace/api'
@@ -373,19 +374,33 @@ export async function handlePanelRequest(
           .map(row => row.id)
           .filter(id => id !== '')
       }
-      const owners = await workspaceOwnerMap(ctx, root)
+      // The ledger is the authority; live cwd only fills bindings it lacks.
+      const bindings = await bindingsOf(root)
+      for (const row of sessionCwds) {
+        const name = workspaceNameOf(row.cwd, await canonicalPath(root))
+        if (name !== undefined && bindings[name] === undefined) {
+          await bindInLedger(root, name, row.id, { source: 'cwd' })
+          bindings[name] = { owner: row.id, boundAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'cwd' }
+        }
+      }
+      for (const name of Object.keys(bindings)) {
+        if (!snapshot.workspaces.some(workspace => workspace.name === name)) {
+          await forgetInLedger(root, name)
+          delete bindings[name]
+        }
+      }
       const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
         const sessions = await sessionsIn(workspace.dir)
         const repos = await Promise.all(workspace.repos.map(async (repo) => {
           const inside = await sessionsIn(repo.path)
           return inside.length === 0 ? repo : { ...repo, sessions: inside }
         }))
-        const owner = owners[workspace.dir]
+        const binding = bindings[workspace.name]
         return {
           ...workspace,
           repos,
           ...(sessions.length === 0 ? {} : { sessions }),
-          ...(owner === undefined ? {} : { owner }),
+          ...(binding === undefined ? {} : { owner: binding.owner }),
         }
       }))
       const liveIds = [...new Set([
@@ -397,6 +412,10 @@ export async function handlePanelRequest(
         ]),
       ])]
       const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
+      for (const [name, binding] of Object.entries(bindings)) {
+        if (binding.ownerTitle === undefined || sessionTitles[binding.owner] !== undefined) continue
+        if (snapshot.workspaces.some(workspace => workspace.name === name)) sessionTitles[binding.owner] = binding.ownerTitle
+      }
       writeJson(res, {
         ok: true,
         value: {

@@ -6,7 +6,8 @@
  */
 
 import { normalizeConfig } from './config.js'
-import { migrateBindings } from './bindings.js'
+import { migrateBindings, rememberedBySession } from './bindings.js'
+import { importLegacyBindings, pruneLedger } from './ledger.js'
 import type { WorkbenchContext } from './dsh.js'
 import { registerWorkbenchRoutes } from './routes.js'
 import { registerSettingsRoutes } from './settings-routes.js'

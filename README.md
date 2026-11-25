@@ -126,6 +126,35 @@ Workbench（本插件）
 
 仍保留 `feature` 字样的只有产品标识（包名/配置行）、旧索引 `FEATURE.md`（读取旧目录）和旧缓存字段（读兼容）。
 
+## 绑定账本与缓存
+
+**归属以插件自己的账本为准**（`~/.dsh/dsh-feature-workbench/bindings.json`），按项目根目录隔离：
+
+```json
+{
+  "version": 2,
+  "projects": {
+    "/Users/…/ai-platform": {
+      "workspaces": {
+        "feat-dcu-mlu-monitor": {
+          "owner": "session-ee9d164a…",
+          "ownerTitle": "飞书·生产DCU/MLU算力池监控支持",
+          "source": "assign"
+        }
+      },
+      "sessions": { "session-ee9d164a…": { "title": "…", "lastSeenAt": "…" } }
+    }
+  }
+}
+```
+
+- **写**：建/绑/切换/接管/解绑/迁移都先写账本，再改 cwd；写失败不改 cwd；
+- **读**：面板归属只读账本，`ownerTitle` 保证会话关闭后也有名字；
+- **对账**：打开面板时，活会话 cwd 落在 Workspace 里而账本没记录，会补记（`source: cwd`）；目录已删除的绑定会被清理；
+- **DSH 投影只做补充**：`session_projcache` 用来刷新标题和对账，不再是归属依据，DSH 升级不会丢绑定；
+- `sessions.json` 降级为「最近使用」快捷列表，删掉它不会改变归属；
+- 启动时会把旧缓存里的条目一次性导入账本。
+
 ## 绑定与缓存
 
 - 绑定的**权威**是 Session 的工作目录：cwd 在 `<Workspace>` 内即绑定它，切换就是改 cwd；

@@ -28,6 +28,7 @@ import {
 } from './git.js'
 import { branchForFeature, workspacePath, requireWorkspaceName, requireRepositoryName } from './layout.js'
 import { mapLimit } from './async.js'
+import { bindInLedger } from './ledger.js'
 
 /** Upper bound on repositories per workspace request. */
 const MAX_REPOS = 20
@@ -458,6 +459,8 @@ export async function createFeature(
       warnings.push(`cannot enter ${enterName}: no usable worktree in this workspace`)
     } else if (exec.agent !== undefined) {
       entered = await ctx.workingDirectory.set(exec.agent, row.path, exec.signal)
+      const sessionId = exec.agent.session.id ?? ''
+      if (sessionId !== '') await bindInLedger(root, workspace, sessionId, { source: 'create' })
     } else {
       warnings.push(`cannot enter ${enterName}: this call has no agent Session`)
     }

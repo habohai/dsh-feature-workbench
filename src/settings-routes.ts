@@ -26,6 +26,7 @@ import {
   writeConfigSnapshot,
 } from './settings-store.js'
 import { collectPulls } from './pulls.js'
+import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
 
 /** Prefix of the routes that need the configuration editor and credentials. */
 export const SETTINGS_API_PATH = '/workspace/settings-api'
@@ -85,6 +86,26 @@ async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: strin
 }
 
 /**
+ * Record a binding in the plugin ledger after a cwd change.
+ * @param root - canonical project root.
+ * @param target - directory the Session now sits in.
+ * @param sessionId - owning Session.
+ * @param source - provenance label.
+ */
+async function rememberInLedger(
+  root: string,
+  target: string,
+  sessionId: string,
+  source: 'bind' | 'assign' | 'switch' | 'create' | 'adopt',
+): Promise<void> {
+  if (sessionId === '') return
+  const canonicalRoot = await canonicalPath(root)
+  const name = workspaceNameOf(await canonicalPath(target), canonicalRoot)
+  if (name === undefined) return
+  await bindInLedger(canonicalRoot, name, sessionId, { source })
+}
+
+/**
  * Refuse to take a directory that live Sessions are working in, unless the
  * caller explicitly takes it over; a takeover unbinds those Sessions to the
  * project root first.
@@ -101,10 +122,19 @@ async function claimDirectory(
   sessionIds: readonly string[],
   takeover: boolean,
 ): Promise<void> {
-  // Ownership is exclusive: a Workspace belongs to at most one Session at a
-  // time, whether that Session sits in it or only remembers it.
-  const others = (await workspaceOwners(ctx, root, target))
-    .filter(row => row.sessionId !== '' && !sessionIds.includes(row.sessionId))
+  // Ownership is exclusive and the ledger is authoritative; live Sessions whose
+  // cwd points here are reconciled rather than trusted on their own.
+  const canonicalRoot = await canonicalPath(root)
+  const name = workspaceNameOf(target, canonicalRoot)
+  const others: Array<{ sessionId: string, cwd: string }> = []
+  if (name !== undefined) {
+    const binding = (await bindingsOf(canonicalRoot))[name]
+    if (binding !== undefined && !sessionIds.includes(binding.owner)) others.push({ sessionId: binding.owner, cwd: '' })
+  }
+  for (const row of await sessionsUsing(ctx, root, target)) {
+    if (row.sessionId === '' || sessionIds.includes(row.sessionId)) continue
+    if (!others.some(other => other.sessionId === row.sessionId)) others.push(row)
+  }
   if (others.length === 0) return
   if (!takeover) {
     throw new Error(
@@ -112,7 +142,8 @@ async function claimDirectory(
       + '确认要接管请传 takeover: true，它们会先被解绑回项目根目录',
     )
   }
-  for (const owner of others) await forgetWorktree(owner.sessionId, target)
+  if (name !== undefined) await releaseInLedger(canonicalRoot, name)
+  for (const owner of others) if (owner.cwd !== '') await forgetWorktree(owner.sessionId, target)
   await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
 }
 
@@ -221,6 +252,7 @@ export async function handleSettingsRequest(
         if (row !== undefined) {
           result.entered = await ctx.workingDirectory.set(agent, row.path, exec.signal)
           await rememberPath(ctx, sessionId, root, await canonicalPath(row.path))
+          await rememberInLedger(root, result.entered, agent.session.id ?? sessionId, 'create')
         }
       }
       writeJson(res, { ok: true, value: result })
@@ -246,6 +278,7 @@ export async function handleSettingsRequest(
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       await rememberPath(ctx, sessionId, canonicalRoot, await canonicalPath(cwd))
+      await rememberInLedger(canonicalRoot, cwd, agent.session.id ?? sessionId, 'bind')
       writeJson(res, {
         ok: true,
         value: {
@@ -314,6 +347,7 @@ export async function handleSettingsRequest(
       // Live Sessions with human titles, for the assign picker. Titles are not in
       // the Session header, so they are read in one batch.
       const root = await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? '')
+      const canonicalRoot = await canonicalPath(root)
       const agents = optionalService(() => ctx.agents)
       const liveRows = (agents?.list() ?? []).map(agent => {
         let cwd = ''
@@ -324,23 +358,40 @@ export async function handleSettingsRequest(
         }
         return { id: agent.session.id ?? '', cwd }
       }).filter(row => row.id !== '')
-      const owners = await workspaceOwnerMap(ctx, root)
-      const ownersBySession: Record<string, string[]> = {}
-      for (const [path, owner] of Object.entries(owners)) {
-        ownersBySession[owner] = [...(ownersBySession[owner] ?? []), path]
+      const bindings = await bindingsOf(canonicalRoot)
+      const meta = await sessionsOf(canonicalRoot)
+      const workspacesBySession: Record<string, string[]> = {}
+      for (const [name, binding] of Object.entries(bindings)) {
+        const absolute = join(canonicalRoot, name)
+        workspacesBySession[binding.owner] = [...(workspacesBySession[binding.owner] ?? []), absolute]
       }
-      // Running Sessions plus the closed ones that still own a Workspace: both
-      // are meaningful in the picker, and only the running ones can be bound.
-      const ids = [...new Set([...liveRows.map(row => row.id), ...Object.keys(ownersBySession)])]
-      const titles = (await resolveSessionTitles(ctx, ids)).titles
+      // A live cwd inside a Workspace is treated as its binding for display even
+      // before the next reconciliation writes it to the ledger.
+      for (const row of liveRows) {
+        if (row.cwd === '') continue
+        const name = workspaceNameOf(await canonicalPath(row.cwd), canonicalRoot)
+        if (name === undefined) continue
+        const absolute = join(canonicalRoot, name)
+        const owned = workspacesBySession[row.id] ?? []
+        if (!owned.includes(absolute)) workspacesBySession[row.id] = [...owned, absolute]
+      }
+      // Running Sessions plus every Session that owns a Workspace (or is known
+      // from the ledger), so closed owners still appear with their name.
+      const ids = [...new Set([
+        ...liveRows.map(row => row.id),
+        ...Object.keys(workspacesBySession),
+        ...Object.keys(meta),
+      ])]
+      const resolved = (await resolveSessionTitles(ctx, ids)).titles
       const sessions = ids.slice(0, 80).map(id => {
         const row = liveRows.find(candidate => candidate.id === id)
+        const title = meta[id]?.title ?? resolved[id]
         return {
           id,
-          ...(titles[id] === undefined ? {} : { title: titles[id] }),
-          cwd: row?.cwd ?? '',
+          ...(title === undefined ? {} : { title }),
+          cwd: row?.cwd ?? meta[id]?.cwd ?? '',
           live: row !== undefined,
-          workspaces: ownersBySession[id] ?? [],
+          workspaces: workspacesBySession[id] ?? [],
         }
       })
       writeJson(res, { ok: true, value: { sessions } })
@@ -363,6 +414,7 @@ export async function handleSettingsRequest(
       await claimDirectory(ctx, root, dir, [targetId], body.takeover === true)
       const cwd = await ctx.workingDirectory.set(agent, dir, AbortSignal.timeout(10_000))
       await rememberPath(ctx, targetId, root, await canonicalPath(cwd))
+      await rememberInLedger(root, cwd, targetId, 'assign')
       writeJson(res, { ok: true, value: { sessionId: targetId, cwd } })
       return true
     }
@@ -377,6 +429,9 @@ export async function handleSettingsRequest(
       const root = await resolveRouteRoot(ctx, settings, typeof body.callerSessionId === 'string' ? body.callerSessionId : '')
       const dir = await resolveFeatureDir(ctx, root, raw)
       // Release whoever owns it, then let the Sessions leave the directory.
+      const canonicalRoot = await canonicalPath(root)
+      const name = workspaceNameOf(dir, canonicalRoot)
+      if (name !== undefined) await releaseInLedger(canonicalRoot, name)
       const owners = await workspaceOwners(ctx, root, dir)
       for (const owner of owners) if (owner.sessionId !== '') await forgetWorktree(owner.sessionId, dir)
       await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
@@ -455,6 +510,7 @@ export async function handleSettingsRequest(
       const previous = await boundWorkspaceOf(ctx, root, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       await rememberPath(ctx, sessionId, root, await canonicalPath(cwd))
+      await rememberInLedger(root, cwd, agent.session.id ?? sessionId, 'switch')
       const active = await boundWorkspaceOf(ctx, root, agent.session)
       writeJson(res, {
         ok: true,
@@ -493,7 +549,15 @@ export async function handleSettingsRequest(
       const root = await resolveRouteRoot(ctx, settings, sessionId)
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法解绑')
-      const cwd = await unbindSession(ctx, await canonicalPath(root), agent, AbortSignal.timeout(10_000))
+      const canonicalRoot = await canonicalPath(root)
+      const previous = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
+      if (previous !== undefined) {
+        const bindings = await bindingsOf(canonicalRoot)
+        if (bindings[previous.workspace]?.owner === (agent.session.id ?? sessionId)) {
+          await releaseInLedger(canonicalRoot, previous.workspace)
+        }
+      }
+      const cwd = await unbindSession(ctx, canonicalRoot, agent, AbortSignal.timeout(10_000))
       writeJson(res, { ok: true, value: { cwd } })
       return true
     }

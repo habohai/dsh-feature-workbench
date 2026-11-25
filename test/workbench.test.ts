@@ -1148,21 +1148,19 @@ describe('taking over a worktree another Session uses', () => {
       assert.equal(built.sessionCwd('session-under-test'), workspaceDir)
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
 
-      // Exclusivity also covers a Workspace another live Session only remembers.
-      await rememberWorktree('session-other', root, { path: workspaceDir, workspace: 'feat-shared', slot: '', branch: '' })
-      assert.deepEqual((await listRemembered('session-other', root)).map(entry => entry.workspace), ['feat-shared'])
+      // The ledger is the authority: the Session that owns it can be taken over,
+      // and the previous owner is released.
       const blocked = fakeResponse()
-      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: workspaceDir }), blocked.res)
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-other', { path: workspaceDir }), blocked.res)
       const blockedPayload = JSON.parse(blocked.read()) as { ok: boolean, error: string }
       assert.equal(blockedPayload.ok, false)
       assert.match(blockedPayload.error, /正被 1 个会话绑定/u)
       const transfer = fakeResponse()
-      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', {
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-other', {
         path: workspaceDir,
         takeover: true,
       }), transfer.res)
       assert.equal((JSON.parse(transfer.read()) as { ok: boolean }).ok, true, transfer.read().slice(0, 300))
-      assert.deepEqual(await listRemembered('session-other', root), [])
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
@@ -1225,6 +1223,46 @@ describe('assigning a Workspace to a Session', () => {
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listedCwd.res)
       const cwdRows = (JSON.parse(listedCwd.read()) as { value: { sessions: Array<{ id: string, workspaces?: string[] }> } }).value.sessions
       assert.deepEqual(cwdRows.find(row => row.id === 'session-cwd')?.workspaces, [workspaceDir])
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('plugin-owned binding ledger', () => {
+  test('keeps ownership after the legacy cache is deleted', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-ledger-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {}, [{ id: 'session-other', cwd: root }])
+      await call(built, 'workspace_create', { workspace: 'feat-ledger', repos: [{ name: 'taichu-info' }] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'feat-ledger'))
+      const settings = normalizeConfig({})
+      const assigned = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-other',
+        callerSessionId: 'session-under-test',
+      }), assigned.res)
+      assert.equal((JSON.parse(assigned.read()) as { ok: boolean }).ok, true)
+      const ledger = JSON.parse(await readFile(join(cache, 'bindings.json'), 'utf8')) as {
+        projects: Record<string, { workspaces: Record<string, { owner: string }> }>
+      }
+      assert.equal(ledger.projects[await canonicalPath(root)]?.workspaces['feat-ledger']?.owner, 'session-other')
+
+      // The old cache is only a shortcut now: deleting it must not free the owner.
+      await rm(bindingsFile(), { force: true })
+      const listed = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listed.res)
+      const rows = (JSON.parse(listed.read()) as { value: { sessions: Array<{ id: string, workspaces?: string[] }> } }).value.sessions
+      assert.deepEqual(rows.find(row => row.id === 'session-other')?.workspaces, [workspaceDir])
+
+      const refused = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-under-test', { path: workspaceDir }), refused.res)
+      assert.equal((JSON.parse(refused.read()) as { ok: boolean }).ok, false)
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }

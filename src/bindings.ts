@@ -493,3 +493,21 @@ export async function moveSessionsOut(
   }
   return moved
 }
+
+
+/**
+ * Every remembered Workspace per Session, for the one-time ledger import.
+ * @returns session id → project root and Workspace names.
+ */
+export async function rememberedBySession(): Promise<Record<string, { projectRoot: string, workspaces: string[] }>> {
+  const store = await readStore()
+  const rows: Record<string, { projectRoot: string, workspaces: string[] }> = {}
+  for (const [sessionId, record] of Object.entries(store.sessions)) {
+    const workspaces = [...new Set(record.entries
+      .map(entry => entry.workspace)
+      .filter(name => name !== '' && !name.includes('/')))]
+    if (workspaces.length === 0) continue
+    rows[sessionId] = { projectRoot: record.projectRoot, workspaces }
+  }
+  return rows
+}
