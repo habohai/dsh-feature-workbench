@@ -470,14 +470,13 @@ function FeatureCard(props: {
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
   onRemoveReference?: (slot: string) => void
-  onAddReference?: () => void
   /** Inline warning shown above the card body (ownership mismatch). */
   warning?: string
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onAddReference, onRefreshRelease, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -626,11 +625,11 @@ function FeatureCard(props: {
             {onAdd !== undefined && (
               <button
                 type="button"
-                title="给这个 Workspace 添加仓库或契约仓 slot"
+                title="给这个 Workspace 添加开发仓库（Git worktree）或只读参考仓库"
                 onClick={() => onAdd()}
                 style={ghostButton()}
               >
-                添加仓库
+                添加仓库/参考仓库
               </button>
             )}
             {onAssignSession !== undefined && workspace.owner === undefined && (
@@ -832,11 +831,6 @@ function FeatureCard(props: {
                 ))}
               </div>
             </>
-          )}
-          {onAddReference !== undefined && (
-            <div style={{ padding: '2px 6px 4px 14px' }}>
-              <button type="button" style={ghostButton()} onClick={() => onAddReference()}>＋ 添加参考仓库</button>
-            </div>
           )}
           {hasDocs && (
             <>
@@ -1311,6 +1305,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     }),
   ]
   const total = entries.length
+  const validRefs = refDrafts.filter(draft =>
+    draft.branch.trim() !== '' && (draft.source.trim() !== '' || draft.name.trim() !== ''))
   const duplicateNames = new Set(
     (repos ?? []).map(repo => repo.name).filter((name, index, all) => all.indexOf(name) !== index),
   )
@@ -1320,8 +1316,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
       setError('先填需求名，例如 feat-dcu-mlu')
       return
     }
-    if (total === 0 && adding) {
-      setError('添加仓库时至少选一个仓库')
+    if (total === 0 && adding && validRefs.length === 0) {
+      setError('添加时至少选择一个开发仓库，或填写一个参考仓库')
       return
     }
     setBusy(true)
@@ -1338,10 +1334,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           ...(releases[entry.key] === true ? { release: true } : {}),
           ...(integrations[entry.key] === undefined || integrations[entry.key] === '' ? {} : { integrationBranch: integrations[entry.key] }),
         })),
-        ...(refDrafts.some(draft => draft.branch.trim() !== '') ? {
-          refs: refDrafts
-            .filter(draft => draft.branch.trim() !== '' && (draft.source.trim() !== '' || draft.name.trim() !== ''))
-            .map(draft => ({
+        ...(validRefs.length > 0 ? {
+          refs: validRefs.map(draft => ({
               ...(draft.source.trim() === '' ? {} : { source: draft.source.trim() }),
               ...(draft.name.trim() === '' ? {} : { name: draft.name.trim() }),
               ...(draft.slot.trim() === '' ? {} : { slot: draft.slot.trim() }),
@@ -1466,8 +1460,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
       <div style={CONTENT}>
         <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 10 }}>
           {adding
-            ? '勾选要加进来的仓库 → 在「已选」里选分支 → 添加。只往这个 Workspace 里加工作树，已有仓库、分支和文档都不动。'
-            : '勾选仓库 → 在「已选」里选分支 → 创建。一个需求一个目录，每个仓库进去后各自建工作树。'}
+            ? '勾选要加进来的开发仓库 → 在「已选」里选分支 → 添加；只想加参考仓库时跳过勾选，直接填下面的参考仓库。已有仓库、分支和文档都不动。'
+            : '勾选开发仓库 → 在「已选」里选分支 → 创建；下面的参考仓库可选。一个需求一个目录，每个仓库进去后各自建工作树。'}
         </div>
 
         <FormLabel text="需求名" hint={adding ? '这个 Workspace 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
@@ -1533,7 +1527,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         </div>
 
         <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 6px' }}>
-          2. 已选 {total === 0 ? (adding ? '（还没有选）' : '（可不选：只建 docs 与索引，开发时再加仓库）') : `· ${total}`}
+          2. 已选 {total === 0 ? (adding ? '（还没有选；也可以只加参考仓库）' : '（可不选：只建 docs 与索引，开发时再加仓库）') : `· ${total}`}
         </div>
         {total === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.7 }}>
@@ -1761,14 +1755,16 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         )}
         <button
           type="button"
-          style={primaryButton(busy || (adding && total === 0))}
-          disabled={busy || (adding && total === 0)}
+          style={primaryButton(busy || (adding && total === 0 && validRefs.length === 0))}
+          disabled={busy || (adding && total === 0 && validRefs.length === 0)}
           onClick={() => void submit()}
         >
           {busy
             ? '处理中…'
             : total === 0
-              ? (adding ? '先勾选仓库' : '仅创建 Workspace（不含仓库）')
+              ? (adding
+                ? (validRefs.length > 0 ? '仅添加参考仓库' : '先勾选仓库或填写参考仓库')
+                : '仅创建 Workspace（不含仓库）')
               : adding
                 ? `添加到 ${initialFeature}（${total}）`
                 : `创建（${total} 个 worktree）`}
@@ -1813,12 +1809,6 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [branchChoices, setBranchChoices] = useState<BranchChoices>()
   const [branchValue, setBranchValue] = useState('')
   const [branchError, setBranchError] = useState<string>()
-  const [referenceEdit, setReferenceEdit] = useState<PanelWorkspace>()
-  const [refSource, setRefSource] = useState('')
-  const [refName, setRefName] = useState('')
-  const [refSlot, setRefSlot] = useState('')
-  const [refBranch, setRefBranch] = useState('')
-  const [refError, setRefError] = useState<string>()
   const boundName = snapshot?.boundWorkspace ?? ''
   // Usage and ownership change in other Sessions; the lightweight /sessions
   // poll supplies fresher values than the Git scan, so overlay them here.
@@ -2025,30 +2015,6 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [sessionId, load])
-
-  const submitReference = useCallback(async (): Promise<void> => {
-    if (referenceEdit === undefined) return
-    setRefError(undefined)
-    try {
-      await referenceAction({
-        action: 'add',
-        workspace: referenceEdit.name,
-        ...(refSource.trim() === '' ? {} : { source: refSource.trim() }),
-        ...(refName.trim() === '' ? {} : { name: refName.trim() }),
-        ...(refSlot.trim() === '' ? {} : { slot: refSlot.trim() }),
-        branch: refBranch.trim(),
-        sessionId,
-      })
-      setReferenceEdit(undefined)
-      setRefSource('')
-      setRefName('')
-      setRefSlot('')
-      setRefBranch('')
-      await load(true)
-    } catch (reason) {
-      setRefError(reason instanceof Error ? reason.message : String(reason))
-    }
-  }, [referenceEdit, refSource, refName, refSlot, refBranch, sessionId, load])
 
   const leaveHere = useCallback(async (): Promise<void> => {
     setError(undefined)
@@ -2356,32 +2322,6 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     )
   }
 
-  if (referenceEdit !== undefined) {
-    return (
-      <div style={PANEL}>
-        <div style={HEADER}>
-          <strong style={{ flex: '1 1 auto' }}>添加参考仓库 · {referenceEdit.name}</strong>
-          <button type="button" style={buttonStyle()} onClick={() => setReferenceEdit(undefined)}>取消</button>
-        </div>
-        <div style={CONTENT}>
-          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            参考仓库只用于读代码：固定一个已有分支，**不创建分支**，不参与 PR 和发布。放在 <code style={{ fontFamily: MONO }}>{referenceEdit.name}/refs/&lt;目录名&gt;</code>。
-          </div>
-          {refError !== undefined && <div style={{ color: TOKEN.danger, fontSize: 11, marginBottom: 6 }}>{refError}</div>}
-          <div style={{ display: 'grid', gap: 6 }}>
-            <input style={INPUT} placeholder="来源：本地路径或 Git URL（如 /Users/me/code/other-repo）" value={refSource} onChange={event => setRefSource(event.target.value)} />
-            <input style={INPUT} placeholder="仓库名（可留空，从来源推断）" value={refName} onChange={event => setRefName(event.target.value)} />
-            <input style={INPUT} placeholder="目录名（可留空，默认用仓库名）" value={refSlot} onChange={event => setRefSlot(event.target.value)} />
-            <input style={INPUT} placeholder="分支名（必须已存在，不会被创建）" value={refBranch} onChange={event => setRefBranch(event.target.value)} />
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" style={primaryButton(refBranch.trim() === '' || (refSource.trim() === '' && refName.trim() === ''))} disabled={refBranch.trim() === '' || (refSource.trim() === '' && refName.trim() === '')} onClick={() => void submitReference()}>添加</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
   if (view !== undefined) {
     return <DocumentView workspace={view.workspace} doc={view.doc} onBack={() => setView(undefined)} />
   }
@@ -2500,7 +2440,6 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
-                onAddReference={() => { setReferenceEdit(workspace); setRefError(undefined) }}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                 onRelease={ownedHere ? () => releaseHere(workspace) : undefined}
@@ -2540,7 +2479,6 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
-                onAddReference={() => { setReferenceEdit(workspace); setRefError(undefined) }}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   sessions={mode === 'admin' ? liveSessions : undefined}

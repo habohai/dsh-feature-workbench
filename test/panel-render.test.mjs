@@ -157,7 +157,7 @@ test('the panel renders and opens the create form', async () => {
     backButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
 
-    const addButton = [...container.querySelectorAll('button')].find(button => button.textContent === '添加仓库')
+    const addButton = [...container.querySelectorAll('button')].find(button => button.textContent === '添加仓库/参考仓库')
     assert.ok(addButton !== undefined)
     addButton.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
