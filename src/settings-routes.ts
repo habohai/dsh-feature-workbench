@@ -138,9 +138,10 @@ async function claimDirectory(
   }
   if (others.length === 0) return
   if (!takeover) {
+    const owners = others.map(row => row.sessionId).join('、')
     throw new Error(
-      `这个目录正被 ${others.length} 个会话绑定：${others.map(row => row.sessionId).join('、')}；`
-      + '确认要接管请传 takeover: true，它们会先被解绑回项目根目录',
+      `这个 Workspace 正被 ${others.length} 个会话绑定（${owners}）；`
+      + '确认接管后原会话会先解绑回项目根目录，再绑定到本会话',
     )
   }
   if (name !== undefined) await releaseInLedger(canonicalRoot, name)

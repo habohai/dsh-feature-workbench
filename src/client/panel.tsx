@@ -1655,7 +1655,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [creatingFeature, setCreatingFeature] = useState<string>()
   const [bindings, setBindings] = useState<BindingsSnapshot | undefined>(cachedBindings?.value)
   const [picking, setPicking] = useState(false)
-  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[] }>()
+  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
   const boundName = snapshot?.boundWorkspace ?? ''
   // Usage and ownership change in other Sessions; the lightweight /sessions
@@ -1826,7 +1826,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     try {
       const occupancy = await fetchOccupancy(sessionId, path)
       if (occupancy.sessions.length > 0) {
-        setClaiming({ path, workspace, sessions: occupancy.sessions })
+        setClaiming({ path, workspace, sessions: occupancy.sessions, mode: 'bind' })
         return
       }
       await doBind(path, false)
@@ -1867,17 +1867,39 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId, load])
 
-  const switchTo = useCallback(async (path: string): Promise<void> => {
+  const doSwitch = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
     try {
-      await switchWorktree(sessionId, path)
+      await switchWorktree(sessionId, path, takeover ? { takeover: true } : {})
+      setClaiming(undefined)
       await load(true)
       await loadPulls(true)
       await loadBindings()
+      await loadSessions()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, load, loadPulls, loadBindings])
+  }, [sessionId, load, loadPulls, loadBindings, loadSessions])
+
+  const switchTo = useCallback(async (path: string): Promise<void> => {
+    setError(undefined)
+    try {
+      const occupancy = await fetchOccupancy(sessionId, path)
+      if (occupancy.sessions.length > 0) {
+        const owner = workspaces.find(workspace => path === workspace.dir || path.startsWith(`${workspace.dir}/`))
+        setClaiming({
+          path,
+          workspace: owner?.name ?? path.split('/').filter(Boolean).at(-1) ?? path,
+          sessions: occupancy.sessions,
+          mode: 'switch',
+        })
+        return
+      }
+      await doSwitch(path, false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, workspaces, doSwitch])
 
   const forget = useCallback(async (path: string): Promise<void> => {
     setError(undefined)
@@ -1932,8 +1954,15 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
             再把本会话绑定过来；原会话记住的 Workspace 列表不会丢。
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" style={primaryButton()} onClick={() => void doBind(claiming.path, true)}>
-              解绑它们并绑定到本会话
+            <button
+              type="button"
+              style={primaryButton()}
+              onClick={() => {
+                if (claiming.mode === 'switch') void doSwitch(claiming.path, true)
+                else void doBind(claiming.path, true)
+              }}
+            >
+              {claiming.mode === 'switch' ? '解绑原会话并切换过去' : '解绑它们并绑定到本会话'}
             </button>
             <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
           </div>
@@ -2007,6 +2036,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                             path: workspace.dir,
                             workspace: workspace.name,
                             sessions: [{ sessionId: workspace.owner, cwd: '' }],
+                            mode: 'bind',
                           })
                           return
                         }
