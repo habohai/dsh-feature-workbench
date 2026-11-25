@@ -36,6 +36,7 @@ async function pluginVersion(): Promise<string> {
   return cachedVersion
 }
 import { boundWorkspaceOf } from './bound.js'
+import { workspaceOwnerMap } from './bindings.js'
 
 /** Prefix of every route this bundle serves. */
 export const PANEL_API_PATH = '/workspace/api'
@@ -318,18 +319,29 @@ export async function handlePanelRequest(
           .map(row => row.id)
           .filter(id => id !== '')
       }
+      const owners = await workspaceOwnerMap(ctx, root)
       const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
         const sessions = await sessionsIn(workspace.dir)
         const repos = await Promise.all(workspace.repos.map(async (repo) => {
           const inside = await sessionsIn(repo.path)
           return inside.length === 0 ? repo : { ...repo, sessions: inside }
         }))
-        return { ...workspace, repos, ...(sessions.length === 0 ? {} : { sessions }) }
+        const owner = owners[workspace.dir]
+        return {
+          ...workspace,
+          repos,
+          ...(sessions.length === 0 ? {} : { sessions }),
+          ...(owner === undefined || owner === sessionId ? {} : { owner }),
+        }
       }))
-      const liveIds = [...new Set(workspaces.flatMap(workspace => [
-        ...(workspace.sessions ?? []),
-        ...workspace.repos.flatMap(repo => repo.sessions ?? []),
-      ]))]
+      const liveIds = [...new Set([
+        ...(sessionId === undefined ? [] : [sessionId]),
+        ...workspaces.flatMap(workspace => [
+          ...(workspace.sessions ?? []),
+          ...(workspace.owner === undefined ? [] : [workspace.owner]),
+          ...workspace.repos.flatMap(repo => repo.sessions ?? []),
+        ]),
+      ])]
       const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
       writeJson(res, {
         ok: true,

@@ -1670,7 +1670,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.danger, fontSize: 12, lineHeight: 1.8, marginBottom: 10 }}>
-            这个 Workspace 正被 {claiming.sessions.length} 个会话使用：
+            这个 Workspace 已被 {claiming.sessions.length} 个会话绑定：
             {claiming.sessions.map(row => snapshot?.sessionTitles?.[row.sessionId] ?? row.sessionId).join('、')}。
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>

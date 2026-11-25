@@ -16,7 +16,7 @@ import { canonicalPath, isDirectory } from './git.js'
 import { isInside } from './git.js'
 import { listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
-import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, sessionsUsing } from './bindings.js'
+import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwners, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
 import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
 import {
@@ -98,17 +98,21 @@ async function claimDirectory(
   ctx: WorkbenchContext,
   root: string,
   target: string,
-  sessionId: string,
+  sessionIds: readonly string[],
   takeover: boolean,
 ): Promise<void> {
-  const others = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== '' && row.sessionId !== sessionId)
+  // Ownership is exclusive: a Workspace belongs to at most one Session at a
+  // time, whether that Session sits in it or only remembers it.
+  const others = (await workspaceOwners(ctx, root, target))
+    .filter(row => row.sessionId !== '' && !sessionIds.includes(row.sessionId))
   if (others.length === 0) return
   if (!takeover) {
     throw new Error(
-      `这个目录正被 ${others.length} 个会话使用：${others.map(row => row.sessionId).join('、')}；`
+      `这个目录正被 ${others.length} 个会话绑定：${others.map(row => row.sessionId).join('、')}；`
       + '确认要接管请传 takeover: true，它们会先被解绑回项目根目录',
     )
   }
+  for (const owner of others) await forgetWorktree(owner.sessionId, target)
   await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
 }
 
@@ -234,7 +238,7 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       const canonicalRoot = await canonicalPath(root)
       const target = await resolveFeatureDir(ctx, canonicalRoot, raw)
-      await claimDirectory(ctx, canonicalRoot, target, agent.session.id ?? sessionId, body.takeover === true)
+      await claimDirectory(ctx, canonicalRoot, target, [sessionId, agent.session.id ?? sessionId], body.takeover === true)
       const before = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
@@ -330,7 +334,7 @@ export async function handleSettingsRequest(
       const raw = url.searchParams.get('path') ?? ''
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
-      const sessions = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== sessionId)
+      const sessions = (await workspaceOwners(ctx, root, target)).filter(row => row.sessionId !== sessionId)
       writeJson(res, { ok: true, value: { sessions } })
       return true
     }
@@ -367,7 +371,7 @@ export async function handleSettingsRequest(
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
-      await claimDirectory(ctx, root, target, agent.session.id ?? sessionId, body.takeover === true)
+      await claimDirectory(ctx, root, target, [sessionId, agent.session.id ?? sessionId], body.takeover === true)
       const previous = await boundWorkspaceOf(ctx, root, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       await rememberPath(ctx, sessionId, root, await canonicalPath(cwd))

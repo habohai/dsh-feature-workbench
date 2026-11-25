@@ -342,6 +342,64 @@ export async function sessionsUsing(
 }
 
 /**
+ * Live Sessions that own a Workspace: their cwd is inside it, or it is in their
+ * remembered list. Ownership is exclusive, so callers use this to refuse or
+ * transfer.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param path - Workspace directory.
+ * @returns one row per owning Session, excluding none.
+ */
+export async function workspaceOwners(
+  ctx: WorkbenchContext,
+  root: string,
+  path: string,
+): Promise<Array<{ sessionId: string, cwd: string }>> {
+  const using = await sessionsUsing(ctx, root, path)
+  const canonical = await canonicalPath(path)
+  const canonicalRoot = await canonicalPath(root)
+  const store = await readStore()
+  for (const [sessionId, record] of Object.entries(store.sessions)) {
+    if (sessionId === '' || using.some(row => row.sessionId === sessionId)) continue
+    if (!record.entries.some(entry => entry.path === canonical)) continue
+    using.push({ sessionId, cwd: '' })
+  }
+  // Drop rows whose Workspace is outside this project (defensive).
+  return using.filter(row => row.sessionId !== '' || canonical === canonicalRoot)
+}
+
+/**
+ * Owner Session of every remembered Workspace under one project root.
+ *
+ * Only live Sessions count as owners ("当前"); a remembered entry of a closed
+ * Session does not block another Session from binding.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @returns Workspace directory → owning Session id.
+ */
+export async function workspaceOwnerMap(
+  ctx: WorkbenchContext,
+  root: string,
+): Promise<Record<string, string>> {
+  const live = new Set<string>()
+  for (const agent of ctx.agents?.list() ?? []) {
+    const id = agent.session.id ?? ''
+    if (id !== '') live.add(id)
+  }
+  const canonicalRoot = await canonicalPath(root)
+  const store = await readStore()
+  const owners: Record<string, string> = {}
+  for (const [sessionId, record] of Object.entries(store.sessions)) {
+    if (!live.has(sessionId)) continue
+    for (const entry of record.entries) {
+      if (!entry.path.startsWith(canonicalRoot)) continue
+      owners[entry.path] = sessionId
+    }
+  }
+  return owners
+}
+
+/**
  * Move every live Session whose cwd is inside a path back to the project root.
  * @param ctx - plugin context.
  * @param root - canonical project root.

@@ -1130,7 +1130,7 @@ describe('taking over a worktree another Session uses', () => {
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: worktree }), refused.res)
       const refusal = JSON.parse(refused.read()) as { ok: boolean, error: string }
       assert.equal(refusal.ok, false)
-      assert.match(refusal.error, /正被 1 个会话使用/u)
+      assert.match(refusal.error, /正被 1 个会话绑定/u)
       assert.equal(await canonicalPath(built.sessionCwd('session-under-test') ?? ''), await canonicalPath(root))
 
       const takeover = fakeResponse()
@@ -1143,6 +1143,22 @@ describe('taking over a worktree another Session uses', () => {
       assert.equal(payload.value.cwd, workspaceDir)
       assert.equal(built.sessionCwd('session-under-test'), workspaceDir)
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+
+      // Exclusivity also covers a Workspace another live Session only remembers.
+      await rememberWorktree('session-other', root, { path: workspaceDir, workspace: 'feat-shared', slot: '', branch: '' })
+      assert.deepEqual((await listRemembered('session-other', root)).map(entry => entry.workspace), ['feat-shared'])
+      const blocked = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: workspaceDir }), blocked.res)
+      const blockedPayload = JSON.parse(blocked.read()) as { ok: boolean, error: string }
+      assert.equal(blockedPayload.ok, false)
+      assert.match(blockedPayload.error, /正被 1 个会话绑定/u)
+      const transfer = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', {
+        path: workspaceDir,
+        takeover: true,
+      }), transfer.res)
+      assert.equal((JSON.parse(transfer.read()) as { ok: boolean }).ok, true, transfer.read().slice(0, 300))
+      assert.deepEqual(await listRemembered('session-other', root), [])
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
@@ -1648,6 +1664,7 @@ describe('session bindings cache', () => {
       assert.equal(forced.removed, true)
       await assert.rejects(stat(worktree))
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }

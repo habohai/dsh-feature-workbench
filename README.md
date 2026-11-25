@@ -28,9 +28,10 @@ Workbench（本插件）
 | **Workspace** | `<项目>/<需求>/`，一个需求一个 | **DSH Session**（同一时刻绑定一个） |
 | **git worktree** | `Workspace/<仓库>/`，单仓库的一次检出 | 不绑定，属于 Workspace |
 
-- 一个 Session 同一时刻只绑定一个 Workspace；可以记住多个，切换只改工作目录，不动文件；
-- 一个 Workspace 可以被多个 Session 绑定（协作、交接都靠它）；
-- 绑定别的会话正在用的 Workspace 需要显式确认，确认后先解绑它们再绑定过来。
+- **一个 Session 可以拥有多个 Workspace**：用同一套仓库分支做一个需求的不同部分，或在几个需求之间来回切换；
+- **一个 Workspace 同一时刻只属于一个 Session**：绑定是排他的，别的 Session 要用必须先接管；
+- 接管 = 显式确认后把对方从这个 Workspace 上解绑（它的工作目录回到项目根目录），再接过来；
+- 切换只改工作目录，不动任何文件；一个 Workspace 里已完成的代码和文档都留给下一个接管的 Session。
 
 ## 记忆怎么继承
 
