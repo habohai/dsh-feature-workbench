@@ -16,6 +16,7 @@ import { dirname, join, sep } from 'node:path'
 import type { AgentLiveLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
+import { readSessionProjections } from './session-state.js'
 
 /** How many worktrees one Session remembers (most recent first). */
 export const MAX_REMEMBERED = 10
@@ -408,6 +409,22 @@ export async function workspaceOwnerMap(
     const workspaceDir = join(canonicalRoot, name)
     if (!(await isWorkspaceDirectory(workspaceDir))) continue
     owners[workspaceDir] = sessionId
+  }
+  // Durable projections carry the latest cwd even for closed Sessions.
+  try {
+    const projections = await readSessionProjections()
+    for (const [id, projection] of Object.entries(projections)) {
+      if (projection.cwd === undefined) continue
+      const canonicalCwd = await canonicalPath(projection.cwd)
+      if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
+      const name = canonicalCwd.slice(canonicalRoot.length + 1).split(sep)[0] ?? ''
+      if (name === '') continue
+      const workspaceDir = join(canonicalRoot, name)
+      if (!(await isWorkspaceDirectory(workspaceDir))) continue
+      owners[workspaceDir] ??= id
+    }
+  } catch {
+    // Projections are a fallback; live cwd and the cache still work.
   }
   // Persisted Sessions record where they were working; a closed Session whose
   // cwd is inside a Workspace is still its owner for display purposes.

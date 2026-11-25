@@ -38,6 +38,9 @@ const run = promisify(execFile)
 /** Cache directory used by every test unless a test overrides it. */
 const SUITE_CACHE = join(tmpdir(), `feature-workbench-suite-${process.pid}`)
 process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+// Session projections are read from DSH_HOME; keep the suite off the real home.
+const SUITE_DSH_HOME = join(tmpdir(), `feature-workbench-dshhome-suite-${process.pid}`)
+process.env.DSH_HOME = SUITE_DSH_HOME
 
 /** Temporary project directories to delete after the run. */
 const temporary: string[] = []
@@ -45,6 +48,7 @@ const temporary: string[] = []
 after(async () => {
   await Promise.all(temporary.map(directory => rm(directory, { recursive: true, force: true })))
   await rm(SUITE_CACHE, { recursive: true, force: true })
+  await rm(SUITE_DSH_HOME, { recursive: true, force: true })
 })
 
 /**

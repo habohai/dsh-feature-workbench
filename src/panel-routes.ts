@@ -12,6 +12,7 @@ import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLik
 import { canonicalPath, isDirectory } from './git.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
+import { readSessionProjections } from './session-state.js'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -168,7 +169,22 @@ export async function resolveSessionTitles(
   merge(await readTitlesFromQuery(ctx, wanted))
   if (Object.keys(titles).length > 0) source = 'sessionQuery'
   const missing = (): string[] => wanted.filter(id => titles[id] === undefined)
-  // DSH's projection cache covers sessions that are no longer running.
+  // DSH's per-Session projections carry every accepted title, live or closed.
+  if (missing().length > 0) {
+    try {
+      const projections = await readSessionProjections()
+      for (const id of missing()) {
+        const title = projections[id]?.title
+        if (title !== undefined) {
+          titles[id] = title
+          if (source === 'none') source = 'sessionTitle'
+        }
+      }
+    } catch {
+      // Projections are optional.
+    }
+  }
+  // The context projection cache covers older Sessions with the same titles.
   if (missing().length > 0) {
     try {
       merge(await titlesFromOverviewCache())
