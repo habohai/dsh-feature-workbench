@@ -17,6 +17,12 @@ export interface SessionProjection {
   title?: string
   /** Current working directory. */
   cwd?: string
+  /** Creation time, for ordering. */
+  createdAt?: number
+  /** Time of the last prompt, for ordering. */
+  lastPromptAt?: number
+  /** Sessions that never received a prompt carry no useful state. */
+  blank?: boolean
 }
 
 /** How long one scan of the projection directory is reused. */
@@ -60,16 +66,28 @@ export async function readSessionProjections(): Promise<Record<string, SessionPr
   for (const name of names) {
     try {
       const parsed = JSON.parse(await readFile(join(projectionsDir(), name), 'utf8')) as {
-        record?: { rows?: { title?: { val?: unknown }, workingDirectory?: { val?: unknown } } }
+        record?: {
+          identity?: { createdAt?: unknown }
+          rows?: {
+            title?: { val?: unknown }
+            workingDirectory?: { val?: unknown }
+            sessionListMetadata?: { val?: { blank?: unknown, lastPromptAt?: unknown } }
+          }
+        }
       }
       const id = name.slice(0, -'.json'.length)
       const rows = parsed.record?.rows
       const title = rows?.title?.val
       const cwd = rows?.workingDirectory?.val
+      const createdAt = parsed.record?.identity?.createdAt
+      const listMeta = rows?.sessionListMetadata?.val
       const projection: SessionProjection = {}
       if (typeof title === 'string' && title.trim() !== '') projection.title = title.trim()
       if (typeof cwd === 'string' && cwd !== '') projection.cwd = cwd
-      if (projection.title !== undefined || projection.cwd !== undefined) value[id] = projection
+      if (typeof createdAt === 'number') projection.createdAt = createdAt
+      if (typeof listMeta?.lastPromptAt === 'number') projection.lastPromptAt = listMeta.lastPromptAt
+      if (listMeta?.blank === true) projection.blank = true
+      if (projection.title !== undefined || projection.cwd !== undefined || projection.createdAt !== undefined) value[id] = projection
     } catch {
       // A corrupt record only loses its own Session.
     }

@@ -27,6 +27,7 @@ import {
 } from './settings-store.js'
 import { collectPulls } from './pulls.js'
 import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
+import { readSessionProjections } from './session-state.js'
 
 /** Prefix of the routes that need the configuration editor and credentials. */
 export const SETTINGS_API_PATH = '/workspace/settings-api'
@@ -375,20 +376,29 @@ export async function handleSettingsRequest(
         const owned = workspacesBySession[row.id] ?? []
         if (!owned.includes(absolute)) workspacesBySession[row.id] = [...owned, absolute]
       }
-      // Only running Sessions, plus the (possibly closed) owners of a Workspace.
-      // Listing every persisted Session made the picker mostly unusable noise.
+      // Every Session that has been used (not blank), running first and then by
+      // recency, plus closed owners of a Workspace. DSH has no archive flag in
+      // local storage, so "blank" is what we filter out.
+      const projections = await readSessionProjections()
+      const ordered = Object.entries(projections)
+        .filter(([id]) => !liveRows.some(row => row.id === id))
+        .filter(([, projection]) => projection.blank !== true)
+        .sort((left, right) => (right[1].lastPromptAt ?? right[1].createdAt ?? 0) - (left[1].lastPromptAt ?? left[1].createdAt ?? 0))
+        .map(([id]) => id)
       const ids = [...new Set([
         ...liveRows.map(row => row.id),
+        ...ordered,
         ...Object.keys(workspacesBySession),
-      ])]
+      ])].slice(0, 60)
       const resolved = (await resolveSessionTitles(ctx, ids)).titles
-      const sessions = ids.slice(0, 80).map(id => {
+      const sessions = ids.map(id => {
         const row = liveRows.find(candidate => candidate.id === id)
-        const title = meta[id]?.title ?? resolved[id]
+        const projection = projections[id]
+        const title = projection?.title ?? meta[id]?.title ?? resolved[id]
         return {
           id,
           ...(title === undefined ? {} : { title }),
-          cwd: row?.cwd ?? meta[id]?.cwd ?? '',
+          cwd: row?.cwd ?? projection?.cwd ?? meta[id]?.cwd ?? '',
           live: row !== undefined,
           workspaces: workspacesBySession[id] ?? [],
         }

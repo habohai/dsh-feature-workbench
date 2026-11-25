@@ -637,7 +637,7 @@ function FeatureCard(props: {
             options={(sessions ?? []).map(row => ({
               value: row.id,
               label: row.title !== undefined && row.title !== '' ? row.title : '未命名会话',
-              hint: row.live === false ? '未运行' : row.cwd,
+              hint: row.live === false ? '未运行，选中后待生效' : row.cwd,
             }))}
             placeholder="搜索会话名…"
             searchPlaceholder="搜索会话名…"
