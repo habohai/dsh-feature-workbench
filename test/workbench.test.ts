@@ -31,13 +31,13 @@ import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath } from '../src/git.js'
 import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
-import { branchForFeature, docRelativePath, requireFeatureName, slugify } from '../src/layout.js'
+import { branchForFeature, docRelativePath, requireWorkspaceName, slugify } from '../src/layout.js'
 
 const run = promisify(execFile)
 
 /** Cache directory used by every test unless a test overrides it. */
 const SUITE_CACHE = join(tmpdir(), `feature-workbench-suite-${process.pid}`)
-process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
 
 /** Temporary project directories to delete after the run. */
 const temporary: string[] = []
@@ -284,7 +284,7 @@ describe('conventions', () => {
   })
 
   test('rejects a feature name that escapes the project', () => {
-    assert.throws(() => requireFeatureName('../escape'), /without separators|one directory name/u)
+    assert.throws(() => requireWorkspaceName('../escape'), /without separators|one directory name/u)
     assert.equal(slugify('Review Finding #3'), 'review-finding-3')
   })
 })
@@ -375,7 +375,7 @@ describe('feature workspace', () => {
     }, root)
 
     assert.equal(created.ok, true)
-    assert.equal(created.featureDir, await canonicalPath(join(root, 'feat-dcu-mlu')))
+    assert.equal(created.workspaceDir, await canonicalPath(join(root, 'feat-dcu-mlu')))
     assert.deepEqual(created.repos.map((repo: any) => repo.status), ['created', 'created'])
     assert.deepEqual(created.repos.map((repo: any) => repo.branch), ['feat/dcu-mlu', 'feat/dcu-mlu'])
     assert.equal((await stat(join(root, 'feat-dcu-mlu', 'taichu-info'))).isDirectory(), true)
@@ -1108,12 +1108,12 @@ describe('taking over a worktree another Session uses', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       await call(built, 'workspace_create', { feature: 'feat-shared', repos: [{ name: 'taichu-info' }] }, root)
       const worktree = await canonicalPath(join(root, 'feat-shared', 'taichu-info'))
-      const featureDir = await canonicalPath(join(root, 'feat-shared'))
+      const workspaceDir = await canonicalPath(join(root, 'feat-shared'))
       built.addSession('session-other', worktree)
       const settings = normalizeConfig({})
 
@@ -1140,11 +1140,11 @@ describe('taking over a worktree another Session uses', () => {
       }), takeover.res)
       const payload = JSON.parse(takeover.read()) as { ok: boolean, value: { cwd: string } }
       assert.equal(payload.ok, true, takeover.read().slice(0, 300))
-      assert.equal(payload.value.cwd, featureDir)
-      assert.equal(built.sessionCwd('session-under-test'), featureDir)
+      assert.equal(payload.value.cwd, workspaceDir)
+      assert.equal(built.sessionCwd('session-under-test'), workspaceDir)
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })
@@ -1278,9 +1278,9 @@ describe('bindings cache migration', () => {
 
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-migrate-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
-      const featureDir = await canonicalPath(join(root, 'feat-a'))
+      const workspaceDir = await canonicalPath(join(root, 'feat-a'))
       const legacy = {
         version: 1,
         sessions: {
@@ -1288,8 +1288,8 @@ describe('bindings cache migration', () => {
             projectRoot: root,
             updatedAt: '2026-01-01T00:00:00.000Z',
             entries: [
-              { path: join(featureDir, 'taichu-info'), feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a', lastUsedAt: '2026-01-02T00:00:00.000Z' },
-              { path: featureDir, feature: 'feat-a', slot: '', branch: '', lastUsedAt: '2026-01-01T00:00:00.000Z' },
+              { path: join(workspaceDir, 'taichu-info'), feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a', lastUsedAt: '2026-01-02T00:00:00.000Z' },
+              { path: workspaceDir, feature: 'feat-a', slot: '', branch: '', lastUsedAt: '2026-01-01T00:00:00.000Z' },
               { path: join(root, 'feat-gone'), feature: 'feat-gone', slot: '', branch: '', lastUsedAt: '2025-01-01T00:00:00.000Z' },
             ],
           },
@@ -1307,10 +1307,10 @@ describe('bindings cache migration', () => {
       assert.ok(stats.dropped >= 2)
 
       const entries = await listRemembered('session-live', root)
-      assert.deepEqual(entries.map(entry => [entry.feature, entry.slot, entry.path]), [['feat-a', '', featureDir]])
+      assert.deepEqual(entries.map(entry => [entry.feature, entry.slot, entry.path]), [['feat-a', '', workspaceDir]])
       assert.deepEqual(await listRemembered('session-stale', root), [])
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })
@@ -1493,7 +1493,7 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       await call(built, 'workspace_create', { feature: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
@@ -1514,7 +1514,7 @@ describe('session bindings cache', () => {
       await forgetWorktree('s1', await canonicalPath(join(root, 'feat-a')))
       assert.deepEqual(await listRemembered('s1', root), [])
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1523,7 +1523,7 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       for (let index = 0; index < MAX_REMEMBERED + 3; index += 1) {
@@ -1542,7 +1542,7 @@ describe('session bindings cache', () => {
       assert.equal(list.length, MAX_REMEMBERED)
       assert.equal(list[0].feature, `feat-${MAX_REMEMBERED + 2}`)
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1551,7 +1551,7 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       for (const feature of ['feat-a', 'feat-b']) {
@@ -1590,7 +1590,7 @@ describe('session bindings cache', () => {
       const afterForget = JSON.parse(forgotten.read()) as { value: { entries: Array<{ path: string }> } }
       assert.deepEqual(afterForget.value.entries.map(entry => entry.path), [secondFeature])
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1599,7 +1599,7 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       await call(built, 'workspace_create', { feature: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
@@ -1621,7 +1621,7 @@ describe('session bindings cache', () => {
       await assert.rejects(stat(worktree))
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1631,7 +1631,7 @@ describe('session bindings cache', () => {
     await run('git', ['worktree', 'add', '-b', 'feat/monitor', join(root, 'taichu-infra-monitor'), 'HEAD'], { cwd: repo })
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       const legacy = await canonicalPath(join(root, 'taichu-infra-monitor'))
@@ -1647,7 +1647,7 @@ describe('session bindings cache', () => {
       assert.equal(list[0].feature, 'feat-monitor')
       assert.equal(list[0].slot, '')
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })

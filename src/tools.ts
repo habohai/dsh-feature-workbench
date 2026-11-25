@@ -19,8 +19,8 @@ import type {
 } from './dsh.js'
 import { migrateLegacyWorktrees } from './migrate.js'
 import type { MigrateArgs, MigrateResult } from './migrate.js'
-import { ensureDocsTree, syncFeatureIndex, writeDoc } from './docs.js'
-import { DOC_KINDS, requireFeatureName } from './layout.js'
+import { ensureDocsTree, syncWorkspaceIndex, writeDoc } from './docs.js'
+import { DOC_KINDS, requireWorkspaceName } from './layout.js'
 import { invalidatePanel } from './panel-data.js'
 import { invalidatePulls } from './pulls.js'
 import type { DocKind } from './layout.js'
@@ -33,7 +33,7 @@ import {
   resolveRoot,
 } from './workspaces.js'
 import type { RemoveFeatureArgs, RemoveFeatureResult } from './workspaces.js'
-import { boundFeatureOf } from './bound.js'
+import { boundWorkspaceName } from './bound.js'
 import type {
   AdoptResult,
   CreateArgs,
@@ -114,13 +114,13 @@ function tool<Args, Value>(spec: ToolSpec<Args, Value>): ToolDefinitionLike {
  * @returns readable summary text.
  */
 function renderCreate(value: CreateResult): string {
-  const lines = [`feature ${value.feature} → ${value.featureDir}`]
+  const lines = [`feature ${value.feature} → ${value.workspaceDir}`]
   for (const repo of value.repos) {
     if (repo.status === 'failed') lines.push(`failed ${repo.slot} (${repo.name}): ${repo.error ?? 'unknown error'}`)
     else lines.push(`${repo.status} ${repo.slot} (${repo.name}) → ${repo.branch} (${repo.path})`)
   }
   lines.push(`docs: ${value.docs.files.length} file(s) under ${value.docs.dir}`)
-  lines.push(`index: ${value.featureFile}`)
+  lines.push(`index: ${value.workspaceFile}`)
   if (value.entered !== '') lines.push(`entered: ${value.entered}`)
   for (const warning of value.warnings) lines.push(`warning: ${warning}`)
   return lines.join('\n')
@@ -171,7 +171,7 @@ interface DocsWriteResult {
   created: boolean
   appended: boolean
   docs: string[]
-  featureFile: string
+  workspaceFile: string
 }
 
 /** Arguments of `workspace_list`. */
@@ -245,14 +245,14 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           ok: { type: 'boolean' },
           root: { type: 'string' },
           feature: { type: 'string' },
-          featureDir: { type: 'string' },
-          featureFile: { type: 'string' },
+          workspaceDir: { type: 'string' },
+          workspaceFile: { type: 'string' },
           repos: { type: 'array', items: REPO_SCHEMA },
           docs: DOCS_SCHEMA,
           entered: { type: 'string' },
           warnings: { type: 'array', items: { type: 'string' } },
         },
-        required: ['ok', 'root', 'feature', 'featureDir', 'featureFile', 'repos', 'docs', 'entered', 'warnings'],
+        required: ['ok', 'root', 'feature', 'workspaceDir', 'workspaceFile', 'repos', 'docs', 'entered', 'warnings'],
       },
       render: renderCreate,
     },
@@ -381,11 +381,11 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           created: { type: 'boolean' },
           appended: { type: 'boolean' },
           docs: { type: 'array', items: { type: 'string' } },
-          featureFile: { type: 'string' },
+          workspaceFile: { type: 'string' },
         },
-        required: ['ok', 'feature', 'path', 'relativePath', 'created', 'appended', 'docs', 'featureFile'],
+        required: ['ok', 'feature', 'path', 'relativePath', 'created', 'appended', 'docs', 'workspaceFile'],
       },
-      render: value => `wrote ${value.relativePath} (${value.created ? 'created' : value.appended ? 'appended' : 'replaced'})\nindex: ${value.featureFile}`,
+      render: value => `wrote ${value.relativePath} (${value.created ? 'created' : value.appended ? 'appended' : 'replaced'})\nindex: ${value.workspaceFile}`,
     },
     execute: async (args, exec) => {
       if (!DOC_KINDS.includes(args.kind)) throw new Error(`kind must be one of ${DOC_KINDS.join(', ')}`)
@@ -393,14 +393,14 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       if (typeof args.content !== 'string' || args.content.trim() === '') throw new Error('content must be a non-empty string')
       const root = await resolveRoot(ctx, settings, exec)
       const explicit = typeof args.feature === 'string' && args.feature.trim() !== ''
-        ? requireFeatureName(args.feature)
+        ? requireWorkspaceName(args.feature)
         : undefined
-      const feature = explicit ?? await boundFeatureOf(ctx, root, exec.agent)
+      const feature = explicit ?? await boundWorkspaceName(ctx, root, exec.agent)
       if (feature === undefined) {
         throw new Error('无法确定本会话 Workspace：传入 feature，或先用 working_directory 进入 <需求>/<仓库> 目录')
       }
-      const featureDir = join(root, feature)
-      const written = await writeDoc(featureDir, settings, {
+      const workspaceDir = join(root, feature)
+      const written = await writeDoc(workspaceDir, settings, {
         kind: args.kind,
         title: args.title.trim(),
         content: args.content,
@@ -408,9 +408,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         pr: args.pr,
         mode: args.mode,
       })
-      await ensureDocsTree(featureDir, settings, feature)
+      await ensureDocsTree(workspaceDir, settings, feature)
       invalidatePanel(root)
-      const index = await syncFeatureIndex(featureDir, settings, feature, {
+      const index = await syncWorkspaceIndex(workspaceDir, settings, feature, {
         signal: exec.signal,
         timeoutMs: settings.gitTimeoutMs,
       })
@@ -422,7 +422,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         created: written.created,
         appended: written.appended,
         docs: index.docs,
-        featureFile: index.path,
+        workspaceFile: index.path,
       }
     },
   }))
@@ -539,7 +539,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         properties: {
           ok: { type: 'boolean' },
           feature: { type: 'string' },
-          featureDir: { type: 'string' },
+          workspaceDir: { type: 'string' },
           removed: {
             type: 'array',
             items: {
@@ -557,13 +557,13 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           deleted: { type: 'boolean' },
           warnings: { type: 'array', items: { type: 'string' } },
         },
-        required: ['ok', 'feature', 'featureDir', 'removed', 'keptDocs', 'deleted', 'warnings'],
+        required: ['ok', 'feature', 'workspaceDir', 'removed', 'keptDocs', 'deleted', 'warnings'],
       },
       render: value => {
         const lines = [
           value.deleted
-            ? `deleted ${value.featureDir}`
-            : `removed ${value.removed.length} worktree(s) from ${value.featureDir}${value.keptDocs ? '（保留 docs）' : ''}`,
+            ? `deleted ${value.workspaceDir}`
+            : `removed ${value.removed.length} worktree(s) from ${value.workspaceDir}${value.keptDocs ? '（保留 docs）' : ''}`,
         ]
         for (const row of value.removed) lines.push(`  ${row.repo} [${row.branch}] ${row.path}`)
         for (const warning of value.warnings) lines.push(`warning: ${warning}`)

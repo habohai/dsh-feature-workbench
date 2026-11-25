@@ -38,7 +38,7 @@ export const DOC_KINDS: readonly DocKind[] = ['prd', 'design', 'pr-review', 'qa'
  * @returns the normalized name.
  * @throws when the name is not a single safe path segment.
  */
-export function requireFeatureName(value: unknown): string {
+export function requireWorkspaceName(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error('feature must be a non-empty directory name, such as feat-dcu-mlu')
   }
@@ -197,6 +197,6 @@ export function requirePrIdentifier(value: unknown): string {
  * @param feature - validated feature name.
  * @returns the feature directory.
  */
-export function featurePath(root: string, feature: string): string {
+export function workspacePath(root: string, feature: string): string {
   return join(root, feature)
 }

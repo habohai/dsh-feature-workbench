@@ -162,11 +162,11 @@ async function buildPulls(
   const scoped = options.onlyFeature === undefined
     ? scan.features.slice(0, 10)
     : scan.features.filter(feature => feature.name === options.onlyFeature)
-  const jobs: Array<{ featureIndex: number, repo: { name: string, path: string, branch: string } }> = []
-  for (const [featureIndex, feature] of scoped.entries()) {
+  const jobs: Array<{ workspaceIndex: number, repo: { name: string, path: string, branch: string } }> = []
+  for (const [workspaceIndex, feature] of scoped.entries()) {
     for (const repo of feature.repos) {
       if (jobs.length >= MAX_REPOS) break
-      jobs.push({ featureIndex, repo: { name: repo.name, path: repo.path, branch: repo.branch } })
+      jobs.push({ workspaceIndex, repo: { name: repo.name, path: repo.path, branch: repo.branch } })
     }
   }
   const truncated = jobs.length >= MAX_REPOS && scoped.reduce((sum, feature) => sum + feature.repos.length, 0) > MAX_REPOS
@@ -228,9 +228,9 @@ async function buildPulls(
     return row
   })
 
-  const features: PanelPulls['features'] = scoped.map((feature, featureIndex) => ({
+  const features: PanelPulls['features'] = scoped.map((feature, workspaceIndex) => ({
     feature: feature.name,
-    repos: rows.filter((_row, index) => jobs[index]?.featureIndex === featureIndex),
+    repos: rows.filter((_row, index) => jobs[index]?.workspaceIndex === workspaceIndex),
   }))
   if (truncated) notes.push(`PR 查询已达到 ${MAX_REPOS} 个仓库上限，其余未查询`)
   const value: PanelPulls = {

@@ -9,9 +9,9 @@ import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import { canonicalPath, currentBranch, defaultBranch, git, isDirty, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
-import { requireFeatureName } from './layout.js'
+import { requireWorkspaceName } from './layout.js'
 import type { DocKind } from './layout.js'
-import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelFeature, PanelRepo, PanelSnapshot } from './panel-types.js'
+import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelWorkspace, PanelRepo, PanelSnapshot } from './panel-types.js'
 import { scanProject } from './workspaces.js'
 import { isWorkspaceDirectory } from './docs.js'
 
@@ -135,7 +135,7 @@ export async function scanPanel(
   const cached = cache.get(cacheKey)
   if (!refresh && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
   const scan = await scanProjectCached(root, settings, { includeStatus: true, includeLegacy, signal })
-  const features: PanelFeature[] = scan.features.map(feature => {
+  const features: PanelWorkspace[] = scan.features.map(feature => {
     const repos: PanelRepo[] = feature.repos.map(repo => ({
       name: repo.name,
       repository: repo.repository,
@@ -198,7 +198,7 @@ export async function readPanelDocument(
   feature: string,
   relativePath: string,
 ): Promise<PanelDocument> {
-  const name = requireFeatureName(feature)
+  const name = requireWorkspaceName(feature)
   const normalized = String(relativePath).split('/').join(sep)
   if (normalized === '' || normalized.split(sep).includes('..') || !normalized.endsWith('.md')) {
     throw new Error('文档路径必须是 docs 目录下的 .md 文件')

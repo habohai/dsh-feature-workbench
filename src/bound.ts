@@ -11,7 +11,7 @@ import { join, relative, sep } from 'node:path'
 import type { AgentLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
-import { requireFeatureName } from './layout.js'
+import { requireWorkspaceName } from './layout.js'
 import type { SessionRecordLike } from './dsh.js'
 
 /** One bound workspace. */
@@ -62,7 +62,7 @@ export async function boundWorkspaceOf(
   const feature = parts[0]
   if (feature === undefined) return undefined
   try {
-    requireFeatureName(feature)
+    requireWorkspaceName(feature)
   } catch {
     return undefined
   }
@@ -77,7 +77,7 @@ export async function boundWorkspaceOf(
  * @param agent - calling agent.
  * @returns the feature name, or undefined when unbound.
  */
-export async function boundFeatureOf(
+export async function boundWorkspaceName(
   ctx: WorkbenchContext,
   root: string,
   agent: AgentLike | undefined,

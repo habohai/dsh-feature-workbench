@@ -165,7 +165,7 @@ export function fetchPulls(
 export interface CreatedWorkspace {
   ok: boolean
   feature: string
-  featureDir: string
+  workspaceDir: string
   repos: Array<{ name: string; slot?: string; status: string; path: string; branch: string; error?: string; occupied?: string }>
   entered: string
   warnings: string[]
@@ -245,7 +245,7 @@ export function fetchOccupancy(sessionId: string | undefined, path: string): Pro
 export interface DeletedWorktrees {
   ok: boolean
   feature: string
-  featureDir: string
+  workspaceDir: string
   removed: Array<{ repo: string; path: string; branch: string }>
   keptDocs: boolean
   deleted: boolean

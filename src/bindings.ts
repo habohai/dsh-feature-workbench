@@ -52,12 +52,12 @@ interface StoreFile {
 /**
  * Location of the cache file.
  *
- * `DSH_FEATURE_WORKBENCH_HOME` overrides it, which the tests use to stay out of
+ * `DSH_WORKBENCH_HOME` overrides it, which the tests use to stay out of
  * the real profile.
  * @returns absolute path of the JSON file.
  */
 export function bindingsFile(): string {
-  const override = process.env.DSH_FEATURE_WORKBENCH_HOME
+  const override = process.env.DSH_WORKBENCH_HOME
   const base = override !== undefined && override !== '' ? override : join(homedir(), '.dsh', 'dsh-feature-workbench')
   return join(base, 'sessions.json')
 }
@@ -192,16 +192,16 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
     }
     // Binding is feature-level: an older entry that pointed at a repository
     // worktree collapses into its Worktrees directory.
-    const featureDir = await canonicalPath(join(canonicalRoot, entry.feature))
-    if (entry.path !== featureDir) {
+    const workspaceDir = await canonicalPath(join(canonicalRoot, entry.feature))
+    if (entry.path !== workspaceDir) {
       changed = true
     }
-    if (seen.has(featureDir)) {
+    if (seen.has(workspaceDir)) {
       changed = true
       continue
     }
-    seen.add(featureDir)
-    kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
+    seen.add(workspaceDir)
+    kept.push({ path: workspaceDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
   }
   if (changed) {
     current.entries = kept
@@ -237,13 +237,13 @@ export async function migrateBindings(): Promise<{ sessions: number, entries: nu
         dropped += 1
         continue
       }
-      const featureDir = await canonicalPath(join(root, entry.feature))
-      if (seen.has(featureDir)) {
+      const workspaceDir = await canonicalPath(join(root, entry.feature))
+      if (seen.has(workspaceDir)) {
         dropped += 1
         continue
       }
-      seen.add(featureDir)
-      kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
+      seen.add(workspaceDir)
+      kept.push({ path: workspaceDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
     }
     if (kept.length === 0) {
       delete store.sessions[sessionId]

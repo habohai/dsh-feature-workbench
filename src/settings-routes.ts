@@ -55,10 +55,10 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
   if (sessionId === '') return
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
   if (bound === undefined) return
-  const featureDir = await canonicalPath(join(root, bound.feature))
+  const workspaceDir = await canonicalPath(join(root, bound.feature))
   const branch = bound.repo === '' ? '' : await currentBranch(target, { timeoutMs: 10_000 }).catch(() => '')
   await rememberWorktree(sessionId, root, {
-    path: featureDir,
+    path: workspaceDir,
     feature: bound.feature,
     slot: '',
     branch,

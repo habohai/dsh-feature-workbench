@@ -12,7 +12,7 @@ import type {
   LocalRepository,
   PanelDoc,
   PanelDocument,
-  PanelFeature,
+  PanelWorkspace,
   PanelFeaturePulls,
   PanelPull,
   PanelPulls,
@@ -399,11 +399,11 @@ function RepoRow(props: {
 
 /** One feature node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
-  feature: PanelFeature
+  feature: PanelWorkspace
   titles?: Record<string, string>
   pulls?: PanelFeaturePulls
   badge?: string
-  onOpen: (feature: PanelFeature, doc: PanelDoc) => void
+  onOpen: (feature: PanelWorkspace, doc: PanelDoc) => void
   onBind: (path: string) => void
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
@@ -1131,7 +1131,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            目录已创建：<span style={{ fontFamily: MONO }}>{result.featureDir}</span>
+            目录已创建：<span style={{ fontFamily: MONO }}>{result.workspaceDir}</span>
             <br />
             下面这些仓库的分支已经被别的目录占用，可以直接把那个目录**移进**这个需求里
             （分支不变、未提交改动一起带走），等于把分支从旧位置解绑、挂到新位置：
@@ -1580,12 +1580,12 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     }
   }, [sessionId, doBind])
 
-  const addWorktree = useCallback((feature: PanelFeature): void => {
+  const addWorktree = useCallback((feature: PanelWorkspace): void => {
     setCreatingFeature(feature.name)
     setCreating(true)
   }, [])
 
-  const removeWorktrees = useCallback(async (feature: PanelFeature, mode: 'worktrees' | 'all' | 'single', slot?: string): Promise<void> => {
+  const removeWorktrees = useCallback(async (feature: PanelWorkspace, mode: 'worktrees' | 'all' | 'single', slot?: string): Promise<void> => {
     setError(undefined)
     try {
       if (mode === 'single') {
@@ -1634,7 +1634,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     }
   }, [sessionId, loadBindings])
 
-  const openDoc = useCallback(async (feature: PanelFeature, doc: PanelDoc) => {
+  const openDoc = useCallback(async (feature: PanelWorkspace, doc: PanelDoc) => {
     setError(undefined)
     try {
       const document = await fetchDocument(sessionId, feature.name, doc.path)
@@ -1738,7 +1738,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     return <DocumentView feature={view.feature} doc={view.doc} onBack={() => setView(undefined)} />
   }
 
-  const pullsOf = (feature: PanelFeature): PanelFeaturePulls | undefined =>
+  const pullsOf = (feature: PanelWorkspace): PanelFeaturePulls | undefined =>
     pulls?.features.find(candidate => candidate.feature === feature.name)
   const session = mode === 'session'
   return (

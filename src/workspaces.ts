@@ -11,9 +11,9 @@ import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { AgentLike, WorkbenchContext, ToolRunContext } from './dsh.js'
-import { ensureDocsTree, describeFeatureRepos, isWorkspaceDirectory, listDocs, syncFeatureIndex } from './docs.js'
+import { ensureDocsTree, describeWorkspaceRepos, isWorkspaceDirectory, listDocs, syncWorkspaceIndex } from './docs.js'
 import { dropRemembered, moveSessionsOut, sessionsUsing } from './bindings.js'
-import { boundFeatureOf } from './bound.js'
+import { boundWorkspaceName } from './bound.js'
 import {
   branchExists,
   canonicalPath,
@@ -26,7 +26,7 @@ import {
   repositoryRoot,
   worktreeEntries,
 } from './git.js'
-import { branchForFeature, featurePath, requireFeatureName, requireRepositoryName } from './layout.js'
+import { branchForFeature, workspacePath, requireWorkspaceName, requireRepositoryName } from './layout.js'
 import { mapLimit } from './async.js'
 
 /** Upper bound on repositories per feature request. */
@@ -112,8 +112,8 @@ export interface CreateResult {
   ok: boolean
   root: string
   feature: string
-  featureDir: string
-  featureFile: string
+  workspaceDir: string
+  workspaceFile: string
   repos: RepoOutcome[]
   docs: { dir: string; files: string[] }
   entered: string
@@ -130,7 +130,7 @@ export interface ListedRepo {
 }
 
 /** One listed feature workspace. */
-export interface ListedFeature {
+export interface ListedWorkspace {
   name: string
   dir: string
   repos: ListedRepo[]
@@ -147,7 +147,7 @@ export interface LegacyWorktree {
 /** Result of `workspace_list`. */
 export interface ListResult {
   root: string
-  features: ListedFeature[]
+  features: ListedWorkspace[]
   legacy: LegacyWorktree[]
   warnings: string[]
 }
@@ -262,16 +262,16 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
  */
 async function ensureRepoWorktree(request: {
   feature: string
-  featureDir: string
+  workspaceDir: string
   root: string
   settings: WorkbenchSettings
   spec: RepoSpec
   exec: ToolRunContext
   fetch?: boolean
 }): Promise<RepoOutcome> {
-  const { feature, featureDir, root, settings, spec, exec } = request
+  const { feature, workspaceDir, root, settings, spec, exec } = request
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
-  const target = join(featureDir, spec.slot)
+  const target = join(workspaceDir, spec.slot)
   let source: string
   let repository: string | undefined
   if (spec.source !== undefined && isRemoteSource(spec.source)) {
@@ -379,7 +379,7 @@ export async function createFeature(
   exec: ToolRunContext,
   args: CreateArgs,
 ): Promise<CreateResult> {
-  const feature = requireFeatureName(args.feature)
+  const feature = requireWorkspaceName(args.feature)
   const specs = normalizeRepoSpecs(args.repos)
   const slots = new Set<string>()
   for (const spec of specs) {
@@ -388,14 +388,14 @@ export async function createFeature(
     slots.add(spec.slot)
   }
   const root = await resolveRoot(ctx, settings, exec)
-  const featureDir = featurePath(root, feature)
+  const workspaceDir = workspacePath(root, feature)
   const warnings: string[] = []
-  if (await pathExists(featureDir)) {
-    if (!(await isDirectory(featureDir))) throw new Error(`目标路径已存在且不是目录：${featureDir}`)
-    const managed = await isWorkspaceDirectory(featureDir)
+  if (await pathExists(workspaceDir)) {
+    if (!(await isDirectory(workspaceDir))) throw new Error(`目标路径已存在且不是目录：${workspaceDir}`)
+    const managed = await isWorkspaceDirectory(workspaceDir)
     let entries: string[] = []
     try {
-      entries = (await readdir(featureDir)).filter(name => !name.startsWith('.'))
+      entries = (await readdir(workspaceDir)).filter(name => !name.startsWith('.'))
     } catch {
       entries = []
     }
@@ -404,26 +404,26 @@ export async function createFeature(
     // worktrees layout is meant to prevent.
     if (!managed && entries.length > 0) {
       throw new Error(
-        `目录已存在且不是本插件管理的 Workspace 目录：${featureDir}；换一个需求名，`
+        `目录已存在且不是本插件管理的 Workspace 目录：${workspaceDir}；换一个需求名，`
         + '或先用 workspace_adopt / workspace_migrate 收编',
       )
     }
   } else {
-    await mkdir(featureDir, { recursive: true })
+    await mkdir(workspaceDir, { recursive: true })
   }
   const rootIsCheckout = await repositoryRoot(root, {
     signal: exec.signal,
     timeoutMs: settings.gitTimeoutMs,
   }) === root
-  if (rootIsCheckout && !(await pathExists(join(featureDir, '.gitignore')))) {
+  if (rootIsCheckout && !(await pathExists(join(workspaceDir, '.gitignore')))) {
     // The project root is itself a checkout: keep feature worktrees out of its index.
-    await writeFile(join(featureDir, '.gitignore'), '*\n', 'utf8')
+    await writeFile(join(workspaceDir, '.gitignore'), '*\n', 'utf8')
   }
   const repos: RepoOutcome[] = []
   for (const spec of specs) {
     const branch = spec.branch ?? branchForFeature(feature, settings.branchPrefix)
     try {
-      repos.push(await ensureRepoWorktree({ feature, featureDir, root, settings, spec, exec, fetch: args.fetch === true }))
+      repos.push(await ensureRepoWorktree({ feature, workspaceDir, root, settings, spec, exec, fetch: args.fetch === true }))
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       const occupied = occupiedWorktree(raw)
@@ -431,7 +431,7 @@ export async function createFeature(
         name: spec.name,
         slot: spec.slot,
         status: 'failed',
-        path: join(featureDir, spec.slot),
+        path: join(workspaceDir, spec.slot),
         branch,
         source: spec.source ?? join(root, spec.name),
         error: explainWorktreeFailure(raw, branch),
@@ -439,8 +439,8 @@ export async function createFeature(
       })
     }
   }
-  if (args.docs !== false) await ensureDocsTree(featureDir, settings, feature)
-  const index = await syncFeatureIndex(featureDir, settings, feature, {
+  if (args.docs !== false) await ensureDocsTree(workspaceDir, settings, feature)
+  const index = await syncWorkspaceIndex(workspaceDir, settings, feature, {
     signal: exec.signal,
     timeoutMs: settings.gitTimeoutMs,
   })
@@ -466,10 +466,10 @@ export async function createFeature(
     ok: repos.every(row => row.status !== 'failed'),
     root,
     feature,
-    featureDir,
-    featureFile: index.path,
+    workspaceDir,
+    workspaceFile: index.path,
     repos,
-    docs: { dir: join(featureDir, settings.docsDir), files: index.docs },
+    docs: { dir: join(workspaceDir, settings.docsDir), files: index.docs },
     entered,
     warnings,
   }
@@ -485,7 +485,7 @@ export interface ScanOptions {
 
 /** Feature workspaces and stray worktrees found under one project root. */
 export interface ScanResult {
-  features: ListedFeature[]
+  features: ListedWorkspace[]
   legacy: LegacyWorktree[]
   warnings: string[]
 }
@@ -523,14 +523,14 @@ export async function scanProject(
     .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
     .map(entry => entry.name)
     .sort()
-  const described = await mapLimit(names.slice(0, 100), 3, async (name): Promise<ListedFeature | undefined> => {
+  const described = await mapLimit(names.slice(0, 100), 3, async (name): Promise<ListedWorkspace | undefined> => {
     const dir = join(root, name)
     // Only directories this bundle manages are features: the index file is the
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a feature.
     if (!(await isWorkspaceDirectory(dir))) return undefined
     const [repos, docs] = await Promise.all([
-      describeFeatureRepos(dir, settings, describe),
+      describeWorkspaceRepos(dir, settings, describe),
       listDocs(dir, settings),
     ])
     return {
@@ -544,12 +544,12 @@ export async function scanProject(
       docs,
     }
   })
-  const features = described.filter((feature): feature is ListedFeature => feature !== undefined)
-  const featureNames = new Set(features.map(feature => feature.name))
+  const features = described.filter((feature): feature is ListedWorkspace => feature !== undefined)
+  const workspaceNames = new Set(features.map(feature => feature.name))
   const legacy: LegacyWorktree[] = []
   if (options.includeLegacy !== false) {
     const candidates = entries
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !featureNames.has(entry.name))
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !workspaceNames.has(entry.name))
       .map(entry => entry.name)
     const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
       const dir = join(root, name)
@@ -592,7 +592,7 @@ export async function listFeatures(
     includeStatus: args.status === true,
   })
   if (args.scope === 'session') {
-    const bound = await boundFeatureOf(ctx, root, exec.agent)
+    const bound = await boundWorkspaceName(ctx, root, exec.agent)
     if (bound === undefined) {
       return { root, features: [], legacy: [], warnings: ['本会话未绑定 worktrees：当前目录不在任何需求目录内'] }
     }
@@ -605,7 +605,7 @@ export async function listFeatures(
     }
   }
   if (args.feature === undefined || args.feature === null) return { root, ...scan }
-  const filter = requireFeatureName(args.feature)
+  const filter = requireWorkspaceName(args.feature)
   const feature = scan.features.find(candidate => candidate.name === filter)
   if (feature === undefined) throw new Error(`no worktrees directory at ${join(root, filter)}`)
   return { root, features: [feature], legacy: [], warnings: scan.warnings }
@@ -625,11 +625,11 @@ export async function removeWorktree(
   exec: ToolRunContext,
   args: { feature: string; repo: string; force?: boolean; deleteBranch?: boolean },
 ): Promise<RemoveResult> {
-  const feature = requireFeatureName(args.feature)
+  const feature = requireWorkspaceName(args.feature)
   const repo = requireRepositoryName(args.repo)
   const root = await resolveRoot(ctx, settings, exec)
-  const featureDir = featurePath(root, feature)
-  const target = join(featureDir, repo)
+  const workspaceDir = workspacePath(root, feature)
+  const target = join(workspaceDir, repo)
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
   if (!(await pathExists(target))) throw new Error(`worktree not found: ${target}`)
   const top = await repositoryRoot(target, options)
@@ -667,7 +667,7 @@ export async function removeWorktree(
     branchDeleted = deletion.ok
     if (!deletion.ok) message = deletion.detail
   }
-  await syncFeatureIndex(featureDir, settings, feature, options)
+  await syncWorkspaceIndex(workspaceDir, settings, feature, options)
   await dropRemembered(entry => entry.path === target)
   await moveSessionsOut(ctx, root, target, options.signal)
   return { ok: true, feature, repo: slot, path: target, branch, removed: true, branchDeleted, message }
@@ -687,7 +687,7 @@ export async function adoptWorktree(
   exec: ToolRunContext,
   args: { feature: string; path: string; repo?: string },
 ): Promise<AdoptResult> {
-  const feature = requireFeatureName(args.feature)
+  const feature = requireWorkspaceName(args.feature)
   const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
   if (rawPath === '') throw new Error('path is required: the existing worktree directory to move')
   const from = await canonicalPath(rawPath)
@@ -696,8 +696,8 @@ export async function adoptWorktree(
     typeof args.repo === 'string' && args.repo.trim() !== '' ? args.repo : basename(from),
   )
   const root = await resolveRoot(ctx, settings, exec)
-  const featureDir = featurePath(root, feature)
-  const to = join(featureDir, repo)
+  const workspaceDir = workspacePath(root, feature)
+  const to = join(workspaceDir, repo)
   if (await pathExists(to)) throw new Error(`destination already exists: ${to}`)
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
   const top = await repositoryRoot(from, options)
@@ -708,10 +708,10 @@ export async function adoptWorktree(
     throw new Error(`${from} is a main checkout, not a linked worktree; refusing to move it`)
   }
   const branch = entries.find(entry => entry.path === from)?.branch ?? await currentBranch(from, options)
-  await mkdir(featureDir, { recursive: true })
+  await mkdir(workspaceDir, { recursive: true })
   await git(['-C', main.path, 'worktree', 'move', from, to], options)
-  await ensureDocsTree(featureDir, settings, feature)
-  await syncFeatureIndex(featureDir, settings, feature, options)
+  await ensureDocsTree(workspaceDir, settings, feature)
+  await syncWorkspaceIndex(workspaceDir, settings, feature, options)
   return { ok: true, feature, repo, from, to, branch, message: '' }
 }
 
@@ -730,7 +730,7 @@ export interface RemoveFeatureArgs {
 export interface RemoveFeatureResult {
   ok: boolean
   feature: string
-  featureDir: string
+  workspaceDir: string
   removed: Array<{ repo: string; path: string; branch: string }>
   /** Whether `docs/` and `FEATURE.md` were kept. */
   keptDocs: boolean
@@ -759,14 +759,14 @@ export async function removeFeatureWorktrees(
   args: RemoveFeatureArgs,
 ): Promise<RemoveFeatureResult> {
   const root = await resolveRoot(ctx, settings, exec)
-  const feature = requireFeatureName(args.feature)
-  const featureDir = featurePath(root, feature)
+  const feature = requireWorkspaceName(args.feature)
+  const workspaceDir = workspacePath(root, feature)
   const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
-  if (!(await isDirectory(featureDir))) throw new Error(`Workspace 目录不存在：${featureDir}`)
-  if (!(await isWorkspaceDirectory(featureDir))) {
-    throw new Error(`目标目录不是本插件管理的 Workspace 目录（缺 FEATURE.md）：${featureDir}`)
+  if (!(await isDirectory(workspaceDir))) throw new Error(`Workspace 目录不存在：${workspaceDir}`)
+  if (!(await isWorkspaceDirectory(workspaceDir))) {
+    throw new Error(`目标目录不是本插件管理的 Workspace 目录（缺 FEATURE.md）：${workspaceDir}`)
   }
-  const others = (await sessionsUsing(ctx, root, featureDir))
+  const others = (await sessionsUsing(ctx, root, workspaceDir))
     .filter(row => row.sessionId !== (exec.agent?.session.id ?? ''))
   if (others.length > 0 && args.force !== true) {
     throw new Error(
@@ -774,7 +774,7 @@ export async function removeFeatureWorktrees(
       + '确认要删除请传 force: true，它们会被切回项目根目录',
     )
   }
-  const repos = await describeFeatureRepos(featureDir, settings, { ...options, includeStatus: true })
+  const repos = await describeWorkspaceRepos(workspaceDir, settings, { ...options, includeStatus: true })
   const dirty = repos.filter(repo => repo.dirty === true).map(repo => repo.name)
   if (dirty.length > 0 && args.force !== true) {
     throw new Error(`有未提交改动，拒绝删除：${dirty.join('、')}；确认丢弃请传 force: true`)
@@ -828,15 +828,15 @@ export async function removeFeatureWorktrees(
       throw new Error(`有 ${failures} 个工作树未能移除，已保留目录以免留下失效的 Git 登记；请先处理：${warnings.join('；')}`)
     }
     await dropRemembered(entry => entry.feature === feature)
-    await moveSessionsOut(ctx, root, featureDir, options.signal)
-    await rm(featureDir, { recursive: true, force: true })
+    await moveSessionsOut(ctx, root, workspaceDir, options.signal)
+    await rm(workspaceDir, { recursive: true, force: true })
   } else {
-    await syncFeatureIndex(featureDir, settings, feature, options)
+    await syncWorkspaceIndex(workspaceDir, settings, feature, options)
   }
   return {
     ok: failures === 0,
     feature,
-    featureDir,
+    workspaceDir,
     removed,
     keptDocs: mode !== 'all',
     deleted: mode === 'all',

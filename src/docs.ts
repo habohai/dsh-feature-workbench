@@ -119,7 +119,7 @@ function prdTemplate(feature: string): string {
  * @param docsDir - configured docs directory name.
  * @returns Markdown document.
  */
-function featureIndex(feature: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
+function workspaceIndex(feature: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
   const repoRows = repos.length === 0
     ? '| — | — | — | — |'
     : repos.map(repo => `| \`${repo.name}\` | \`${repo.repository ?? repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
@@ -167,33 +167,33 @@ async function writeIfMissing(target: string, content: string): Promise<boolean>
 
 /**
  * Scaffold the docs tree of a feature without touching existing files.
- * @param featureDir - feature directory.
+ * @param workspaceDir - feature directory.
  * @param settings - normalized plugin settings.
  * @param feature - feature name.
  * @returns relative document paths.
  */
 export async function ensureDocsTree(
-  featureDir: string,
+  workspaceDir: string,
   settings: WorkbenchSettings,
   feature: string,
 ): Promise<string[]> {
-  const docsDir = join(featureDir, settings.docsDir)
+  const docsDir = join(workspaceDir, settings.docsDir)
   await mkdir(join(docsDir, 'pr'), { recursive: true })
   await mkdir(join(docsDir, 'bugs'), { recursive: true })
   await mkdir(join(docsDir, 'notes'), { recursive: true })
   await writeIfMissing(join(docsDir, 'README.md'), DOCS_GUIDE)
   await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(feature))
-  return listDocs(featureDir, settings)
+  return listDocs(workspaceDir, settings)
 }
 
 /**
  * List every Markdown document inside a feature, sorted by path.
- * @param featureDir - feature directory.
+ * @param workspaceDir - feature directory.
  * @param settings - normalized plugin settings.
  * @returns paths relative to the feature directory, using the platform separator.
  */
-export async function listDocs(featureDir: string, settings: WorkbenchSettings): Promise<string[]> {
-  const docsDir = join(featureDir, settings.docsDir)
+export async function listDocs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
+  const docsDir = join(workspaceDir, settings.docsDir)
   const found: string[] = []
   const walk = async (directory: string): Promise<void> => {
     let entries
@@ -205,7 +205,7 @@ export async function listDocs(featureDir: string, settings: WorkbenchSettings):
     for (const entry of entries) {
       const target = join(directory, entry.name)
       if (entry.isDirectory()) await walk(target)
-      else if (entry.isFile() && entry.name.endsWith('.md')) found.push(relative(featureDir, target))
+      else if (entry.isFile() && entry.name.endsWith('.md')) found.push(relative(workspaceDir, target))
     }
   }
   await walk(docsDir)
@@ -214,18 +214,18 @@ export async function listDocs(featureDir: string, settings: WorkbenchSettings):
 
 /**
  * Append or replace one document.
- * @param featureDir - feature directory.
+ * @param workspaceDir - feature directory.
  * @param settings - normalized plugin settings.
  * @param request - kind, title, body, author, PR, and write mode.
  * @returns the written path and whether it was created or appended.
  */
 export async function writeDoc(
-  featureDir: string,
+  workspaceDir: string,
   settings: WorkbenchSettings,
   request: WriteDocRequest,
 ): Promise<WrittenDoc> {
   const relativePath = docRelativePath(settings, request.kind, request)
-  const target = join(featureDir, relativePath)
+  const target = join(workspaceDir, relativePath)
   const exists = await pathExists(target)
   const stamp = new Date().toISOString()
   const author = authorLabel(request.author)
@@ -246,20 +246,20 @@ export async function writeDoc(
 
 /**
  * Describe the worktrees currently sitting in a feature directory.
- * @param featureDir - feature directory.
+ * @param workspaceDir - feature directory.
  * @param settings - normalized plugin settings.
  * @param options - cancellation, timeout, and whether to include dirty state.
  * @returns repository rows sorted by name.
  */
-export async function describeFeatureRepos(
-  featureDir: string,
+export async function describeWorkspaceRepos(
+  workspaceDir: string,
   settings: WorkbenchSettings,
   options: DescribeOptions = {},
 ): Promise<FeatureRepo[]> {
   const { includeStatus = false, signal, timeoutMs } = options
   let entries
   try {
-    entries = await readdir(featureDir, { withFileTypes: true })
+    entries = await readdir(workspaceDir, { withFileTypes: true })
   } catch {
     return []
   }
@@ -273,7 +273,7 @@ export async function describeFeatureRepos(
   const rows: FeatureRepo[] = []
   for (const group of groups) {
     const described = await Promise.all(group.map(async (name): Promise<FeatureRepo | undefined> => {
-      const directory = join(featureDir, name)
+      const directory = join(workspaceDir, name)
       const top = await repositoryRoot(directory, { signal, timeoutMs })
       if (top === undefined) return undefined
       if (top !== await canonicalPath(directory)) return undefined
@@ -296,25 +296,25 @@ export async function describeFeatureRepos(
 
 /**
  * Regenerate `WORKSPACE.md` from the directory's current contents.
- * @param featureDir - feature directory.
+ * @param workspaceDir - feature directory.
  * @param settings - normalized plugin settings.
  * @param feature - feature name.
  * @param options - cancellation and timeout.
  * @returns the index path and the documents it links.
  */
-export async function syncFeatureIndex(
-  featureDir: string,
+export async function syncWorkspaceIndex(
+  workspaceDir: string,
   settings: WorkbenchSettings,
   feature: string,
   options: DescribeOptions = {},
 ): Promise<{ path: string; docs: string[] }> {
-  const repos = await describeFeatureRepos(featureDir, settings, options)
-  const docs = await listDocs(featureDir, settings)
-  const target = join(featureDir, WORKSPACE_INDEX)
-  await writeFile(target, featureIndex(feature, repos, docs, settings.docsDir), 'utf8')
+  const repos = await describeWorkspaceRepos(workspaceDir, settings, options)
+  const docs = await listDocs(workspaceDir, settings)
+  const target = join(workspaceDir, WORKSPACE_INDEX)
+  await writeFile(target, workspaceIndex(feature, repos, docs, settings.docsDir), 'utf8')
   // The old marker is replaced, so one directory has exactly one index.
-  if (target !== join(featureDir, LEGACY_FEATURE_INDEX)) {
-    await rm(join(featureDir, LEGACY_FEATURE_INDEX), { force: true })
+  if (target !== join(workspaceDir, LEGACY_FEATURE_INDEX)) {
+    await rm(join(workspaceDir, LEGACY_FEATURE_INDEX), { force: true })
   }
   return { path: target, docs }
 }

@@ -35,7 +35,7 @@ export interface PanelRepo {
 }
 
 /** One worktrees directory (a feature). */
-export interface PanelFeature {
+export interface PanelWorkspace {
   name: string
   dir: string
   repos: PanelRepo[]
@@ -70,7 +70,7 @@ export interface PanelSnapshot {
     overviewCacheEntries: number
     error?: string
   }
-  features: PanelFeature[]
+  features: PanelWorkspace[]
   legacy: PanelLegacy[]
   warnings: string[]
   /** Feature the requesting Session is working in, or an empty string when unbound. */
