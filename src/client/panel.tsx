@@ -37,6 +37,9 @@ const snapshotCache = new Map<string, { at: number, value: PanelSnapshot }>()
 const pullsCache = new Map<string, { at: number, value: PanelPulls }>()
 const bindingsCache = new Map<string, { at: number, value: BindingsSnapshot }>()
 
+/** Injected by the client build; lets the footer show which bundle is running. */
+declare const __DSH_WORKBENCH_CLIENT_VERSION__: string
+
 /** Base style of the panel column. */
 const PANEL: CSSProperties = {
   display: 'flex',
@@ -361,9 +364,9 @@ function RepoRow(props: {
         transition: 'background 120ms',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, minWidth: 0, flexWrap: 'wrap', rowGap: 2 }}>
         <TreeGlyph last={last} />
-        <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
+        <span style={{ fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 120px', minWidth: 0 }}>
           {label}
         </span>
         {duplicate && (
@@ -419,7 +422,7 @@ function RepoRow(props: {
           </button>
         </span>
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 16, marginTop: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 16, marginTop: 1, minWidth: 0, flexWrap: 'wrap', rowGap: 2 }}>
         <span
           title={repo.branch === '' ? 'detached HEAD' : `分支 ${repo.branch}`}
           style={{
@@ -596,7 +599,7 @@ function FeatureCard(props: {
             {copiedPath ? '已复制' : '复制路径'}
           </button>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18, flexWrap: 'wrap', rowGap: 2 }}>
           <span
             title={workspace.sessions === undefined || workspace.sessions.length === 0 ? undefined : `绑定：${workspace.sessions.map(sessionName).join('、')}`}
             style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
@@ -2722,6 +2725,8 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}
             {snapshot.pluginVersion === undefined || snapshot.pluginVersion === '' ? '' : ` · 插件 ${snapshot.pluginVersion}`}
+            {' · UI '}
+            {typeof __DSH_WORKBENCH_CLIENT_VERSION__ === 'string' ? __DSH_WORKBENCH_CLIENT_VERSION__ : '?'}
             {snapshot.truncated ? ' · 结果已截断' : ''}
           </div>
         )}
