@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { ToolRunContext, WorkbenchContext } from './dsh.js'
+import type { SessionQueryServiceLike, ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { canonicalPath, isDirectory } from './git.js'
@@ -19,6 +19,7 @@ import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, u
 import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwnerMap, workspaceOwners, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
 import { optionalService, readJsonBody, resolveRouteRoot, resolveSessionTitles, writeJson } from './panel-routes.js'
+import { titlesFromOverviewCache } from './session-titles.js'
 import {
   readConfigSnapshot,
   removeToken,
@@ -313,21 +314,55 @@ export async function handleSettingsRequest(
       // Live Sessions with human titles, for the assign picker. Titles are not in
       // the Session header, so they are read in one batch.
       const root = await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? '')
-      const rows = (optionalService(() => ctx.agents)?.list() ?? [])
-        .map(agent => ({ id: agent.session.id ?? '', cwd: ctx.workingDirectory.get(agent.session) }))
-        .filter(row => row.id !== '')
-      const titles = (await resolveSessionTitles(ctx, rows.map(row => row.id))).titles
-      // Owners let the panel compute usage/ownership without re-scanning Git.
+      const agents = optionalService(() => ctx.agents)
+      const liveIds = new Set((agents?.list() ?? []).map(agent => agent.session.id ?? '').filter(id => id !== ''))
+      // All known Sessions, not just the live ones: the picker mirrors the DSH
+      // Session list. Live ones can be bound immediately; the rest are shown
+      // but cannot take a working directory.
+      const query = typeof ctx.get === 'function'
+        ? ctx.get('sessionQuery') as SessionQueryServiceLike | undefined
+        : undefined
+      const records: Array<{ id: string, cwd: string, origin?: string }> = []
+      try {
+        for (const record of await query?.listSessions() ?? []) {
+          const id = record.header.id ?? ''
+          if (id === '' || record.header.origin === 'subagent') continue
+          records.push({ id, cwd: record.header.cwd ?? '', ...(record.header.origin === undefined ? {} : { origin: record.header.origin }) })
+        }
+      } catch {
+        // Fall back to live Sessions when the query service is unavailable.
+      }
+      for (const agent of agents?.list() ?? []) {
+        const id = agent.session.id ?? ''
+        if (id === '' || records.some(record => record.id === id)) continue
+        let cwd = ''
+        try {
+          cwd = ctx.workingDirectory.get(agent.session)
+        } catch {
+          cwd = ''
+        }
+        records.push({ id, cwd })
+      }
+      const cachedTitles = await titlesFromOverviewCache()
+      const liveTitles = (await resolveSessionTitles(ctx, [...liveIds])).titles
       const owners = await workspaceOwnerMap(ctx, root)
+      const ownersBySession: Record<string, string[]> = {}
+      for (const [path, owner] of Object.entries(owners)) {
+        ownersBySession[owner] = [...(ownersBySession[owner] ?? []), path]
+      }
       writeJson(res, {
         ok: true,
         value: {
-          sessions: rows.map(row => ({
-            id: row.id,
-            ...(titles[row.id] === undefined ? {} : { title: titles[row.id] }),
-            cwd: row.cwd,
-            workspaces: Object.entries(owners).filter(([, owner]) => owner === row.id).map(([path]) => path),
-          })),
+          sessions: records.slice(0, 80).map(record => {
+            const title = liveTitles[record.id] ?? cachedTitles[record.id]
+            return {
+              id: record.id,
+              ...(title === undefined ? {} : { title }),
+              cwd: record.cwd,
+              live: liveIds.has(record.id),
+              workspaces: ownersBySession[record.id] ?? [],
+            }
+          }),
         },
       })
       return true

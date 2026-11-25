@@ -228,6 +228,8 @@ export interface LiveSession {
   cwd: string
   /** Workspace directories this Session has bound. */
   workspaces?: string[]
+  /** Whether the Session is currently running in this Host. */
+  live?: boolean
 }
 
 /**

@@ -408,13 +408,19 @@ function FeatureCard(props: {
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
-  onAssign?: () => void
+  /** Sessions available for the assign picker (management tab only). */
+  sessions?: LiveSession[]
+  onAssignSession?: (sessionId: string, takeover: boolean) => Promise<void>
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, onAssign, nameOf } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, nameOf } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
+  const [assignOpen, setAssignOpen] = useState(false)
+  const [assignValue, setAssignValue] = useState('')
+  const [assignError, setAssignError] = useState<string>()
+  const [assignTakeover, setAssignTakeover] = useState(false)
   const [copiedPath, setCopiedPath] = useState(false)
   const groups = useMemo(() => groupDocs(workspace.docs), [workspace.docs])
   const docCountOf = useCallback((number: number): number => {
@@ -552,14 +558,17 @@ function FeatureCard(props: {
                 添加仓库
               </button>
             )}
-            {onAssign !== undefined && (
+            {onAssignSession !== undefined && (
               <button
                 type="button"
                 title="把这个 Workspace 绑定到某个会话"
-                onClick={() => onAssign()}
+                onClick={() => {
+                  setAssignOpen(current => !current)
+                  setAssignError(undefined)
+                }}
                 style={ghostButton()}
               >
-                绑定到会话
+                {assignOpen ? '收起' : '绑定到会话'}
               </button>
             )}
             {onDelete !== undefined && (
@@ -575,6 +584,51 @@ function FeatureCard(props: {
           </span>
         </div>
       </div>
+      {assignOpen && onAssignSession !== undefined && (
+        <div style={{ borderTop: `1px solid ${TOKEN.border}`, background: TOKEN.surface, padding: '8px 10px', display: 'grid', gap: 6 }}>
+          <div style={{ color: TOKEN.muted, fontSize: 11 }}>
+            选一个会话，把 {workspace.name} 的工作目录切过去；被别的会话占用时会先确认接管。
+          </div>
+          <SearchSelect
+            value={assignValue}
+            options={(sessions ?? []).map(row => ({
+              value: row.id,
+              label: row.title !== undefined && row.title !== '' ? row.title : '未命名会话',
+              hint: row.live === false ? '未运行' : row.cwd,
+            }))}
+            placeholder="搜索会话名…"
+            searchPlaceholder="搜索会话名…"
+            onChange={(value) => {
+              setAssignValue(value)
+              setAssignError(undefined)
+              setAssignTakeover(false)
+            }}
+          />
+          {assignError !== undefined && <div style={{ color: TOKEN.danger, fontSize: 11 }}>{assignError}</div>}
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              style={primaryButton(assignValue === '')}
+              disabled={assignValue === ''}
+              onClick={() => {
+                void (async () => {
+                  try {
+                    await onAssignSession(assignValue, assignTakeover)
+                    setAssignOpen(false)
+                    setAssignValue('')
+                  } catch (reason) {
+                    const message = reason instanceof Error ? reason.message : String(reason)
+                    setAssignError(message)
+                    setAssignTakeover(message.includes('接管'))
+                  }
+                })()
+              }}
+            >
+              {assignTakeover ? '接管并绑定' : '绑定'}
+            </button>
+          </div>
+        </div>
+      )}
       {removingSlot !== undefined && (
         <div style={{ padding: '8px 10px', fontSize: 11.5 }}>
           移除 {removingSlot} 的工作树目录？分支和 docs 保留，有未提交改动会拒绝。
@@ -854,10 +908,11 @@ function SearchSelect(props: {
   value: string
   options: BranchOption[]
   placeholder: string
+  searchPlaceholder?: string
   disabled?: boolean
   onChange: (value: string) => void
 }): ReactNode {
-  const { value, options, placeholder, disabled = false, onChange } = props
+  const { value, options, placeholder, searchPlaceholder = '搜索分支…', disabled = false, onChange } = props
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const chosen = options.find(option => option.value === value)
@@ -910,7 +965,7 @@ function SearchSelect(props: {
             autoFocus
             type="text"
             value={query}
-            placeholder="搜索分支…"
+            placeholder={searchPlaceholder}
             onChange={event => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') setOpen(false)
@@ -1521,10 +1576,6 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const [picking, setPicking] = useState(false)
   const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[] }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
-  const [assigning, setAssigning] = useState<PanelWorkspace>()
-  const [assignTarget, setAssignTarget] = useState('')
-  const [assignNote, setAssignNote] = useState<string>()
-  const [assignTakeover, setAssignTakeover] = useState(false)
   const boundName = snapshot?.boundWorkspace ?? ''
   // Usage and ownership change in other Sessions; the lightweight /sessions
   // poll supplies fresher values than the Git scan, so overlay them here.
@@ -1760,70 +1811,6 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     )
   }
 
-  const doAssign = async (takeover: boolean): Promise<void> => {
-    if (assigning === undefined || assignTarget === '') return
-    setAssignNote(undefined)
-    try {
-      await assignWorkspace(assigning.dir, assignTarget, takeover, sessionId)
-      setAssigning(undefined)
-      setAssignTarget('')
-      await load(true)
-      await loadSessions()
-      await loadBindings()
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason)
-      setAssignNote(message)
-      setAssignTakeover(message.includes('接管'))
-    }
-  }
-
-  if (assigning !== undefined) {
-    const options: BranchOption[] = liveSessions.map(row => ({
-      value: row.id,
-      label: row.title !== undefined && row.title !== '' ? row.title : '未命名会话',
-      hint: row.cwd,
-    }))
-    return (
-      <div style={PANEL}>
-        <div style={HEADER}>
-          <strong style={{ flex: '1 1 auto' }}>把 {assigning.name} 绑定到会话</strong>
-          <button type="button" style={buttonStyle()} onClick={() => setAssigning(undefined)}>取消</button>
-        </div>
-        <div style={CONTENT}>
-          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            选一个会话，把 {assigning.name} 的工作目录切过去。一个 Workspace 同一时刻只属于一个会话；
-            若它已被别的会话绑定，会先让你确认接管。
-          </div>
-          {options.length === 0
-            ? <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>当前进程里没有其它活着的会话。</div>
-            : (
-              <div style={{ display: 'grid', gap: 6 }}>
-                <SearchSelect
-                  value={assignTarget}
-                  options={options}
-                  placeholder="搜索会话名…"
-                  onChange={setAssignTarget}
-                />
-                {assignNote !== undefined && (
-                  <div style={{ color: TOKEN.danger, fontSize: 11 }}>{assignNote}</div>
-                )}
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    style={primaryButton(assignTarget === '')}
-                    disabled={assignTarget === ''}
-                    onClick={() => void doAssign(assignTakeover)}
-                  >
-                    {assignTakeover ? '接管并绑定' : '绑定'}
-                  </button>
-                </div>
-              </div>
-            )}
-        </div>
-      </div>
-    )
-  }
-
   if (picking) {
     const candidates = workspaces.filter(workspace => workspace.name !== boundName)
     return (
@@ -1986,12 +1973,12 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   onAdd={() => addWorktree(workspace)}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
-                  onAssign={() => {
-                    setAssigning(workspace)
-                    setAssignTarget('')
-                    setAssignNote(undefined)
-                    setAssignTakeover(false)
-                    void loadSessions()
+                  sessions={mode === 'admin' ? liveSessions : undefined}
+                  onAssignSession={async (sessionId, takeover) => {
+                    await assignWorkspace(workspace.dir, sessionId, takeover, sessionId)
+                    await load(true)
+                    await loadSessions()
+                    await loadBindings()
                   }}
                 />
               ))}
