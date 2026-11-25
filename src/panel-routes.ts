@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
 import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
+import { isWorkspaceDirectory } from './docs.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
 import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
@@ -155,7 +156,17 @@ export async function resolveRouteRoot(
       const session = sessions?.get(sessionId)
       const opened = session?.header?.cwd ?? session?.cwd
       if (typeof opened === 'string' && opened !== '' && (await isDirectory(opened))) {
-        return canonicalPath(opened)
+        const canonical = await canonicalPath(opened)
+        // A Session opened directly in a Workspace (or a worktree inside one)
+        // belongs to the Workspace's parent project, not to that directory.
+        let probe = canonical
+        for (let depth = 0; depth < 4; depth += 1) {
+          if (await isWorkspaceDirectory(probe)) return dirname(probe)
+          const parent = dirname(probe)
+          if (parent === probe) break
+          probe = parent
+        }
+        return canonical
       }
     } catch {
       // fall through to the explanatory error below

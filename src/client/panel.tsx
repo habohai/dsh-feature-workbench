@@ -2071,7 +2071,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         )}
         {session && (bindings?.entries?.length ?? 0) > 0 && workspaces.every(workspace => workspace.owner !== sessionId) && (
           <div style={{ marginBottom: 10 }}>
-            {sectionLabel(`已绑定 · ${groupBindingEntries(bindings?.entries ?? [], bindings?.active?.path ?? '').length}`)}
+            {sectionLabel(`最近使用 · ${groupBindingEntries(bindings?.entries ?? [], bindings?.active?.path ?? '').length}`)}
             <BindingSwitcher
               entries={bindings?.entries ?? []}
               activePath={bindings?.active?.path ?? ''}

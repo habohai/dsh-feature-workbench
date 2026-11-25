@@ -158,7 +158,7 @@ Workbench（本插件）
 
 ## 绑定与缓存
 
-- 绑定的**权威**是 Session 的工作目录：cwd 在 `<Workspace>` 内即绑定它，切换就是改 cwd；
+- 绑定的**权威**是插件账本；Session 的 cwd 用于对账：cwd 在 `<Workspace>` 内即视为绑定它（直接在某 Workspace 目录里开会话也一样，项目根会自动上溯一层）；
 - 记住哪些 Workspace 是**缓存**（`~/.dsh/dsh-feature-workbench/sessions.json`，每个会话最多 10 个，只生效一个），删掉只会丢快捷入口；
 - 缓存每次启动自动归一：删掉项目已不存在的会话、把仓库级条目折叠到 Workspace、去重、裁剪；
 - 写入是排队 + 原子替换，并发写不会写坏。

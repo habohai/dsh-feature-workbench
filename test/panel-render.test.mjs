@@ -137,11 +137,11 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /未绑定/u)
     assert.doesNotMatch(container.textContent, /session-x/u)
     // Two remembered worktrees of the same requirement collapse into one row.
-    assert.match(container.textContent, /已绑定 · 1/u)
+    assert.match(container.textContent, /最近使用 · 1/u)
     // The Workspace directory itself must be visible on the card.
     assert.match(container.textContent, /\/tmp\/project\/feat-demo/u)
     assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
-    assert.doesNotMatch(container.textContent, /已绑定 · 2/u)
+    assert.doesNotMatch(container.textContent, /最近使用 · 2/u)
 
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.

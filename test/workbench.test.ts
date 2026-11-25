@@ -25,7 +25,7 @@ import { titleFromSessionLog } from '../src/session-titles.js'
 import { zstdCompressSync } from 'node:zlib'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
-import { handlePanelRequest } from '../src/panel-routes.js'
+import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
 import { publishWorkbenchChange } from '../src/events.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
@@ -182,7 +182,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     },
     },
     sessions: {
-      get: (id: string) => ({ id, header: { cwd: root } }),
+      get: (id: string) => ({ id, header: { cwd: sessions.get(id) ?? root } }),
     },
     webServer: {
       register(route) {
@@ -1308,6 +1308,19 @@ describe('pending assignment to a closed Session', () => {
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
+  })
+})
+
+describe('project root resolution', () => {
+  test('walks above a Workspace when the Session opened inside it', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'faq-token', repos: [] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'faq-token'))
+    built.addSession('session-inside', workspaceDir)
+    const resolved = await resolveRouteRoot(built.ctx, normalizeConfig({}), 'session-inside')
+    assert.equal(resolved, await canonicalPath(root))
   })
 })
 
