@@ -155,20 +155,58 @@ export async function resolveRouteRoot(
 export async function resolveSessionTitles(
   ctx: WorkbenchContext,
   ids: readonly string[],
-): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'overviewCache' | 'none' }> {
+  options: { budgetMs?: number } = {},
+): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'sessionTitle' | 'overviewCache' | 'none' }> {
   const wanted = [...new Set(ids.filter(id => id !== ''))]
   if (wanted.length === 0) return { titles: {}, source: 'none' }
-  const fromQuery = await readTitlesFromQuery(ctx, wanted)
-  if (Object.keys(fromQuery).length > 0) return { titles: fromQuery, source: 'sessionQuery' }
-  // The seam is absent in some profiles; the projection cache still knows titles.
-  try {
-    const all = await titlesFromOverviewCache()
-    const picked: Record<string, string> = {}
-    for (const id of wanted) if (all[id] !== undefined) picked[id] = all[id]
-    return Object.keys(picked).length === 0 ? { titles: {}, source: 'none' } : { titles: picked, source: 'overviewCache' }
-  } catch {
-    return { titles: {}, source: 'none' }
+  const titles: Record<string, string> = {}
+  let source: 'sessionQuery' | 'sessionTitle' | 'overviewCache' | 'none' = 'none'
+  const merge = (next: Record<string, string>): void => {
+    for (const [id, title] of Object.entries(next)) if (titles[id] === undefined) titles[id] = title
   }
+  // The query service answers in one batch when it supports titles at all.
+  merge(await readTitlesFromQuery(ctx, wanted))
+  if (Object.keys(titles).length > 0) source = 'sessionQuery'
+  const missing = (): string[] => wanted.filter(id => titles[id] === undefined)
+  // DSH's projection cache covers sessions that are no longer running.
+  if (missing().length > 0) {
+    try {
+      merge(await titlesFromOverviewCache())
+      if (source === 'none' && Object.keys(titles).length > 0) source = 'overviewCache'
+    } catch {
+      // The cache is optional.
+    }
+  }
+  // The session-title seam folds a live Session's log.
+  const seam = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
+  if (seam !== undefined && missing().length > 0) {
+    for (const id of missing()) {
+      const live = typeof ctx.sessions?.get === 'function' ? ctx.sessions.get(id) : undefined
+      try {
+        const title = seam.get(live ?? { header: { id } })?.title
+        if (typeof title === 'string' && title.trim() !== '') {
+          titles[id] = title.trim()
+          source = 'sessionTitle'
+        }
+      } catch {
+        // Ignore one Session's failure; others may still resolve.
+      }
+    }
+  }
+  // Last resort for a handful of ids: read the newest session/title event.
+  const maxLogs = options.budgetMs === undefined ? 8 : Math.max(0, Math.floor(options.budgetMs))
+  for (const id of missing().slice(0, maxLogs)) {
+    try {
+      const title = await titleFromSessionLog(id)
+      if (title !== undefined) {
+        titles[id] = title
+        if (source === 'none') source = 'sessionTitle'
+      }
+    } catch {
+      // Ignore a corrupt log.
+    }
+  }
+  return { titles, source }
 }
 
 /**
