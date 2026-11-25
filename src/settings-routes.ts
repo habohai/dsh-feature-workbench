@@ -375,12 +375,11 @@ export async function handleSettingsRequest(
         const owned = workspacesBySession[row.id] ?? []
         if (!owned.includes(absolute)) workspacesBySession[row.id] = [...owned, absolute]
       }
-      // Running Sessions plus every Session that owns a Workspace (or is known
-      // from the ledger), so closed owners still appear with their name.
+      // Only running Sessions, plus the (possibly closed) owners of a Workspace.
+      // Listing every persisted Session made the picker mostly unusable noise.
       const ids = [...new Set([
         ...liveRows.map(row => row.id),
         ...Object.keys(workspacesBySession),
-        ...Object.keys(meta),
       ])]
       const resolved = (await resolveSessionTitles(ctx, ids)).titles
       const sessions = ids.slice(0, 80).map(id => {
