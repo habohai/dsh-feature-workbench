@@ -377,6 +377,27 @@ function RepoRow(props: {
             style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block', flex: 'none' }}
           />
         )}
+        {repo.integrationBranch === undefined ? (
+          <span title="未设置集成发布分支，直接用本分支发布" style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>
+            直接发布
+          </span>
+        ) : (
+          <span
+            title={`集成发布分支：${repo.integrationBranch}`}
+            style={{
+              color: repo.release?.state === 'pending' ? TOKEN.warning : TOKEN.muted,
+              fontSize: 10.5,
+              flex: 'none',
+              fontFamily: MONO,
+            }}
+          >
+            集成发布：{repo.integrationBranch}
+            {repo.release === undefined || repo.release.state === 'same'
+              ? ''
+              : ` · ${RELEASE_TEXT[repo.release.state] ?? repo.release.state}`}
+            {repo.release?.ahead === undefined ? '' : `（领先 ${repo.release.ahead} / 落后 ${repo.release.behind ?? 0}）`}
+          </span>
+        )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.7, transition: 'opacity 120ms' }}>
           {onConfigure !== undefined && (
             <button
@@ -418,27 +439,6 @@ function RepoRow(props: {
         </span>
         {(pulls?.pulls.length ?? 0) > 0 && (
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{pulls?.pulls.length} PR</span>
-        )}
-        {repo.integrationBranch === undefined ? (
-          <span title="未设置集成发布分支，直接用本分支发布" style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>
-            直接发布
-          </span>
-        ) : (
-          <span
-            title={`集成发布分支：${repo.integrationBranch}`}
-            style={{
-              color: repo.release?.state === 'pending' ? TOKEN.warning : TOKEN.muted,
-              fontSize: 10.5,
-              flex: 'none',
-              fontFamily: MONO,
-            }}
-          >
-            集成发布：{repo.integrationBranch}
-            {repo.release === undefined || repo.release.state === 'same'
-              ? ''
-              : ` · ${RELEASE_TEXT[repo.release.state] ?? repo.release.state}`}
-            {repo.release?.ahead === undefined ? '' : `（领先 ${repo.release.ahead} / 落后 ${repo.release.behind ?? 0}）`}
-          </span>
         )}
       </div>
       {(pulls?.pulls.length ?? 0) > 0 || pulls?.error !== undefined ? (

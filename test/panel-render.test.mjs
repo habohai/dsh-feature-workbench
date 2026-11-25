@@ -55,7 +55,14 @@ test('the panel renders and opens the create form', async () => {
     workspaces: [{
       name: 'feat-demo',
       dir: '/tmp/project/feat-demo',
-      repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
+      repos: [{
+        name: 'taichu-info',
+        path: '/tmp/project/feat-demo/taichu-info',
+        branch: 'feat/demo',
+        dirty: false,
+        integrationBranch: 'dev',
+        release: { state: 'pending', branch: 'dev', ahead: 1, behind: 2 },
+      }],
       docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
     }],
     legacy: [],
@@ -135,6 +142,7 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /dcu-mlu 监控/u)
     // Ownership is always rendered, even when nobody owns the Workspace.
     assert.match(container.textContent, /未绑定/u)
+    assert.match(container.textContent, /集成发布：dev/u)
     assert.doesNotMatch(container.textContent, /session-x/u)
     // Two remembered worktrees of the same requirement collapse into one row.
     assert.match(container.textContent, /最近使用 · 1/u)
