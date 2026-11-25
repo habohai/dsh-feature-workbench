@@ -418,9 +418,14 @@ function RepoRow(props: {
           </span>
         )}
         {onConfigure !== undefined && (
-          <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.55 }}>
-            <button type="button" style={ghostButton()} title="设置集成发布分支（共享 dev 环境用）" onClick={() => onConfigure()}>
-              集成分支
+          <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
+            <button
+              type="button"
+              style={ghostButton()}
+              title="设置或修改集成发布分支（共享 dev 环境用）；未设置时直接发布 feat 分支"
+              onClick={() => onConfigure()}
+            >
+              {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
             </button>
             {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
               <button type="button" style={ghostButton()} title="fetch 远端集成发布分支并重算状态" onClick={() => onRefreshRelease()}>
@@ -2475,10 +2480,16 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
             searchPlaceholder="搜索分支…"
             onChange={setBranchValue}
           />
+          <input
+            style={{ ...INPUT, fontFamily: MONO, fontSize: 11.5, marginTop: 6 }}
+            placeholder="也可以直接输入分支名（例如 dev）"
+            value={branchValue}
+            onChange={event => setBranchValue(event.target.value)}
+          />
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <button type="button" style={buttonStyle()} disabled={branchValue === ''} onClick={() => void saveBranchEdit('set')}>保存</button>
+            <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('set')}>保存</button>
             <button type="button" style={buttonStyle()} onClick={() => void saveBranchEdit('clear')}>清除（直接发布）</button>
-            <button type="button" style={buttonStyle()} disabled={branchValue === ''} onClick={() => void saveBranchEdit('apply-all')}>应用到全部开发仓库</button>
+            <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('apply-all')}>应用到全部开发仓库</button>
           </div>
         </div>
       </div>
