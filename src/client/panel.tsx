@@ -1899,12 +1899,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.danger, fontSize: 12, lineHeight: 1.8, marginBottom: 10 }}>
-            这个 Workspace 已被 {claiming.sessions.length} 个会话绑定：
-            {claiming.sessions.map(row => snapshot?.sessionTitles?.[row.sessionId] ?? row.sessionId).join('、')}。
+            这个 Workspace 当前绑定在「{claiming.sessions.map(row => sessionName(row.sessionId)).join('、')}」。
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
-            一个会话同时只绑定一个 Workspace。继续会先把这些会话**解绑回项目根目录**，再把本会话绑定过来；
-            它们记得的 Workspace 列表不会丢。
+            一个 Workspace 同一时刻只属于一个会话。继续会先解绑原会话（工作目录回到项目根目录），
+            再把本会话绑定过来；原会话记住的 Workspace 列表不会丢。
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" style={primaryButton()} onClick={() => void doBind(claiming.path, true)}>
@@ -1927,7 +1926,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            选一个已有 Workspace 绑定到当前会话。若它正被别的会话使用，会先让你确认是否把它们解绑。
+            选一个已有 Workspace 绑定到当前会话。已绑定其它会话的会显示「切换到本会话」，确认后会先解绑原会话。
           </div>
           {candidates.length === 0 && (
             <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>
@@ -1944,17 +1943,48 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   {workspace.name}
                 </span>
                 <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{workspace.repos.length} 仓库</span>
-                {(workspace.sessions?.length ?? 0) > 0 && (
-                  <span
-                    style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    title={workspace.sessions?.map(sessionName).join('、')}
-                  >
-                    {workspace.sessions?.length} 会话在用（{workspace.sessions?.slice(0, 2).map(sessionName).join('、')}）
-                  </span>
-                )}
-                <button type="button" style={buttonStyle()} onClick={() => void bind(workspace.dir, workspace.name)}>
-                  绑定
-                </button>
+                <span
+                  style={{
+                    color: workspace.owner === sessionId ? TOKEN.muted : workspace.owner === undefined ? TOKEN.muted : TOKEN.danger,
+                    fontSize: 10.5,
+                    flex: 'none',
+                    maxWidth: 220,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={workspace.owner === undefined ? undefined : sessionName(workspace.owner)}
+                >
+                  {workspace.owner === undefined
+                    ? '未绑定'
+                    : workspace.owner === sessionId
+                      ? `本会话已绑定 · ${sessionName(workspace.owner)}`
+                      : `已绑定 · ${sessionName(workspace.owner)}`}
+                </span>
+                {workspace.owner === sessionId
+                  ? (
+                    <button type="button" disabled style={buttonStyle()}>已绑定</button>
+                  )
+                  : (
+                    <button
+                      type="button"
+                      style={buttonStyle()}
+                      onClick={() => {
+                        if (workspace.owner !== undefined) {
+                          // Confirm the takeover in the shared page, then bind here.
+                          setClaiming({
+                            path: workspace.dir,
+                            workspace: workspace.name,
+                            sessions: [{ sessionId: workspace.owner, cwd: '' }],
+                          })
+                          return
+                        }
+                        void bind(workspace.dir, workspace.name)
+                      }}
+                    >
+                      {workspace.owner === undefined ? '绑定' : '切换到本会话'}
+                    </button>
+                  )}
               </div>
             ))}
           </div>
