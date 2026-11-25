@@ -626,11 +626,11 @@ function FeatureCard(props: {
             {onLeave !== undefined && (
               <button
                 type="button"
-                title="把工作目录移回项目根目录，但保留这个 Workspace 的归属"
+                title="取消激活：把工作目录移回项目根目录，但保留这个 Workspace 的归属，之后可再激活"
                 onClick={() => onLeave()}
                 style={ghostButton()}
               >
-                退出目录
+                取消激活
               </button>
             )}
             {onRelease !== undefined && workspace.owner !== undefined && (
@@ -2167,7 +2167,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         )}
         {session && bound === undefined && workspaces.some(workspace => workspace.owner === sessionId) && (
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 8 }}>
-            当前工作目录不在任何 Workspace 里。本会话拥有 {workspaces.filter(workspace => workspace.owner === sessionId).length} 个 Workspace，点「切换」进入。
+            当前工作目录不在任何 Workspace 里。本会话拥有 {workspaces.filter(workspace => workspace.owner === sessionId).length} 个 Workspace，点「激活这个 Workspace」进入。
           </div>
         )}
         {session && workspaces
@@ -2190,7 +2190,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   : undefined}
                 activate={isActive
                   ? (occupied ? { label: '接管到本会话', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)
-                  : (ownedHere ? { label: '切换到这个 Workspace', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)}
+                  : (ownedHere ? { label: '激活这个 Workspace', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)}
                 onOpen={(row, doc) => void openDoc(row, doc)}
                 onAdd={() => addWorktree(workspace)}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
