@@ -1216,7 +1216,6 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [customBranch, setCustomBranch] = useState<Record<string, boolean>>({})
   const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [integrations, setIntegrations] = useState<Record<string, string>>({})
-  const [refDrafts, setRefDrafts] = useState<Array<{ source: string, name: string, slot: string, branch: string }>>([])
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -1320,8 +1319,6 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     }),
   ]
   const total = entries.length
-  const validRefs = refDrafts.filter(draft =>
-    draft.branch.trim() !== '' && (draft.source.trim() !== '' || draft.name.trim() !== ''))
   const duplicateNames = new Set(
     (repos ?? []).map(repo => repo.name).filter((name, index, all) => all.indexOf(name) !== index),
   )
@@ -1331,8 +1328,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
       setError('先填需求名，例如 feat-dcu-mlu')
       return
     }
-    if (total === 0 && adding && validRefs.length === 0) {
-      setError('添加时至少选择一个开发仓库，或填写一个参考仓库')
+    if (total === 0 && adding) {
+      setError('添加开发仓库时至少选一个仓库')
       return
     }
     setBusy(true)
@@ -1349,14 +1346,6 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           ...(releases[entry.key] === true ? { release: true } : {}),
           ...(integrations[entry.key] === undefined || integrations[entry.key] === '' ? {} : { integrationBranch: integrations[entry.key] }),
         })),
-        ...(validRefs.length > 0 ? {
-          refs: validRefs.map(draft => ({
-              ...(draft.source.trim() === '' ? {} : { source: draft.source.trim() }),
-              ...(draft.name.trim() === '' ? {} : { name: draft.name.trim() }),
-              ...(draft.slot.trim() === '' ? {} : { slot: draft.slot.trim() }),
-              branch: draft.branch.trim(),
-            })),
-        } : {}),
         enter,
         fetch: fetchFirst,
       })
@@ -1475,8 +1464,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
       <div style={CONTENT}>
         <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 10 }}>
           {adding
-            ? '勾选要加进来的开发仓库 → 在「已选」里选分支 → 添加；只想加参考仓库时跳过勾选，直接填下面的参考仓库。已有仓库、分支和文档都不动。'
-            : '勾选开发仓库 → 在「已选」里选分支 → 创建；下面的参考仓库可选。一个需求一个目录，每个仓库进去后各自建工作树。'}
+            ? '勾选要加进来的开发仓库 → 在「已选」里选分支 → 添加。已有仓库、分支和文档都不动。'
+            : '勾选开发仓库 → 在「已选」里选分支 → 创建。一个需求一个目录，每个仓库进去后各自建工作树。'}
         </div>
 
         <FormLabel text="需求名" hint={adding ? '这个 Workspace 的名字，已固定' : '创建后就是 <项目>/<需求> 目录'}>
@@ -1542,7 +1531,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         </div>
 
         <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 6px' }}>
-          2. 已选 {total === 0 ? (adding ? '（还没有选；也可以只加参考仓库）' : '（可不选：只建 docs 与索引，开发时再加仓库）') : `· ${total}`}
+          2. 已选 {total === 0 ? (adding ? '（还没有选）' : '（可不选：只建 docs 与索引，开发时再加仓库）') : `· ${total}`}
         </div>
         {total === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.7 }}>
@@ -1718,51 +1707,6 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           </div>
         )}
 
-        <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 4px' }}>参考仓库（可选，只读）</div>
-        <div style={{ color: TOKEN.muted, fontSize: 10.5, marginBottom: 6, lineHeight: 1.6 }}>
-          用于对照另一个仓库的代码：固定一个已有分支，不创建分支，不参与 PR 与发布。
-        </div>
-        {refDrafts.map((draft, index) => (
-          <div key={`ref-${index}`} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '8px 10px', marginBottom: 6, display: 'grid', gap: 6 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: 8 }}>
-              <input
-                style={{ ...INPUT, fontFamily: MONO, fontSize: 11.5 }}
-                placeholder="本地路径或 Git URL"
-                value={draft.source}
-                onChange={event => setRefDrafts(current => current.map((row, i) => i === index ? { ...row, source: event.target.value } : row))}
-              />
-              <input
-                style={{ ...INPUT, fontFamily: MONO, fontSize: 11.5 }}
-                placeholder="已存在的分支"
-                value={draft.branch}
-                onChange={event => setRefDrafts(current => current.map((row, i) => i === index ? { ...row, branch: event.target.value } : row))}
-              />
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
-              <input
-                style={{ ...INPUT, fontSize: 11.5 }}
-                placeholder="仓库名（可留空）"
-                value={draft.name}
-                onChange={event => setRefDrafts(current => current.map((row, i) => i === index ? { ...row, name: event.target.value } : row))}
-              />
-              <input
-                style={{ ...INPUT, fontSize: 11.5 }}
-                placeholder="目录名（可留空）"
-                value={draft.slot}
-                onChange={event => setRefDrafts(current => current.map((row, i) => i === index ? { ...row, slot: event.target.value } : row))}
-              />
-            </div>
-            <button type="button" style={ghostButton()} onClick={() => setRefDrafts(current => current.filter((_, i) => i !== index))}>移除</button>
-          </div>
-        ))}
-        <button
-          type="button"
-          style={ghostButton()}
-          onClick={() => setRefDrafts(current => [...current, { source: '', name: '', slot: '', branch: '' }])}
-        >
-          ＋ 添加参考仓库
-        </button>
-
       </div>
       <div style={FOOTER}>
         {error === undefined ? null : (
@@ -1770,15 +1714,15 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
         )}
         <button
           type="button"
-          style={primaryButton(busy || (adding && total === 0 && validRefs.length === 0))}
-          disabled={busy || (adding && total === 0 && validRefs.length === 0)}
+          style={primaryButton(busy || (adding && total === 0))}
+          disabled={busy || (adding && total === 0)}
           onClick={() => void submit()}
         >
           {busy
             ? '处理中…'
             : total === 0
               ? (adding
-                ? (validRefs.length > 0 ? '仅添加参考仓库' : '先勾选仓库或填写参考仓库')
+                ? '先勾选仓库'
                 : '仅创建 Workspace（不含仓库）')
               : adding
                 ? `添加到 ${initialFeature}（${total}）`
@@ -1790,6 +1734,173 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
             创建后绑定到本会话
           </label>
         )}
+      </div>
+    </div>
+  )
+}
+
+/** Pick existing local repositories (or URLs) and pin one existing branch each. */
+function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel: () => void; onCreated: () => void }): ReactNode {
+  const { sessionId, workspace, onCancel, onCreated } = props
+  const [repos, setRepos] = useState<LocalRepository[]>()
+  const [refreshing, setRefreshing] = useState(false)
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const [branches, setBranches] = useState<Record<string, string>>({})
+  const [urls, setUrls] = useState('')
+  const [urlBranches, setUrlBranches] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+
+  const loadRepos = useCallback((withFetch: boolean): void => {
+    setRefreshing(true)
+    fetchLocalRepositories(sessionId, { fetch: withFetch }).then((list) => {
+      setRepos(list)
+      setError(undefined)
+    }, (reason: unknown) => {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }).finally(() => {
+      setRefreshing(false)
+    })
+  }, [sessionId])
+
+  useEffect(() => {
+    loadRepos(false)
+  }, [loadRepos])
+
+  const branchOptions = (repo: LocalRepository): BranchOption[] =>
+    [...new Set((repo.branches ?? []).map(name => name.replace(/^origin\//u, '')))]
+      .filter(name => name !== '' && name !== 'HEAD')
+      .sort()
+      .map(name => ({ value: name, label: name }))
+
+  const chosen = (repos ?? []).filter(repo => picked[repo.path] === true)
+  const urlList = urls.split('\n').map(line => line.trim()).filter(line => line !== '')
+  const ready = chosen.every(repo => (branches[repo.path] ?? '') !== '')
+    && urlList.every(url => (urlBranches[url] ?? '') !== '')
+    && (chosen.length > 0 || urlList.length > 0)
+
+  const submit = async (): Promise<void> => {
+    if (!ready) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      for (const repo of chosen) {
+        await referenceAction({
+          action: 'add',
+          workspace,
+          source: repo.path,
+          name: repo.name,
+          branch: branches[repo.path],
+          sessionId,
+        })
+      }
+      for (const url of urlList) {
+        await referenceAction({
+          action: 'add',
+          workspace,
+          source: url,
+          branch: urlBranches[url],
+          sessionId,
+        })
+      }
+      onCreated()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <div style={HEADER}>
+        <strong style={{ flex: '1 1 auto' }}>添加参考仓库 · {workspace}</strong>
+        <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
+      </div>
+      <div style={CONTENT}>
+        <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
+          参考仓库只用于读代码：选一个**已有分支**，不创建分支、不参与 PR 与发布。会挂到{' '}
+          <code style={{ fontFamily: MONO }}>{workspace}/refs/&lt;目录名&gt;</code>。
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0 6px' }}>
+          <span style={{ fontSize: 12, fontWeight: 600, flex: '1 1 auto' }}>1. 选择仓库</span>
+          <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 10.5, color: TOKEN.muted }}>
+            <input type="checkbox" checked={false} onChange={() => loadRepos(true)} />
+            先 fetch
+          </label>
+          <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(false)}>刷新</button>
+        </div>
+        {error !== undefined && <div style={{ color: TOKEN.danger, fontSize: 11, marginBottom: 6 }}>{error}</div>}
+        <div style={{ display: 'grid', gap: 6 }}>
+          {(repos ?? []).map(repo => (
+            <div key={repo.path} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '7px 9px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={picked[repo.path] === true}
+                  onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
+                />
+                <span style={{ fontFamily: MONO, fontSize: 12, flex: '1 1 auto' }}>{repo.name}</span>
+                <span style={{ color: TOKEN.muted, fontSize: 10.5 }}>{repo.currentBranch || repo.defaultBranch}</span>
+              </label>
+            </div>
+          ))}
+          {(repos ?? []).length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>项目里没有可选的本地仓库，可在下面粘贴 Git URL。</div>
+          )}
+        </div>
+
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 4px' }}>2. 选择分支</div>
+        {chosen.length === 0 && <div style={{ color: TOKEN.muted, fontSize: 11 }}>先勾选上面的仓库。</div>}
+        <div style={{ display: 'grid', gap: 8 }}>
+          {chosen.map(repo => (
+            <div key={repo.path} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '8px 10px' }}>
+              <div style={{ fontFamily: MONO, fontSize: 11.5, marginBottom: 6 }}>{repo.name}</div>
+              <FormLabel text="参考分支" hint="已有分支，不会新建">
+                <SearchSelect
+                  value={branches[repo.path] ?? ''}
+                  options={branchOptions(repo)}
+                  placeholder="选择已有分支"
+                  onChange={value => setBranches(current => ({ ...current, [repo.path]: value }))}
+                />
+              </FormLabel>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 4px' }}>或粘贴仓库地址</div>
+        <div style={{ color: TOKEN.muted, fontSize: 10.5, marginBottom: 4 }}>
+          一行一个；每行需要填写它要固定的已存在分支
+        </div>
+        <textarea
+          rows={2}
+          value={urls}
+          placeholder={'https://gitee.com/acme/other-repo.git'}
+          onChange={event => setUrls(event.target.value)}
+          style={{ ...INPUT, resize: 'vertical', lineHeight: 1.6, fontFamily: MONO, fontSize: 11 }}
+        />
+        {urlList.length > 0 && (
+          <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+            {urlList.map(url => (
+              <div key={url} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '8px 10px' }}>
+                <div style={{ fontFamily: MONO, fontSize: 11, marginBottom: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={url}>
+                  {url}
+                </div>
+                <input
+                  style={{ ...INPUT, fontFamily: MONO, fontSize: 11.5 }}
+                  placeholder="已存在的分支名"
+                  value={urlBranches[url] ?? ''}
+                  onChange={event => setUrlBranches(current => ({ ...current, [url]: event.target.value }))}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div style={FOOTER}>
+        <button type="button" style={primaryButton(busy || !ready)} disabled={busy || !ready} onClick={() => void submit()}>
+          {busy ? '添加中…' : `添加参考仓库（${chosen.length + urlList.length}）`}
+        </button>
       </div>
     </div>
   )
@@ -1816,6 +1927,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
+  const [referenceAdding, setReferenceAdding] = useState<PanelWorkspace>()
   const [bindings, setBindings] = useState<BindingsSnapshot | undefined>(cachedBindings?.value)
   const [picking, setPicking] = useState(false)
   const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' }>()
@@ -2170,6 +2282,22 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId])
 
+  if (referenceAdding !== undefined) {
+    return (
+      <ReferencePanel
+        sessionId={sessionId}
+        workspace={referenceAdding.name}
+        onCancel={() => setReferenceAdding(undefined)}
+        onCreated={() => {
+          setReferenceAdding(undefined)
+          void load(true)
+          void loadSessions()
+          void loadBindings()
+        }}
+      />
+    )
+  }
+
   if (creating) {
     return (
       <div style={PANEL}>
@@ -2452,7 +2580,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   : (ownedHere ? { label: '激活这个 Workspace', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)}
                 onOpen={(row, doc) => void openDoc(row, doc)}
                 onAdd={() => addWorktree(workspace)}
-                onAddReference={() => addWorktree(workspace)}
+                onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
@@ -2492,7 +2620,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
                   onAdd={() => addWorktree(workspace)}
-                onAddReference={() => addWorktree(workspace)}
+                onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
