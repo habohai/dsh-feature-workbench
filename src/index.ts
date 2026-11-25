@@ -28,7 +28,13 @@ with workspace_adopt.
 Workspace documents live in <workspace>/docs: prd.md and design.md at the top, per-PR review findings in \
 pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \
 Write them with workspace_docs_write, giving each reviewer agent its own author label, so later bug work can read \
-the questions that were raised on the PR.`
+the questions that were raised on the PR.
+
+One Session may own several Workspaces, but exactly one is active: the Workspace its working directory is inside. \
+Treat that one as the current requirement — write its documents there and change code in its repositories. \
+Switching (bind a Workspace, enter a worktree, or workspace_create with enter) changes the active Workspace and the \
+default docs destination. When the session is not inside any Workspace, pass workspace explicitly to \
+workspace_docs_write.`
 
 /**
  * Register the tools and the convention paragraph.
