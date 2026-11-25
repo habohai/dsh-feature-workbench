@@ -269,7 +269,7 @@ function SettingsCardInner(): ReactNode {
       </div>
 
       {message === undefined ? null : (
-        <div style={{ color: message.tone === 'error' ? TOKEN.warning : TOKEN.muted, fontSize: 11.5, lineHeight: 1.6 }}>
+        <div style={{ color: message.tone === 'error' ? TOKEN.danger : TOKEN.muted, fontSize: 11.5, lineHeight: 1.6 }}>
           {message.text}
         </div>
       )}

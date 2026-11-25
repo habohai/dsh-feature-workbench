@@ -388,7 +388,7 @@ function RepoRow(props: {
           <span
             title={`集成发布分支：${repo.integrationBranch}`}
             style={{
-              color: repo.release?.state === 'pending' ? TOKEN.warning : TOKEN.muted,
+              color: repo.release?.state === 'pending' ? TOKEN.danger : TOKEN.muted,
               fontSize: 10.5,
               flex: 'none',
               fontFamily: MONO,
@@ -1534,7 +1534,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   {repo.name}
                 </span>
                 {repo.dirty && (
-                  <span style={{ color: TOKEN.warning, fontSize: 10, flex: 'none' }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
+                  <span style={{ color: TOKEN.danger, fontSize: 10, flex: 'none' }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
                 )}
                 {repo.behind !== undefined && repo.behind > 0 && (
                   <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }} title="落后默认主干（勾选「先 fetch」可刷新）">落后 {repo.behind}</span>
@@ -1724,7 +1724,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
       </div>
       <div style={FOOTER}>
         {error === undefined ? null : (
-          <div style={{ color: TOKEN.warning, fontSize: 11.5, lineHeight: 1.6, width: '100%' }}>{error}</div>
+          <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.6, width: '100%' }}>{error}</div>
         )}
         <button
           type="button"
@@ -2699,7 +2699,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         )}
 
         {!session && legacy.length > 0 && (
-          <section style={{ border: `1px solid ${TOKEN.warning}`, borderRadius: 9, padding: '8px 10px', marginTop: 12 }}>
+          <section style={{ border: `1px solid ${TOKEN.danger}`, borderRadius: 9, padding: '8px 10px', marginTop: 12 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
               <strong style={{ fontSize: 12.5 }}>遗留工作树 · {legacy.length}</strong>
               <span style={{ color: TOKEN.muted, fontSize: 11 }}>仍直接躺在项目根目录</span>
