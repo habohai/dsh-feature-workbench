@@ -50,9 +50,29 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   }
   const registerPanel = (scoped: WorkbenchContext): void => registerWorkbenchRoutes(scoped, settings)
   const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
-  // Normalize the remembered-worktrees cache once per start: drop vanished
-  // projects, collapse repository-level entries into their Workspace.
-  void migrateBindings().catch(() => undefined)
+  // Normalize the remembered cache, then seed the plugin ledger from it and
+  // drop Workspaces that no longer exist. Each step is independent so one
+  // failure cannot skip the others.
+  void (async () => {
+    try {
+      await migrateBindings()
+    } catch {
+      // A corrupt cache should not stop the ledger import below.
+    }
+    try {
+      const remembered = await rememberedBySession()
+      for (const [sessionId, record] of Object.entries(remembered)) {
+        await importLegacyBindings(record.projectRoot, { [sessionId]: record.workspaces })
+      }
+    } catch {
+      // Importing is best effort; live cwd is reconciled on panel reads.
+    }
+    try {
+      await pruneLedger()
+    } catch {
+      // Pruning is best effort.
+    }
+  })()
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
     ctx.inject(['webServer', 'sessions', 'workingDirectory', 'agents'], registerPanel)

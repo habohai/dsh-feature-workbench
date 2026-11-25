@@ -35,6 +35,9 @@ const cordisEntry = pathToFileURL(join(
 const { Context, Service } = await import(cordisEntry)
 
 const project = await mkdtemp(join(tmpdir(), 'feature-workbench-verify-'))
+// Keep verification off the real plugin home: its ledger would otherwise learn
+// this throwaway project.
+process.env.DSH_WORKBENCH_HOME = join(project, 'workbench-home')
 await mkdir(join(project, 'feat-demo', 'docs'), { recursive: true })
 await writeFile(join(project, 'feat-demo', 'WORKSPACE.md'), '# feat-demo\n', 'utf8')
 await writeFile(join(project, 'feat-demo', 'docs', 'prd.md'), '# PRD\n正文内容\n', 'utf8')

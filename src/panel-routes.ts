@@ -389,6 +389,24 @@ export async function handlePanelRequest(
           delete bindings[name]
         }
       }
+      // DSH's projections remember which Session last worked in a directory,
+      // including Sessions that are closed now. Seed missing bindings from them so
+      // a restart does not erase who owns a Workspace.
+      const projections = await readSessionProjections()
+      for (const [id, projection] of Object.entries(projections)) {
+        if (projection.cwd === undefined) continue
+        const name = workspaceNameOf(await canonicalPath(projection.cwd), await canonicalPath(root))
+        if (name === undefined || bindings[name] !== undefined) continue
+        if (!snapshot.workspaces.some(workspace => workspace.name === name)) continue
+        await bindInLedger(root, name, id, { source: 'cwd', ...(projection.title === undefined ? {} : { title: projection.title }) })
+        bindings[name] = {
+          owner: id,
+          ...(projection.title === undefined ? {} : { ownerTitle: projection.title }),
+          boundAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          source: 'cwd',
+        }
+      }
       const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
         const sessions = await sessionsIn(workspace.dir)
         const repos = await Promise.all(workspace.repos.map(async (repo) => {
