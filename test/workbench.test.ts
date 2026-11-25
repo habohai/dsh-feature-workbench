@@ -1675,6 +1675,38 @@ describe('reference repositories and integration branch', () => {
   })
 })
 
+describe('creating with references and an integration branch', () => {
+  test('records both from the create call', { timeout: 90_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'dev'], { cwd: repo })
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    await run('git', ['remote', 'add', 'origin', repo], { cwd: repo })
+    await run('git', ['push', '-q', 'origin', 'main', 'dev'], { cwd: repo })
+    const built = install(root, {})
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-create-refs',
+      repos: [{ name: 'taichu-info', integrationBranch: 'dev' }],
+      refs: [{ name: 'taichu-info-ref', source: repo, branch: 'dev' }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created).slice(0, 500))
+    assert.equal(created.references.length, 1)
+    assert.equal(created.references[0].slot, 'taichu-info-ref')
+    assert.equal(created.references[0].ref, 'origin/dev')
+    // Real feature work makes it genuinely ahead of dev.
+    const worktree = join(root, 'feat-create-refs', 'taichu-info')
+    await writeFile(join(worktree, 'feature.txt'), 'x', 'utf8')
+    await run('git', ['add', '.'], { cwd: worktree })
+    await run('git', ['commit', '-qm', 'feature work'], { cwd: worktree })
+    const listed = await call(built, 'workspace_list', { workspace: 'feat-create-refs' }, root)
+    const workspace = listed.workspaces.find((row: { name: string }) => row.name === 'feat-create-refs')
+    assert.equal(workspace.references.length, 1)
+    assert.equal(workspace.repos[0].integrationBranch, 'dev')
+    assert.equal(workspace.repos[0].release.state, 'pending')
+  })
+})
+
 describe('pull query scope', () => {
   test('session scope only queries the bound Workspace', { timeout: 60_000 }, async () => {
     const root = await tempProject()

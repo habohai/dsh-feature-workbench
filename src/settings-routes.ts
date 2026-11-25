@@ -27,7 +27,7 @@ import {
 } from './settings-store.js'
 import { collectPulls } from './pulls.js'
 import { addReference, listReferenceBranches, refreshReference, removeReference } from './refs.js'
-import { releaseStatus } from './integration.js'
+import { refreshIntegrationStatus, releaseStatus } from './integration.js'
 import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
 import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
 import { readSessionProjections } from './session-state.js'
@@ -634,6 +634,13 @@ export async function handleSettingsRequest(
       if (!(await isDirectory(workspaceDir))) throw new Error(`Workspace 不存在：${workspaceDir}`)
       const branch = typeof body.branch === 'string' && body.branch.trim() !== '' ? body.branch.trim() : undefined
       const slot = typeof body.slot === 'string' ? body.slot.trim() : ''
+      if (action === 'refresh') {
+        if (slot === '') throw new Error('refresh 需要 slot')
+        const release = await refreshIntegrationStatus(root, settings, { signal: AbortSignal.timeout(120_000) }, workspace, slot)
+        invalidatePanel(root)
+        writeJson(res, { ok: true, value: { action, release } })
+        return true
+      }
       if (action === 'apply-all') {
         if (branch === undefined) throw new Error('apply-all 需要 branch')
         const scan = await scanProject(root, settings, { includeLegacy: false })

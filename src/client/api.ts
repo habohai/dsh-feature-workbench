@@ -194,7 +194,8 @@ export function createWorkspace(
   sessionId: string | undefined,
   input: {
     workspace: string
-    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string; release?: boolean }>
+    repos: Array<{ name?: string; slot?: string; source?: string; branch?: string; base?: string; release?: boolean; integrationBranch?: string }>
+    refs?: Array<{ name?: string; slot?: string; source?: string; branch: string }>
     enter: boolean
     /** Fetch origin before creating (the base then follows the remote trunk). */
     fetch?: boolean
@@ -336,7 +337,7 @@ export function referenceAction(input: {
  * @returns the resulting release status, when any.
  */
 export function integrationAction(input: {
-  action: 'set' | 'clear' | 'apply-all'
+  action: 'set' | 'clear' | 'apply-all' | 'refresh'
   workspace: string
   slot?: string
   branch?: string

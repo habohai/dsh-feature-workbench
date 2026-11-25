@@ -8,7 +8,12 @@
  * fetched — refreshing is an explicit action.
  */
 
+import { join } from 'node:path'
+import type { WorkbenchSettings } from './config.js'
+import type { ToolRunContext } from './dsh.js'
 import { git } from './git.js'
+import { workspacePath } from './layout.js'
+import { integrationBranchOf } from './workspace-manifest.js'
 
 /** State of one repository's release target. */
 export type ReleaseState = 'direct' | 'same' | 'missing' | 'merged' | 'pending'
@@ -55,4 +60,38 @@ export async function releaseStatus(
     ...(Number.isFinite(ahead) ? { ahead } : {}),
     ...(Number.isFinite(behind) ? { behind } : {}),
   }
+}
+
+
+/**
+ * Fetch the integration branch and recompute its status.
+ *
+ * Fetching is explicit: the panel shows stale status until the user asks for
+ * fresh remote state, because the shared branch moves with other developers.
+ * @param root - project root.
+ * @param settings - normalized settings.
+ * @param exec - tool execution context.
+ * @param workspace - Workspace name.
+ * @param slot - repository worktree directory name.
+ * @returns the refreshed status.
+ */
+export async function refreshIntegrationStatus(
+  root: string,
+  settings: WorkbenchSettings,
+  exec: ToolRunContext,
+  workspace: string,
+  slot: string,
+): Promise<ReleaseStatus> {
+  const workspaceDir = workspacePath(root, workspace)
+  const branch = await integrationBranchOf(workspaceDir, slot)
+  if (branch === undefined || branch === '') return { state: 'direct' }
+  const target = join(workspaceDir, slot)
+  const options = { signal: exec.signal, timeoutMs: settings.gitTimeoutMs }
+  const fetched = await git(['-C', target, 'fetch', 'origin', branch], {
+    ...options,
+    timeoutMs: Math.max(settings.gitTimeoutMs, 60_000),
+    allowFailure: true,
+  })
+  if (!fetched.ok) throw new Error(`fetch origin ${branch} 失败：${fetched.detail}`)
+  return releaseStatus(target, options, branch)
 }

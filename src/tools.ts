@@ -23,7 +23,7 @@ import { ensureDocsTree, syncWorkspaceIndex, writeDoc } from './docs.js'
 import { DOC_KINDS, requireWorkspaceName, workspacePath } from './layout.js'
 import { invalidatePanel } from './panel-data.js'
 import { addReference, refreshReference, removeReference, type ReferenceInput, type ReferenceOutcome } from './refs.js'
-import { releaseStatus } from './integration.js'
+import { refreshIntegrationStatus, releaseStatus } from './integration.js'
 import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
 import { invalidatePulls } from './pulls.js'
 import type { DocKind } from './layout.js'
@@ -235,7 +235,7 @@ interface DocsWriteResult {
 /** Arguments of `workspace_configure`. */
 interface ConfigureArgs {
   action: 'add-reference' | 'remove-reference' | 'refresh-reference'
-    | 'set-integration' | 'clear-integration' | 'apply-integration-all'
+    | 'set-integration' | 'clear-integration' | 'apply-integration-all' | 'refresh-integration'
   workspace?: string
   slot?: string
   name?: string
@@ -298,6 +298,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
               source: { type: 'string', description: 'Existing main checkout path or a Git URL (https/ssh/git/file). A URL without a local checkout at <project>/<name> is cloned there first. Defaults to <project>/<name>.' },
               branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<workspace without prefix>.' },
               base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to the repository\'s default trunk (origin/HEAD → main → master), falling back to HEAD.' },
+              integrationBranch: { type: 'string', description: 'Optional shared integration/release branch for this repository (e.g. dev). Omit to release the feature branch directly.' },
             },
             required: ['name'],
           },
@@ -374,7 +375,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           type: 'string',
           enum: [
             'add-reference', 'remove-reference', 'refresh-reference',
-            'set-integration', 'clear-integration', 'apply-integration-all',
+            'set-integration', 'clear-integration', 'apply-integration-all', 'refresh-integration',
           ],
           description: 'What to change.',
         },
@@ -439,6 +440,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         if (args.slot === undefined || args.slot.trim() === '') throw new Error('clear-integration 需要 slot')
         await setIntegrationBranch(workspaceDir, args.slot.trim(), undefined)
         release = { state: 'direct' }
+      } else if (args.action === 'refresh-integration') {
+        if (args.slot === undefined || args.slot.trim() === '') throw new Error('refresh-integration 需要 slot')
+        release = await refreshIntegrationStatus(root, settings, exec, workspace, args.slot.trim())
       } else {
         if (args.branch === undefined || args.branch.trim() === '') throw new Error('apply-integration-all 需要 branch')
         const scan = await scanProject(root, settings, { signal: exec.signal, includeLegacy: false })

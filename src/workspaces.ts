@@ -31,7 +31,7 @@ import { mapLimit } from './async.js'
 import { addReference, describeReferences, type ReferenceInput, type ReferenceOutcome } from './refs.js'
 import { projectRootOf } from './docs.js'
 import { releaseStatus } from './integration.js'
-import { readManifest } from './workspace-manifest.js'
+import { readManifest, setIntegrationBranch } from './workspace-manifest.js'
 import { bindInLedger } from './ledger.js'
 
 /** Upper bound on repositories per workspace request. */
@@ -53,6 +53,8 @@ export interface RepoSpecInput {
   base?: string
   /** Release an existing branch from the main checkout before attaching it. */
   release?: boolean
+  /** Optional shared integration/release branch for this repository. */
+  integrationBranch?: string
 }
 
 /** Normalized repository request. */
@@ -64,6 +66,8 @@ export interface RepoSpec {
   base?: string
   /** Release an existing branch from the main checkout before attaching it. */
   release?: boolean
+  /** Optional shared integration/release branch for this repository. */
+  integrationBranch?: string
 }
 
 /** Arguments of `workspace_create`. */
@@ -239,6 +243,7 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       throw new Error(`repos[${index}] needs a name, or a remote source URL to derive it from`)
     }
     const slot = requireRepositoryName(optional('slot') ?? name)
+    const integrationBranch = optional('integrationBranch')
     return {
       name,
       slot,
@@ -246,6 +251,7 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       branch: optional('branch'),
       base: optional('base'),
       ...(entry.release === true ? { release: true } : {}),
+      ...(integrationBranch === undefined ? {} : { integrationBranch }),
     }
   })
 }
@@ -433,6 +439,12 @@ export async function createFeature(
         ...(occupied === undefined ? {} : { occupied }),
       })
     }
+  }
+  for (const spec of specs) {
+    if (spec.integrationBranch === undefined) continue
+    const outcome = repos.find(row => row.slot === spec.slot)
+    if (outcome === undefined || outcome.status === 'failed') continue
+    await setIntegrationBranch(workspaceDir, spec.slot, spec.integrationBranch)
   }
   const references: ReferenceOutcome[] = []
   for (const input of args.refs ?? []) {
