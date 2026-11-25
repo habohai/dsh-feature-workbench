@@ -377,7 +377,22 @@ function RepoRow(props: {
             style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block', flex: 'none' }}
           />
         )}
-        <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.55, transition: 'opacity 120ms' }}>
+        <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.7, transition: 'opacity 120ms' }}>
+          {onConfigure !== undefined && (
+            <button
+              type="button"
+              style={ghostButton()}
+              title="设置或修改集成发布分支（共享 dev 环境用）；未设置时直接发布 feat 分支"
+              onClick={() => onConfigure()}
+            >
+              {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
+            </button>
+          )}
+          {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
+            <button type="button" style={ghostButton()} title="fetch 远端集成发布分支并重算状态" onClick={() => onRefreshRelease()}>
+              刷新
+            </button>
+          )}
           <button type="button" style={ghostButton()} title="移除这个 worktree（默认保留分支）" onClick={() => onRemove(repo.name)}>
             移除
           </button>
@@ -404,34 +419,25 @@ function RepoRow(props: {
         {(pulls?.pulls.length ?? 0) > 0 && (
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{pulls?.pulls.length} PR</span>
         )}
-        {repo.release !== undefined && (
-          <span
-            title={repo.release.branch === undefined ? '未设置集成发布分支，直接用本分支发布' : `集成发布分支：${repo.release.branch}`}
-            style={{ color: repo.release.state === 'pending' ? TOKEN.warning : TOKEN.muted, fontSize: 10.5, flex: 'none' }}
-          >
-            {repo.release.state === 'direct'
-              ? '直接发布'
-              : repo.release.state === 'same'
-                ? '无需合并'
-                : `→ ${repo.release.branch ?? '?'} · ${RELEASE_TEXT[repo.release.state] ?? repo.release.state}`}
-            {repo.release.ahead === undefined ? '' : `（领先 ${repo.release.ahead} / 落后 ${repo.release.behind ?? 0}）`}
+        {repo.integrationBranch === undefined ? (
+          <span title="未设置集成发布分支，直接用本分支发布" style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>
+            直接发布
           </span>
-        )}
-        {onConfigure !== undefined && (
-          <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
-            <button
-              type="button"
-              style={ghostButton()}
-              title="设置或修改集成发布分支（共享 dev 环境用）；未设置时直接发布 feat 分支"
-              onClick={() => onConfigure()}
-            >
-              {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
-            </button>
-            {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
-              <button type="button" style={ghostButton()} title="fetch 远端集成发布分支并重算状态" onClick={() => onRefreshRelease()}>
-                刷新
-              </button>
-            )}
+        ) : (
+          <span
+            title={`集成发布分支：${repo.integrationBranch}`}
+            style={{
+              color: repo.release?.state === 'pending' ? TOKEN.warning : TOKEN.muted,
+              fontSize: 10.5,
+              flex: 'none',
+              fontFamily: MONO,
+            }}
+          >
+            集成发布：{repo.integrationBranch}
+            {repo.release === undefined || repo.release.state === 'same'
+              ? ''
+              : ` · ${RELEASE_TEXT[repo.release.state] ?? repo.release.state}`}
+            {repo.release?.ahead === undefined ? '' : `（领先 ${repo.release.ahead} / 落后 ${repo.release.behind ?? 0}）`}
           </span>
         )}
       </div>
