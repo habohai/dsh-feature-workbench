@@ -1213,6 +1213,14 @@ describe('assigning a Workspace to a Session', () => {
       assert.equal((JSON.parse(released.read()) as { ok: boolean }).ok, true, released.read().slice(0, 200))
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
       assert.deepEqual(await listRemembered('session-other', root), [])
+
+      // A live Session whose cwd is inside a Workspace owns it even without a
+      // cache entry (for example right after a restart).
+      built.addSession('session-cwd', workspaceDir)
+      const listedCwd = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listedCwd.res)
+      const cwdRows = (JSON.parse(listedCwd.read()) as { value: { sessions: Array<{ id: string, workspaces?: string[] }> } }).value.sessions
+      assert.deepEqual(cwdRows.find(row => row.id === 'session-cwd')?.workspaces, [workspaceDir])
     } finally {
       process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }

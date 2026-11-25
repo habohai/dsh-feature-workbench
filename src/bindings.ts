@@ -387,13 +387,34 @@ export async function workspaceOwnerMap(
     if (id !== '') live.add(id)
   }
   const canonicalRoot = await canonicalPath(root)
-  const store = await readStore()
   const owners: Record<string, string> = {}
+  // A live Session sitting inside a Workspace owns it even when the cache has no
+  // entry for it yet (for example right after a restart or an external bind).
+  for (const agent of ctx.agents?.list() ?? []) {
+    const sessionId = agent.session.id ?? ''
+    if (sessionId === '') continue
+    let cwd = ''
+    try {
+      cwd = ctx.workingDirectory.get(agent.session)
+    } catch {
+      continue
+    }
+    if (cwd === '') continue
+    const canonicalCwd = await canonicalPath(cwd)
+    if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
+    const relative = canonicalCwd.slice(canonicalRoot.length + 1)
+    const name = relative.split(sep)[0] ?? ''
+    if (name === '') continue
+    const workspaceDir = join(canonicalRoot, name)
+    if (!(await isWorkspaceDirectory(workspaceDir))) continue
+    owners[workspaceDir] = sessionId
+  }
+  const store = await readStore()
   for (const [sessionId, record] of Object.entries(store.sessions)) {
     if (!live.has(sessionId)) continue
     for (const entry of record.entries) {
       if (!entry.path.startsWith(canonicalRoot)) continue
-      owners[entry.path] = sessionId
+      owners[entry.path] ??= sessionId
     }
   }
   return owners
