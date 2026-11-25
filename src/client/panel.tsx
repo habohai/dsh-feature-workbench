@@ -187,8 +187,8 @@ function stateLabel(state: string): string {
 }
 
 /** One pull row: number, state, title, and how many documents mention it. */
-function PullRow(props: { pull: PanelPull; docs: number; depth?: number }) {
-  const { pull, docs, depth = 0 } = props
+function PullRow(props: { pull: PanelPull; docs: number; depth?: number; onOpen?: (url: string) => void }) {
+  const { pull, docs, depth = 0, onOpen } = props
   const [hover, setHover] = useState(false)
   const row: CSSProperties = {
     display: 'flex',
@@ -223,9 +223,16 @@ function PullRow(props: { pull: PanelPull; docs: number; depth?: number }) {
       href={pull.url}
       target="_blank"
       rel="noreferrer"
-      title={`在浏览器打开 PR #${pull.number}`}
+      title={`打开 PR #${pull.number}`}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onClick={(event) => {
+        if (onOpen === undefined) return
+        // Follow the app's link preference: DSH's in-app browser tab by default,
+        // with the system browser still available from the anchor's context menu.
+        event.preventDefault()
+        onOpen(pull.url)
+      }}
       style={row}
     >
       {content}
@@ -354,9 +361,10 @@ function RepoRow(props: {
   onRemove: (slot: string) => void
   onConfigure?: () => void
   onRefreshRelease?: () => void
+  onOpenPull?: (url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenPull, docsOf } = props
   const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
@@ -455,7 +463,7 @@ function RepoRow(props: {
       {(pulls?.pulls.length ?? 0) > 0 || pulls?.error !== undefined ? (
         <div style={{ borderLeft: `1px solid ${TOKEN.border}`, marginLeft: 5, paddingLeft: 8, marginTop: 2 }}>
           {(pulls?.pulls ?? []).filter(pull => pull.state === 'open').map(pull => (
-            <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} />
+            <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })} />
           ))}
           {(() => {
             const done = (pulls?.pulls ?? []).filter(pull => pull.state !== 'open')
@@ -470,7 +478,7 @@ function RepoRow(props: {
                   {showDone ? '收起' : `已合并/已关闭 ${done.length} 个`}
                 </button>
                 {showDone && done.map(pull => (
-                  <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} />
+                  <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })} />
                 ))}
               </>
             )
@@ -510,6 +518,7 @@ function FeatureCard(props: {
   onConfigureBranch?: (repo: PanelRepo) => void
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
+  onOpenPull?: (url: string) => void
   onRemoveReference?: (slot: string) => void
   /** Inline warning shown above the card body (ownership mismatch). */
   warning?: string
@@ -517,7 +526,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenPull, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -839,6 +848,7 @@ function FeatureCard(props: {
                   onRemove={setRemovingSlot}
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
+                  onOpenPull={onOpenPull}
                   docsOf={docCountOf}
                 />
               ))}
@@ -2173,6 +2183,20 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [branchEdit, branchValue, sessionId, load])
 
+  const openPull = useCallback((url: string): void => {
+    if (url === '') return
+    try {
+      const tabs = ctx.sidebarRight
+      if (tabs !== undefined && typeof tabs.openTab === 'function') {
+        tabs.openTab('browser', { params: { url } })
+        return
+      }
+    } catch {
+      // Fall through to the system browser when the in-app browser is absent.
+    }
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }, [ctx])
+
   const refreshRelease = useCallback(async (workspace: PanelWorkspace, repo: PanelRepo): Promise<void> => {
     setError(undefined)
     try {
@@ -2651,6 +2675,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
+                onOpenPull={openPull}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                 onRelease={ownedHere ? () => releaseHere(workspace) : undefined}
                 onLeave={isActive && ownedHere ? () => void leaveHere() : undefined}
@@ -2691,6 +2716,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
+                onOpenPull={openPull}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   sessions={mode === 'admin' ? liveSessions : undefined}
                   onRequestSessions={() => void loadSessions(true)}
