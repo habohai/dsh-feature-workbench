@@ -1910,7 +1910,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
 /** The Session tab: only the worktrees this Session is bound to. */
 export function PanelBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="Workspace">
+    <ErrorBoundary label="工作台">
       <WorkbenchSurface ctx={props.ctx} mode="session" />
     </ErrorBoundary>
   )
@@ -1919,7 +1919,7 @@ export function PanelBody(props: { ctx: ClientContext }) {
 /** The management tab: every other requirement plus the legacy worktrees. */
 export function AdminBody(props: { ctx: ClientContext }) {
   return (
-    <ErrorBoundary label="Workspace 管理">
+    <ErrorBoundary label="工作台管理">
       <WorkbenchSurface ctx={props.ctx} mode="admin" />
     </ErrorBoundary>
   )

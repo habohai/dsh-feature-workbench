@@ -73,7 +73,7 @@ function TokenHostRow(props: {
 /** The settings card registered into the `settings.section` slot. */
 export function SettingsCard(): ReactNode {
   return (
-    <ErrorBoundary label="Workspace 设置">
+    <ErrorBoundary label="工作台设置">
       <SettingsCardInner />
     </ErrorBoundary>
   )

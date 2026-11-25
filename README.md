@@ -129,7 +129,8 @@ PR 按各 slot 的 origin 与分支查询。合并主干、打 tag 仍是显式�
 
 | 词 | 指什么 |
 | --- | --- |
-| **Workspace** | 本插件的抽象：`<项目>/<需求>/` 这个目录，一个需求一个；里面放各仓库的 git worktree 和 `docs/` |
+| **工作台（Workbench）** | 插件的产品名：`特性工作台 / Feature Workbench`，页签与设置分区都叫这个 |
+| **Workspace** | 本插件的核心抽象：`<项目>/<需求>/` 这个目录，一个需求一个；里面放各仓库的 git worktree 和 `docs/` |
 | **git worktree** | 单个仓库的一个检出，即 `Workspace/<仓库>/`，有自己的分支 |
 
 所以：**一个 Session 绑定一个 Workspace**；一个 Workspace 下面有多个 git worktree。
