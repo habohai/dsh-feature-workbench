@@ -161,7 +161,7 @@ test('the panel renders and opens the create form', async () => {
     assert.ok(addButton !== undefined)
     addButton.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    assert.match(container.textContent, /添加仓库 · feat-demo/u)
+    assert.match(container.textContent, /添加开发仓库 · feat-demo/u)
     assert.equal(container.querySelector('input[placeholder="feat-dcu-mlu"]').readOnly, true)
     assert.equal([...container.querySelectorAll('input[type="checkbox"]')].at(-1).checked, false)
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()

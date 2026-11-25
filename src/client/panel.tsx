@@ -1457,7 +1457,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div style={HEADER}>
         <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {adding ? `添加仓库 · ${initialFeature}` : '新建 Workspace'}
+          {adding ? `添加开发仓库 · ${initialFeature}` : '新建 Workspace'}
         </strong>
         <button type="button" style={buttonStyle()} onClick={onCancel}>取消</button>
       </div>
@@ -1744,6 +1744,7 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
   const { sessionId, workspace, onCancel, onCreated } = props
   const [repos, setRepos] = useState<LocalRepository[]>()
   const [refreshing, setRefreshing] = useState(false)
+  const [fetchFirst, setFetchFirst] = useState(false)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [urls, setUrls] = useState('')
@@ -1824,30 +1825,49 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0 6px' }}>
           <span style={{ fontSize: 12, fontWeight: 600, flex: '1 1 auto' }}>1. 选择仓库</span>
-          <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 10.5, color: TOKEN.muted }}>
-            <input type="checkbox" checked={false} onChange={() => loadRepos(true)} />
+          <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted, fontSize: 11, flex: 'none' }}>
+            <input type="checkbox" checked={fetchFirst} onChange={event => setFetchFirst(event.target.checked)} />
             先 fetch
           </label>
-          <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(false)}>刷新</button>
+          <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(fetchFirst)}>
+            {refreshing ? '刷新中…' : '刷新'}
+          </button>
         </div>
         {error !== undefined && <div style={{ color: TOKEN.danger, fontSize: 11, marginBottom: 6 }}>{error}</div>}
-        <div style={{ display: 'grid', gap: 6 }}>
-          {(repos ?? []).map(repo => (
-            <div key={repo.path} style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 8, padding: '7px 9px' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+        <div style={{ display: 'grid', gap: 6, maxHeight: 260, overflow: 'auto', paddingRight: 2 }}>
+          {repos === undefined && <div style={{ color: TOKEN.muted, fontSize: 11 }}>读取中…</div>}
+          {repos !== undefined && repos.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11 }}>项目根目录下没有可用的主检出，直接粘贴地址吧。</div>
+          )}
+          {(repos ?? []).map((repo) => {
+            const checked = picked[repo.path] === true
+            return (
+              <label
+                key={repo.path}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  minWidth: 0,
+                  border: `1px solid ${TOKEN.border}`,
+                  borderRadius: 8,
+                  padding: '7px 10px',
+                  background: checked ? TOKEN.surface : 'transparent',
+                  cursor: 'pointer',
+                }}
+              >
                 <input
                   type="checkbox"
-                  checked={picked[repo.path] === true}
+                  checked={checked}
                   onChange={event => setPicked(current => ({ ...current, [repo.path]: event.target.checked }))}
                 />
-                <span style={{ fontFamily: MONO, fontSize: 12, flex: '1 1 auto' }}>{repo.name}</span>
-                <span style={{ color: TOKEN.muted, fontSize: 10.5 }}>{repo.currentBranch || repo.defaultBranch}</span>
+                <span style={{ fontFamily: MONO, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', minWidth: 0 }}>
+                  {repo.name}
+                </span>
+                <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{repo.currentBranch || repo.defaultBranch}</span>
               </label>
-            </div>
-          ))}
-          {(repos ?? []).length === 0 && (
-            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>项目里没有可选的本地仓库，可在下面粘贴 Git URL。</div>
-          )}
+            )
+          })}
         </div>
 
         <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 4px' }}>2. 选择分支</div>
