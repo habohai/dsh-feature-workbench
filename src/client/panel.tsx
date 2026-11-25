@@ -187,8 +187,14 @@ function stateLabel(state: string): string {
 }
 
 /** One pull row: number, state, title, and how many documents mention it. */
-function PullRow(props: { pull: PanelPull; docs: number; depth?: number; onOpen?: (url: string) => void }) {
-  const { pull, docs, depth = 0, onOpen } = props
+function PullRow(props: {
+  pull: PanelPull
+  docs: number
+  depth?: number
+  onOpen?: (url: string) => void
+  onMenu?: (event: { clientX: number, clientY: number }, url: string) => void
+}) {
+  const { pull, docs, depth = 0, onOpen, onMenu } = props
   const [hover, setHover] = useState(false)
   const row: CSSProperties = {
     display: 'flex',
@@ -228,10 +234,14 @@ function PullRow(props: { pull: PanelPull; docs: number; depth?: number; onOpen?
       onMouseLeave={() => setHover(false)}
       onClick={(event) => {
         if (onOpen === undefined) return
-        // Follow the app's link preference: DSH's in-app browser tab by default,
-        // with the system browser still available from the anchor's context menu.
+        // Follow the app's link preference: DSH's in-app browser tab by default.
         event.preventDefault()
         onOpen(pull.url)
+      }}
+      onContextMenu={(event) => {
+        if (onMenu === undefined) return
+        event.preventDefault()
+        onMenu({ clientX: event.clientX, clientY: event.clientY }, pull.url)
       }}
       style={row}
     >
@@ -362,9 +372,10 @@ function RepoRow(props: {
   onConfigure?: () => void
   onRefreshRelease?: () => void
   onOpenPull?: (url: string) => void
+  onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenPull, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenPull, onPullMenu, docsOf } = props
   const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
@@ -463,7 +474,14 @@ function RepoRow(props: {
       {(pulls?.pulls.length ?? 0) > 0 || pulls?.error !== undefined ? (
         <div style={{ borderLeft: `1px solid ${TOKEN.border}`, marginLeft: 5, paddingLeft: 8, marginTop: 2 }}>
           {(pulls?.pulls ?? []).filter(pull => pull.state === 'open').map(pull => (
-            <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })} />
+            <PullRow
+              key={pull.number}
+              pull={pull}
+              docs={docsOf(pull.number)}
+              depth={1}
+              {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })}
+              {...(onPullMenu === undefined ? {} : { onMenu: onPullMenu })}
+            />
           ))}
           {(() => {
             const done = (pulls?.pulls ?? []).filter(pull => pull.state !== 'open')
@@ -478,7 +496,14 @@ function RepoRow(props: {
                   {showDone ? '收起' : `已合并/已关闭 ${done.length} 个`}
                 </button>
                 {showDone && done.map(pull => (
-                  <PullRow key={pull.number} pull={pull} docs={docsOf(pull.number)} depth={1} {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })} />
+                  <PullRow
+              key={pull.number}
+              pull={pull}
+              docs={docsOf(pull.number)}
+              depth={1}
+              {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })}
+              {...(onPullMenu === undefined ? {} : { onMenu: onPullMenu })}
+            />
                 ))}
               </>
             )
@@ -519,6 +544,7 @@ function FeatureCard(props: {
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
   onOpenPull?: (url: string) => void
+  onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
   /** Inline warning shown above the card body (ownership mismatch). */
   warning?: string
@@ -526,7 +552,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenPull, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -849,6 +875,7 @@ function FeatureCard(props: {
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
                   onOpenPull={onOpenPull}
+                  onPullMenu={onPullMenu}
                   docsOf={docCountOf}
                 />
               ))}
@@ -2002,6 +2029,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [picking, setPicking] = useState(false)
   const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
+  const [pullMenu, setPullMenu] = useState<{ x: number, y: number, url: string }>()
   const [branchEdit, setBranchEdit] = useState<{ workspace: PanelWorkspace, repo: PanelRepo }>()
   const [branchChoices, setBranchChoices] = useState<BranchChoices>()
   const [branchValue, setBranchValue] = useState('')
@@ -2182,6 +2210,33 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       setBranchError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [branchEdit, branchValue, sessionId, load])
+
+  const openExternal = useCallback((url: string): void => {
+    // Prefer a native shell bridge when the desktop exposes one; otherwise ask the
+    // browser for a new window (Web profiles open this in the system browser).
+    const native = (window as unknown as { dsh?: { openExternal?: (target: string) => void } }).dsh
+    try {
+      if (native?.openExternal !== undefined) {
+        native.openExternal(url)
+        return
+      }
+    } catch {
+      // fall through to window.open
+    }
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }, [])
+
+  useEffect(() => {
+    if (pullMenu === undefined) return
+    const close = (): void => setPullMenu(undefined)
+    const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') close() }
+    document.addEventListener('click', close)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('click', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [pullMenu])
 
   const openPull = useCallback((url: string): void => {
     if (url === '') return
@@ -2676,6 +2731,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenPull={openPull}
+                onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                 onRelease={ownedHere ? () => releaseHere(workspace) : undefined}
                 onLeave={isActive && ownedHere ? () => void leaveHere() : undefined}
@@ -2717,6 +2773,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenPull={openPull}
+                onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   sessions={mode === 'admin' ? liveSessions : undefined}
                   onRequestSessions={() => void loadSessions(true)}
@@ -2768,6 +2825,42 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           </section>
         )}
 
+        {pullMenu !== undefined && (
+          <div
+            style={{
+              position: 'fixed',
+              left: Math.max(8, Math.min(pullMenu.x, window.innerWidth - 210)),
+              top: Math.max(8, Math.min(pullMenu.y, window.innerHeight - 120)),
+              zIndex: 80,
+              display: 'grid',
+              gap: 2,
+              background: TOKEN.surface,
+              border: `1px solid ${TOKEN.border}`,
+              borderRadius: 6,
+              padding: 4,
+              boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+            }}
+            onClick={event => event.stopPropagation()}
+          >
+            <button type="button" style={ghostButton()} onClick={() => { openPull(pullMenu.url); setPullMenu(undefined) }}>
+              在 DSH 浏览器打开
+            </button>
+            <button type="button" style={ghostButton()} onClick={() => { openExternal(pullMenu.url); setPullMenu(undefined) }}>
+              在系统浏览器打开
+            </button>
+            <button
+              type="button"
+              style={ghostButton()}
+              onClick={() => {
+                const write = navigator.clipboard?.writeText(pullMenu.url)
+                if (write !== undefined) void write.catch(() => undefined)
+                setPullMenu(undefined)
+              }}
+            >
+              复制链接
+            </button>
+          </div>
+        )}
         {snapshot !== undefined && snapshot.scannedAt !== '' && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 8 }}>
             扫描于 {clockTime(snapshot.scannedAt)}

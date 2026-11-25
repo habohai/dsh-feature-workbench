@@ -88,7 +88,24 @@ test('the panel renders and opens the create form', async () => {
         branches: ['main', 'feat/some-long-workspace', 'origin/main'],
       }])
     }
-    if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, workspaces: [], notes: [], scannedAt: '' })
+    if (String(url).includes('/pulls')) return envelope({
+      tokenConfigured: true,
+      workspaces: [{
+        workspace: 'feat-demo',
+        repos: [{
+          repo: 'taichu-info',
+          host: 'gitee.com',
+          ownerRepo: 'acme/taichu-info',
+          branch: 'feat/demo',
+          pulls: [
+            { number: 7, title: '进行中的改动', state: 'open', branch: 'feat/demo', url: 'https://gitee.com/acme/taichu-info/pulls/7', updatedAt: '' },
+            { number: 8, title: '已经合入的改动', state: 'merged', branch: 'feat/demo', url: 'https://gitee.com/acme/taichu-info/pulls/8', updatedAt: '' },
+          ],
+        }],
+      }],
+      notes: [],
+      scannedAt: '',
+    })
     if (String(url).includes('/bindings')) {
       return envelope({
         active: { workspace: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
@@ -184,6 +201,19 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /taichu-info/u)
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    // Only in-progress PRs show; merged ones fold behind a toggle.
+    assert.match(container.textContent, /进行中的改动/u)
+    assert.doesNotMatch(container.textContent, /已经合入的改动/u)
+    assert.match(container.textContent, /已合并\/已关闭 1 个/u)
+    const prLink = [...container.querySelectorAll('a')].find(link => link.textContent?.includes('#7'))
+    assert.ok(prLink !== undefined)
+    prLink.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 30))
+    assert.match(container.textContent, /在 DSH 浏览器打开/u)
+    assert.match(container.textContent, /在系统浏览器打开/u)
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 20))
+
     const removeButton = [...container.querySelectorAll('button')].find(button => button.textContent === '移除')
     assert.ok(removeButton !== undefined)
     removeButton.click()
