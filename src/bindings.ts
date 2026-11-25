@@ -413,8 +413,14 @@ export async function workspaceOwnerMap(
   // Durable projections carry the latest cwd even for closed Sessions.
   try {
     const projections = await readSessionProjections()
+    const liveIds = new Set(
+      (ctx.agents?.list() ?? []).map(agent => agent.session.id ?? '').filter(id => id !== ''),
+    )
     for (const [id, projection] of Object.entries(projections)) {
       if (projection.cwd === undefined) continue
+      // Live Sessions are covered by their real cwd; a stale projection must not
+      // re-claim a Workspace after an explicit release.
+      if (liveIds.has(id)) continue
       const canonicalCwd = await canonicalPath(projection.cwd)
       if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
       const name = canonicalCwd.slice(canonicalRoot.length + 1).split(sep)[0] ?? ''

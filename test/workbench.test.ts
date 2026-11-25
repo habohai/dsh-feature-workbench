@@ -27,6 +27,8 @@ import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
 import { publishWorkbenchChange } from '../src/events.js'
+import { invalidateSessionProjections } from '../src/session-state.js'
+import { releaseInLedger } from '../src/ledger.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
@@ -1321,6 +1323,39 @@ describe('project root resolution', () => {
     built.addSession('session-inside', workspaceDir)
     const resolved = await resolveRouteRoot(built.ctx, normalizeConfig({}), 'session-inside')
     assert.equal(resolved, await canonicalPath(root))
+  })
+})
+
+describe('stale projection ownership', () => {
+  test('does not re-claim a released Workspace from a live Session projection', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'faq-token', repos: [] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'faq-token'))
+    // Explicit release with the Session back at the project root; the projection
+    // below then lags behind that release.
+    await built.ctx.workingDirectory.set({ session: { id: 'session-under-test', header: { cwd: root } } }, root)
+    built.setCwd(root)
+    await releaseInLedger(root, 'faq-token')
+    // The projection still points at the Workspace right after an explicit
+    // release; only closed Sessions may seed ownership from it.
+    const dir = join(process.env.DSH_HOME ?? '', 'storages', 'session_projcache', 'sessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'session-under-test.json'), JSON.stringify({
+      record: { rows: { workingDirectory: { ver: 1, seq: 1, val: workspaceDir }, title: { ver: 1, seq: 1, val: '在线 token 工厂报错排查' } } },
+    }), 'utf8')
+    invalidateSessionProjections()
+    let body = ''
+    const res = {
+      writeHead() {},
+      setHeader() {},
+      write(chunk: string) { body += chunk; return true },
+      end(chunk?: string) { if (typeof chunk === 'string') body += chunk },
+    }
+    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-under-test&legacy=0' }
+    await handlePanelRequest(built.ctx, normalizeConfig({ root }), req as never, res as never)
+    const value = (JSON.parse(body) as { value: { workspaces: Array<{ name: string, owner?: string }> } }).value
+    assert.equal(value.workspaces.find(row => row.name === 'faq-token')?.owner, undefined)
   })
 })
 

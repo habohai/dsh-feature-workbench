@@ -490,8 +490,12 @@ export async function handlePanelRequest(
       // including Sessions that are closed now. Seed missing bindings from them so
       // a restart does not erase who owns a Workspace.
       const projections = await withTimeout(readSessionProjections(), 1_000, {})
+      const liveIdSet = new Set(sessionCwds.map(row => row.id))
       for (const [id, projection] of Object.entries(projections)) {
         if (projection.cwd === undefined) continue
+        // A live Session's projection can lag its real cwd (for example right
+        // after an explicit unbind); live cwd reconciliation already covers it.
+        if (liveIdSet.has(id)) continue
         const name = workspaceNameOf(await canonicalPath(projection.cwd), await canonicalPath(root))
         if (name === undefined || bindings[name] !== undefined) continue
         if (!snapshot.workspaces.some(workspace => workspace.name === name)) continue
