@@ -1973,14 +1973,14 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
           <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目…</div>
         )}
 
-        {session && snapshot !== undefined && bound === undefined && (
+        {session && snapshot !== undefined && bound === undefined && workspaces.every(workspace => workspace.owner !== sessionId) && (
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8 }}>
             当前会话没有绑定 Workspace。
             <br />
             用「＋ 新建」建一组，或点「绑定已有」选一组已经存在的。
           </div>
         )}
-        {session && (bindings?.entries?.length ?? 0) > 0 && (
+        {session && (bindings?.entries?.length ?? 0) > 0 && workspaces.every(workspace => workspace.owner !== sessionId) && (
           <div style={{ marginBottom: 10 }}>
             {sectionLabel(`已绑定 · ${groupBindingEntries(bindings?.entries ?? [], bindings?.active?.path ?? '').length}`)}
             <BindingSwitcher
@@ -1991,20 +1991,36 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
             />
           </div>
         )}
-        {session && bound !== undefined && (
-          <FeatureCard
-            workspace={bound}
-            nameOf={sessionName}
-            selfSessionId={sessionId}
-            pulls={pullsOf(bound)}
-            badge="本会话"
-            onOpen={(row, doc) => void openDoc(row, doc)}
-            onBind={path => void bind(path, bound.name)}
-            onAdd={() => addWorktree(bound)}
-            onDelete={(mode, slot) => void removeWorktrees(bound, mode, slot)}
-            onUnbind={() => void unbind()}
-          />
+        {session && bound === undefined && workspaces.some(workspace => workspace.owner === sessionId) && (
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 8 }}>
+            当前工作目录不在任何 Workspace 里。本会话拥有 {workspaces.filter(workspace => workspace.owner === sessionId).length} 个 Workspace，点「切换」进入。
+          </div>
         )}
+        {session && workspaces
+          .filter(workspace => workspace.owner === sessionId || workspace.name === boundName)
+          .sort((left, right) => (left.name === boundName ? -1 : 0) - (right.name === boundName ? -1 : 0))
+          .map(workspace => (
+            <div key={workspace.dir}>
+              <FeatureCard
+                workspace={workspace}
+                nameOf={sessionName}
+                selfSessionId={sessionId}
+                pulls={pullsOf(workspace)}
+                badge={workspace.name === boundName ? '当前' : '本会话'}
+                onOpen={(row, doc) => void openDoc(row, doc)}
+                onAdd={() => addWorktree(workspace)}
+                onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
+                onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
+              />
+              {workspace.name !== boundName && (
+                <div style={{ marginTop: -6, marginBottom: 10, paddingLeft: 2 }}>
+                  <button type="button" style={buttonStyle()} onClick={() => void bind(workspace.dir, workspace.name)}>
+                    切换到这个 Workspace
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
 
         {!session && workspaces.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
@@ -2016,9 +2032,15 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
           <>
             {sectionLabel(`所有 Workspace · ${workspaces.length}`)}
             <div style={{ display: 'grid', gap: 8 }}>
-              {/* The bound Workspace comes first: it is the one this Session
-                  works in, and the rest are context. */}
-              {(bound === undefined ? workspaces : [bound, ...others]).map(workspace => (
+              {/* This Session's Workspaces lead: the one it sits in, then the ones
+                  it owns, then the rest alphabetically. */}
+              {[...workspaces]
+                .sort((left, right) => {
+                  const rank = (workspace: PanelWorkspace): number =>
+                    workspace.name === boundName ? 0 : workspace.owner === sessionId ? 1 : 2
+                  return rank(left) - rank(right) || left.name.localeCompare(right.name)
+                })
+                .map(workspace => (
                 <FeatureCard
                   key={workspace.dir}
                   workspace={workspace}
