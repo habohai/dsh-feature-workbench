@@ -16,9 +16,9 @@ import { canonicalPath, isDirectory } from './git.js'
 import { isInside } from './git.js'
 import { listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
-import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwners, sessionsUsing } from './bindings.js'
+import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwnerMap, workspaceOwners, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
-import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
+import { optionalService, readJsonBody, resolveRouteRoot, resolveSessionTitles, writeJson } from './panel-routes.js'
 import {
   readConfigSnapshot,
   removeToken,
@@ -140,6 +140,8 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/forget`
     || pathname === `${SETTINGS_API_PATH}/occupancy`
     || pathname === `${SETTINGS_API_PATH}/adopt`
+    || pathname === `${SETTINGS_API_PATH}/sessions`
+    || pathname === `${SETTINGS_API_PATH}/assign`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -301,6 +303,53 @@ export async function handleSettingsRequest(
         ...(body.deleteBranch === true ? { deleteBranch: true } : {}),
       })
       writeJson(res, { ok: true, value: result })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/sessions`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      // Live Sessions with human titles, for the assign picker. Titles are not in
+      // the Session header, so they are read in one batch.
+      const root = await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? '')
+      const rows = (optionalService(() => ctx.agents)?.list() ?? [])
+        .map(agent => ({ id: agent.session.id ?? '', cwd: ctx.workingDirectory.get(agent.session) }))
+        .filter(row => row.id !== '')
+      const titles = (await resolveSessionTitles(ctx, rows.map(row => row.id))).titles
+      // Owners let the panel compute usage/ownership without re-scanning Git.
+      const owners = await workspaceOwnerMap(ctx, root)
+      writeJson(res, {
+        ok: true,
+        value: {
+          sessions: rows.map(row => ({
+            id: row.id,
+            ...(titles[row.id] === undefined ? {} : { title: titles[row.id] }),
+            cwd: row.cwd,
+            workspaces: Object.entries(owners).filter(([, owner]) => owner === row.id).map(([path]) => path),
+          })),
+        },
+      })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/assign`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const raw = typeof body.path === 'string' ? body.path : ''
+      const wanted = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (raw === '' || wanted === '') throw new Error('path 与 sessionId 不能为空')
+      const root = await resolveRouteRoot(ctx, settings, typeof body.callerSessionId === 'string' ? body.callerSessionId : '')
+      const agent = optionalService(() => ctx.agents)?.get(wanted)
+      const targetId = agent?.session.id ?? ''
+      if (agent === undefined || targetId === '') throw new Error('目标会话不在本进程内，无法绑定')
+      const dir = await resolveFeatureDir(ctx, root, raw)
+      await claimDirectory(ctx, root, dir, [targetId], body.takeover === true)
+      const cwd = await ctx.workingDirectory.set(agent, dir, AbortSignal.timeout(10_000))
+      await rememberPath(ctx, targetId, root, await canonicalPath(cwd))
+      writeJson(res, { ok: true, value: { sessionId: targetId, cwd } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/adopt`) {

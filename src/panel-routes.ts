@@ -152,7 +152,7 @@ export async function resolveRouteRoot(
  * @param ids - Session ids to read.
  * @returns id → title for the sessions that have one.
  */
-async function resolveSessionTitles(
+export async function resolveSessionTitles(
   ctx: WorkbenchContext,
   ids: readonly string[],
 ): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'overviewCache' | 'none' }> {

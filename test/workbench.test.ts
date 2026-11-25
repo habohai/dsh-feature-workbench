@@ -1165,6 +1165,51 @@ describe('taking over a worktree another Session uses', () => {
   })
 })
 
+describe('assigning a Workspace to a Session', () => {
+  test('lists live Sessions with titles and binds on behalf of one', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-assign-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {}, [{ id: 'session-other', cwd: root }])
+      await call(built, 'workspace_create', { workspace: 'feat-assign', repos: [{ name: 'taichu-info' }] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'feat-assign'))
+      const settings = normalizeConfig({})
+
+      const listed = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listed.res)
+      const sessions = (JSON.parse(listed.read()) as { value: { sessions: Array<{ id: string, title?: string }> } }).value.sessions
+      assert.ok(sessions.some(row => row.id === 'session-other'))
+      assert.equal(sessions.find(row => row.id === 'session-other')?.title, '会话标题：dcu-mlu 监控')
+
+      const assigned = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-other',
+        callerSessionId: 'session-under-test',
+      }), assigned.res)
+      const payload = JSON.parse(assigned.read()) as { ok: boolean, value: { cwd: string } }
+      assert.equal(payload.ok, true, assigned.read().slice(0, 300))
+      assert.equal(payload.value.cwd, workspaceDir)
+      assert.equal(built.sessionCwd('session-other'), workspaceDir)
+      assert.deepEqual((await listRemembered('session-other', root)).map(entry => entry.workspace), ['feat-assign'])
+
+      // Exclusivity applies to assignment too.
+      const blocked = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-under-test',
+        callerSessionId: 'session-under-test',
+      }), blocked.res)
+      assert.equal((JSON.parse(blocked.read()) as { ok: boolean }).ok, false)
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
 describe('releasing a branch from the main checkout', () => {
   /**
    * Repository whose main checkout sits on a workspace branch.

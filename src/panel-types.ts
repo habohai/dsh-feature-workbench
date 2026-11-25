@@ -42,6 +42,8 @@ export interface PanelWorkspace {
   docs: PanelDoc[]
   /** Live Sessions whose working directory is inside this workspace (filled by the Host). */
   sessions?: string[]
+  /** Session that owns this Workspace, when another live Session has it bound. */
+  owner?: string
 }
 
 /** A worktree that still sits directly in the project root. */

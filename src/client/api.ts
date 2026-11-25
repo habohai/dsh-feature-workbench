@@ -221,6 +221,44 @@ export function bindWorkspace(
   )
 }
 
+/** One live Session as the assign picker lists it. */
+export interface LiveSession {
+  id: string
+  title?: string
+  cwd: string
+  /** Workspace directories this Session has bound. */
+  workspaces?: string[]
+}
+
+/**
+ * List the live Sessions with their titles, for the assign picker.
+ * @returns live sessions.
+ */
+export function fetchSessions(sessionId: string | undefined): Promise<{ sessions: LiveSession[] }> {
+  return callSettings<{ sessions: LiveSession[] }>('GET', `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+}
+
+/**
+ * Bind a Workspace to a specific live Session.
+ * @param path - Workspace directory.
+ * @param sessionId - target Session id.
+ * @param takeover - whether to release the current owner.
+ * @returns the target Session's new working directory.
+ */
+export function assignWorkspace(
+  path: string,
+  sessionId: string,
+  takeover = false,
+  callerSessionId?: string,
+): Promise<{ sessionId: string; cwd: string }> {
+  return callSettings<{ sessionId: string; cwd: string }>('POST', 'assign', {
+    path,
+    sessionId,
+    takeover,
+    callerSessionId: callerSessionId ?? '',
+  })
+}
+
 /** One live Session that already sits inside a directory. */
 export interface OccupiedSession {
   sessionId: string

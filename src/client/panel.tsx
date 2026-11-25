@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, OccupiedSession } from './api.js'
+import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, fetchBindings, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, LiveSession, OccupiedSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -400,7 +400,7 @@ function RepoRow(props: {
 /** One workspace node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
   workspace: PanelWorkspace
-  titles?: Record<string, string>
+  nameOf?: (id: string) => string
   pulls?: PanelFeaturePulls
   badge?: string
   onOpen: (workspace: PanelWorkspace, doc: PanelDoc) => void
@@ -408,9 +408,10 @@ function FeatureCard(props: {
   onAdd?: () => void
   onDelete?: (mode: 'worktrees' | 'all' | 'single', slot?: string) => void
   onUnbind?: () => void
+  onAssign?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, titles } = props
-  const sessionName = (id: string): string => titles?.[id] ?? shortSession(id)
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, onAssign, nameOf } = props
+  const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
@@ -549,6 +550,16 @@ function FeatureCard(props: {
                 style={ghostButton()}
               >
                 添加仓库
+              </button>
+            )}
+            {onAssign !== undefined && (
+              <button
+                type="button"
+                title="把这个 Workspace 绑定到某个会话"
+                onClick={() => onAssign()}
+                style={ghostButton()}
+              >
+                绑定到会话
               </button>
             )}
             {onDelete !== undefined && (
@@ -1509,11 +1520,45 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
   const [bindings, setBindings] = useState<BindingsSnapshot>()
   const [picking, setPicking] = useState(false)
   const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[] }>()
+  const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
+  const [assigning, setAssigning] = useState<PanelWorkspace>()
+  const [assignTarget, setAssignTarget] = useState('')
+  const [assignNote, setAssignNote] = useState<string>()
+  const [assignTakeover, setAssignTakeover] = useState(false)
   const boundName = snapshot?.boundWorkspace ?? ''
-  const workspaces = snapshot?.workspaces ?? []
+  // Usage and ownership change in other Sessions; the lightweight /sessions
+  // poll supplies fresher values than the Git scan, so overlay them here.
+  const ownerOf = useCallback((dir: string): string | undefined => {
+    return liveSessions.find(row => row.workspaces?.includes(dir))?.id
+  }, [liveSessions])
+  const sessionsInside = useCallback((dir: string): string[] => {
+    return liveSessions
+      .filter(row => row.cwd === dir || row.cwd.startsWith(`${dir}/`))
+      .map(row => row.id)
+  }, [liveSessions])
+  const workspaces = (snapshot?.workspaces ?? []).map(workspace => {
+    const owner = ownerOf(workspace.dir) ?? workspace.owner
+    const sessions = sessionsInside(workspace.dir)
+    const repos = workspace.repos.map(repo => {
+      const inside = sessionsInside(repo.path)
+      return inside.length === 0 ? repo : { ...repo, sessions: inside }
+    })
+    return {
+      ...workspace,
+      repos,
+      ...(owner === undefined ? {} : { owner }),
+      ...(sessions.length === 0 ? {} : { sessions }),
+    }
+  })
   const legacy = snapshot?.legacy ?? []
   const bound = workspaces.find(workspace => workspace.name === boundName)
   const others = workspaces.filter(workspace => workspace.name !== boundName)
+  /** Human label of a Session: its title, never the raw id. */
+  const sessionName = useCallback((id: string): string => {
+    return liveSessions.find(row => row.id === id)?.title
+      ?? snapshot?.sessionTitles?.[id]
+      ?? '未命名会话'
+  }, [liveSessions, snapshot?.sessionTitles])
 
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true)
@@ -1536,6 +1581,15 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     }
   }, [sessionId])
 
+  const loadSessions = useCallback(async () => {
+    try {
+      const rows = (await fetchSessions(sessionId)).sessions
+      setLiveSessions(Array.isArray(rows) ? rows : [])
+    } catch {
+      // The picker still works with titles already present in the snapshot.
+    }
+  }, [])
+
   const loadPulls = useCallback(async (refresh: boolean) => {
     try {
       setPulls(await fetchPulls(sessionId, refresh, { scope: mode === 'session' ? 'session' : 'project' }))
@@ -1550,7 +1604,24 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     void load(false)
     void loadPulls(false)
     void loadBindings()
-  }, [load, loadPulls, loadBindings])
+    void loadSessions()
+  }, [load, loadPulls, loadBindings, loadSessions])
+
+  // Ownership changes in another Session: keep the usage hints reasonably fresh
+  // while the tab is visible, and refresh immediately when it becomes visible.
+  useEffect(() => {
+    const refresh = (): void => {
+      if (document.visibilityState !== 'visible') return
+      void loadSessions()
+      void load(false)
+    }
+    const timer = window.setInterval(refresh, 10_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [load, loadSessions])
 
   const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
@@ -1561,10 +1632,11 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       setClaiming(undefined)
       await load(true)
       await loadBindings()
+      await loadSessions()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, load, loadBindings])
+  }, [sessionId, load, loadBindings, loadSessions])
 
   const bind = useCallback(async (path: string, workspace: string): Promise<void> => {
     setError(undefined)
@@ -1688,6 +1760,70 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
     )
   }
 
+  const doAssign = async (takeover: boolean): Promise<void> => {
+    if (assigning === undefined || assignTarget === '') return
+    setAssignNote(undefined)
+    try {
+      await assignWorkspace(assigning.dir, assignTarget, takeover, sessionId)
+      setAssigning(undefined)
+      setAssignTarget('')
+      await load(true)
+      await loadSessions()
+      await loadBindings()
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason)
+      setAssignNote(message)
+      setAssignTakeover(message.includes('接管'))
+    }
+  }
+
+  if (assigning !== undefined) {
+    const options: BranchOption[] = liveSessions.map(row => ({
+      value: row.id,
+      label: row.title !== undefined && row.title !== '' ? row.title : '未命名会话',
+      hint: row.cwd,
+    }))
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>把 {assigning.name} 绑定到会话</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setAssigning(undefined)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
+            选一个会话，把 {assigning.name} 的工作目录切过去。一个 Workspace 同一时刻只属于一个会话；
+            若它已被别的会话绑定，会先让你确认接管。
+          </div>
+          {options.length === 0
+            ? <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>当前进程里没有其它活着的会话。</div>
+            : (
+              <div style={{ display: 'grid', gap: 6 }}>
+                <SearchSelect
+                  value={assignTarget}
+                  options={options}
+                  placeholder="搜索会话名…"
+                  onChange={setAssignTarget}
+                />
+                {assignNote !== undefined && (
+                  <div style={{ color: TOKEN.danger, fontSize: 11 }}>{assignNote}</div>
+                )}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    style={primaryButton(assignTarget === '')}
+                    disabled={assignTarget === ''}
+                    onClick={() => void doAssign(assignTakeover)}
+                  >
+                    {assignTakeover ? '接管并绑定' : '绑定'}
+                  </button>
+                </div>
+              </div>
+            )}
+        </div>
+      </div>
+    )
+  }
+
   if (picking) {
     const candidates = workspaces.filter(workspace => workspace.name !== boundName)
     return (
@@ -1718,9 +1854,9 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                 {(workspace.sessions?.length ?? 0) > 0 && (
                   <span
                     style={{ color: TOKEN.danger, fontSize: 10.5, flex: 'none', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    title={workspace.sessions?.join('、')}
+                    title={workspace.sessions?.map(sessionName).join('、')}
                   >
-                    {workspace.sessions?.length} 会话在用（{workspace.sessions?.slice(0, 2).map(id => snapshot?.sessionTitles?.[id] ?? shortSession(id)).join('、')}）
+                    {workspace.sessions?.length} 会话在用（{workspace.sessions?.slice(0, 2).map(sessionName).join('、')}）
                   </span>
                 )}
                 <button type="button" style={buttonStyle()} onClick={() => void bind(workspace.dir, workspace.name)}>
@@ -1815,7 +1951,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         {session && bound !== undefined && (
           <FeatureCard
             workspace={bound}
-            titles={snapshot?.sessionTitles}
+            nameOf={sessionName}
             pulls={pullsOf(bound)}
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
@@ -1842,7 +1978,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                 <FeatureCard
                   key={workspace.dir}
                   workspace={workspace}
-                  titles={snapshot?.sessionTitles}
+                  nameOf={sessionName}
                   pulls={pullsOf(workspace)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
@@ -1850,6 +1986,13 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   onAdd={() => addWorktree(workspace)}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   onUnbind={workspace.name === boundName ? () => void unbind() : undefined}
+                  onAssign={() => {
+                    setAssigning(workspace)
+                    setAssignTarget('')
+                    setAssignNote(undefined)
+                    setAssignTakeover(false)
+                    void loadSessions()
+                  }}
                 />
               ))}
             </div>
