@@ -331,7 +331,7 @@ export async function handlePanelRequest(
           ...workspace,
           repos,
           ...(sessions.length === 0 ? {} : { sessions }),
-          ...(owner === undefined || owner === sessionId ? {} : { owner }),
+          ...(owner === undefined ? {} : { owner }),
         }
       }))
       const liveIds = [...new Set([

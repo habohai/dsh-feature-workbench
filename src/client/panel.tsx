@@ -410,10 +410,17 @@ function FeatureCard(props: {
   onUnbind?: () => void
   /** Sessions available for the assign picker (management tab only). */
   sessions?: LiveSession[]
+  /** Running Session that hosts this panel; ownership of it reads 本会话. */
+  selfSessionId?: string
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<void>
 }) {
   const { workspace, pulls, badge, onOpen, onBind, onAdd, onDelete, onUnbind, sessions, onAssignSession, nameOf } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
+  const ownerLabel = workspace.owner === undefined
+    ? '未绑定'
+    : props.selfSessionId !== undefined && workspace.owner === props.selfSessionId
+      ? '本会话'
+      : `由 ${sessionName(workspace.owner)} 绑定`
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
@@ -565,10 +572,12 @@ function FeatureCard(props: {
                 onClick={() => {
                   setAssignOpen(current => !current)
                   setAssignError(undefined)
+                  setAssignValue(workspace.owner ?? '')
+                  setAssignTakeover(false)
                 }}
                 style={ghostButton()}
               >
-                {assignOpen ? '收起' : '绑定到会话'}
+                {assignOpen ? '收起' : workspace.owner === undefined ? '绑定到会话' : '切换会话'}
               </button>
             )}
             {onDelete !== undefined && (
@@ -1869,27 +1878,36 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
       <div style={HEADER}>
         {/* The tab chip already names the plugin; this row is for humans, so it
             shows the Session title (never the raw id — that stays in the tooltip). */}
-        <span style={{ fontSize: 12.5, fontWeight: 600, flex: 'none' }}>会话</span>
-        <span
-          title={sessionId === undefined
-            ? '侧栏没有正在显示的会话'
-            : snapshot?.sessionLabel === undefined || snapshot.sessionLabel === ''
-              ? `会话 id：${sessionId}（Host 未提供标题，检查 sessionQuery 是否挂载）`
-              : `会话 id：${sessionId}`}
-          style={{
-            color: snapshot?.sessionLabel === undefined ? TOKEN.muted : TOKEN.text,
-            fontSize: 11.5,
-            flex: '1 1 auto',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {snapshot?.sessionLabel !== undefined && snapshot.sessionLabel !== ''
-            ? snapshot.sessionLabel
-            : sessionId === undefined ? '（无）' : '未命名会话'}
-        </span>
+        {mode === 'admin' ? (
+          <span style={{ flex: '1 1 auto', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600 }}>管理工作台</span>
+            <span style={{ color: TOKEN.muted, fontSize: 10.5 }}>所有 Workspace · 与会话无关</span>
+          </span>
+        ) : (
+          <>
+            <span style={{ fontSize: 12.5, fontWeight: 600, flex: 'none' }}>会话</span>
+            <span
+              title={sessionId === undefined
+                ? '侧栏没有正在显示的会话'
+                : snapshot?.sessionLabel === undefined || snapshot.sessionLabel === ''
+                  ? `会话 id：${sessionId}（Host 未提供标题，检查 sessionQuery 是否挂载）`
+                  : `会话 id：${sessionId}`}
+              style={{
+                color: snapshot?.sessionLabel === undefined ? TOKEN.muted : TOKEN.text,
+                fontSize: 11.5,
+                flex: '1 1 auto',
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {snapshot?.sessionLabel !== undefined && snapshot.sessionLabel !== ''
+                ? snapshot.sessionLabel
+                : sessionId === undefined ? '（无）' : '未命名会话'}
+            </span>
+          </>
+        )}
         {session && (
           <button type="button" style={ghostButton()} onClick={() => setPicking(true)}>绑定已有</button>
         )}
@@ -1939,6 +1957,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
           <FeatureCard
             workspace={bound}
             nameOf={sessionName}
+            selfSessionId={sessionId}
             pulls={pullsOf(bound)}
             badge="本会话"
             onOpen={(row, doc) => void openDoc(row, doc)}
@@ -1957,7 +1976,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         )}
         {!session && workspaces.length > 0 && (
           <>
-            {sectionLabel(`项目 Workspace · ${workspaces.length}`)}
+            {sectionLabel(`所有 Workspace · ${workspaces.length}`)}
             <div style={{ display: 'grid', gap: 8 }}>
               {/* The bound Workspace comes first: it is the one this Session
                   works in, and the rest are context. */}
@@ -1966,6 +1985,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
                   key={workspace.dir}
                   workspace={workspace}
                   nameOf={sessionName}
+                  selfSessionId={sessionId}
                   pulls={pullsOf(workspace)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => void openDoc(row, doc)}
@@ -1987,7 +2007,7 @@ function WorkbenchSurface({ ctx, mode }: { ctx: ClientContext, mode: SurfaceMode
         )}
         {!session && others.length > 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 10.5, marginTop: 6 }}>
-            另有 {others.length} 组不属于会话 {shortSession(sessionId ?? '')}
+            另有 {others.length} 个 Workspace 未绑定到本会话；可以逐个「切换会话」交接。
           </div>
         )}
 
