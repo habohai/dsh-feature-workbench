@@ -455,7 +455,9 @@ export async function handleSettingsRequest(
       // Release whoever owns it, then let the Sessions leave the directory.
       const canonicalRoot = await canonicalPath(root)
       const name = workspaceNameOf(dir, canonicalRoot)
+      const previousOwner = name === undefined ? undefined : (await bindingsOf(canonicalRoot))[name]?.owner
       if (name !== undefined) await releaseInLedger(canonicalRoot, name)
+      if (previousOwner !== undefined) await forgetWorktree(previousOwner, dir)
       const owners = await workspaceOwners(ctx, root, dir)
       for (const owner of owners) if (owner.sessionId !== '') await forgetWorktree(owner.sessionId, dir)
       await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
@@ -494,6 +496,12 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
       const sessions = (await workspaceOwners(ctx, root, target)).filter(row => row.sessionId !== sessionId)
+      // The ledger owner counts even when that Session is closed.
+      const name = workspaceNameOf(target, await canonicalPath(root))
+      const owner = name === undefined ? undefined : (await bindingsOf(await canonicalPath(root)))[name]?.owner
+      if (owner !== undefined && owner !== sessionId && !sessions.some(row => row.sessionId === owner)) {
+        sessions.push({ sessionId: owner, cwd: '' })
+      }
       writeJson(res, { ok: true, value: { sessions } })
       return true
     }

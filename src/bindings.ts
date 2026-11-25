@@ -356,17 +356,10 @@ export async function workspaceOwners(
   root: string,
   path: string,
 ): Promise<Array<{ sessionId: string, cwd: string }>> {
-  const using = await sessionsUsing(ctx, root, path)
-  const canonical = await canonicalPath(path)
-  const canonicalRoot = await canonicalPath(root)
-  const store = await readStore()
-  for (const [sessionId, record] of Object.entries(store.sessions)) {
-    if (sessionId === '' || using.some(row => row.sessionId === sessionId)) continue
-    if (!record.entries.some(entry => entry.path === canonical)) continue
-    using.push({ sessionId, cwd: '' })
-  }
-  // Drop rows whose Workspace is outside this project (defensive).
-  return using.filter(row => row.sessionId !== '' || canonical === canonicalRoot)
+  // Occupancy means a live Session physically working inside the directory. The
+  // remembered cache is only a shortcut and the ledger owns assignment, so
+  // neither belongs here (they used to make an unbound Workspace look occupied).
+  return sessionsUsing(ctx, root, path)
 }
 
 /**

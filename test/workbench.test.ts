@@ -1359,6 +1359,36 @@ describe('stale projection ownership', () => {
   })
 })
 
+describe('occupancy source', () => {
+  test('a remembered shortcut alone does not occupy a Workspace', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-occupancy-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'workspace_create', { workspace: 'faq-token', repos: [] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'faq-token'))
+      await rememberWorktree('session-ghost', root, { path: workspaceDir, workspace: 'faq-token', slot: '', branch: '' })
+      const settings = normalizeConfig({})
+      const occupancy = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest(
+        'GET',
+        `/workspace/settings-api/occupancy?sessionId=session-under-test&path=${encodeURIComponent(workspaceDir)}`,
+      ), occupancy.res)
+      const rows = (JSON.parse(occupancy.read()) as { value: { sessions: Array<{ sessionId: string }> } }).value.sessions
+      assert.deepEqual(rows, [])
+
+      const bound = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-under-test', { path: workspaceDir }), bound.res)
+      assert.equal((JSON.parse(bound.read()) as { ok: boolean }).ok, true, bound.read().slice(0, 300))
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
 describe('panel change stream', () => {
   test('pushes a change to the connected panel without polling', { timeout: 60_000 }, async () => {
     const root = await tempProject()
