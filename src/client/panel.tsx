@@ -68,6 +68,26 @@ export function openReviewTarget(target: ReviewTarget): void {
   for (const listener of reviewListeners) listener()
 }
 
+/** Per-PR view state so switching tabs does not lose the file or scroll position. */
+interface ReviewViewState {
+  selected?: string
+  split?: boolean
+  wrap?: boolean
+  scrollTop?: number
+  line?: number
+}
+
+const reviewViews = new Map<string, ReviewViewState>()
+
+/**
+ * Stable key of one PR review view.
+ * @param target - the review target.
+ * @returns the map key.
+ */
+function reviewKeyOf(target: ReviewTarget): string {
+  return `${target.workspace}/${target.slot}/${target.base}...${target.head}`
+}
+
 /** Subscribe to review-target changes. */
 function subscribeReview(listener: () => void): () => void {
   reviewListeners.add(listener)
@@ -334,7 +354,17 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const [wrap, setWrap] = useState(false)
   const [tick, setTick] = useState(0)
   const [viewLine, setViewLine] = useState<number>()
+  const [clickedLine, setClickedLine] = useState<number>()
   const diffRef = useRef<HTMLDivElement | null>(null)
+  const pendingScroll = useRef<number | undefined>(undefined)
+  const savedSelected = useRef<string | undefined>(undefined)
+
+  /** Merge one partial view record for the current PR. */
+  const saveView = useCallback((patch: Partial<ReviewViewState>): void => {
+    if (target === undefined) return
+    const key = reviewKeyOf(target)
+    reviewViews.set(key, { ...reviewViews.get(key), ...patch })
+  }, [target])
 
   useEffect(() => {
     if (target === undefined) {
@@ -342,12 +372,18 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       return
     }
     let cancelled = false
+    const saved = reviewViews.get(reviewKeyOf(target))
     setBusy(true)
     setError(undefined)
     setSummary(undefined)
     setSelected(undefined)
     setPatch(undefined)
     setViewLine(undefined)
+    setClickedLine(saved?.line)
+    setSplit(saved?.split === true)
+    setWrap(saved?.wrap === true)
+    pendingScroll.current = saved?.scrollTop
+    savedSelected.current = saved?.selected
     fetchPrDiff({
       workspace: target.workspace,
       slot: target.slot,
@@ -357,8 +393,9 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     }).then((value) => {
       if (cancelled) return
       setSummary(value)
-      const first = value.files[0]
-      if (first !== undefined) setSelected(first.path)
+      const restored = value.files.find(file => file.path === savedSelected.current)
+      const next = restored ?? value.files[0]
+      if (next !== undefined) setSelected(next.path)
     }, (reason: unknown) => {
       if (cancelled) return
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -389,6 +426,9 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     return () => { cancelled = true }
   }, [target, selected, summary, tick])
 
+  useEffect(() => { saveView({ split }) }, [split, saveView])
+  useEffect(() => { saveView({ wrap }) }, [wrap, saveView])
+
   const openFile = useCallback((path: string, line?: number): void => {
     if (target === undefined || target.sessionId === undefined || summary === undefined) return
     const absolute = `${summary.worktree}/${path}`
@@ -416,7 +456,20 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       }
     }
     setViewLine(current)
-  }, [])
+    saveView({ scrollTop: top })
+  }, [saveView])
+
+  useEffect(() => {
+    if (patch === undefined) return
+    const container = diffRef.current
+    if (container === null) return
+    const top = pendingScroll.current
+    pendingScroll.current = undefined
+    if (top !== undefined) {
+      container.scrollTop = top
+      trackScroll()
+    }
+  }, [patch, trackScroll])
 
   if (target === undefined) {
     return (
@@ -459,12 +512,14 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
         <span style={{ flex: '1 1 auto' }} />
-        {viewLine !== undefined && <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {viewLine} 行</span>}
+        {(clickedLine ?? viewLine) !== undefined && (
+          <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {clickedLine ?? viewLine} 行</span>
+        )}
         <button
           type="button"
           style={ghostButton()}
           disabled={current === undefined}
-          onClick={() => { if (selected !== undefined) openFile(selected, viewLine) }}
+          onClick={() => { if (selected !== undefined) openFile(selected, clickedLine ?? viewLine) }}
           title="用 DSH 文件预览打开整个文件，并跳到当前查看的行"
         >
           打开整个文件
@@ -492,12 +547,17 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
             >
               <button
                 type="button"
-                onClick={() => setSelected(file.path)}
+                onClick={() => {
+                  pendingScroll.current = 0
+                  setClickedLine(undefined)
+                  saveView({ selected: file.path, scrollTop: 0, line: undefined })
+                  setSelected(file.path)
+                }}
                 style={{
                   appearance: 'none',
                   border: 'none',
                   background: 'transparent',
-                  padding: '3px 6px',
+                  padding: '3px 0',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
@@ -577,7 +637,19 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 <div
                   key={index}
                   data-diff-line={line}
-                  style={{ display: 'flex', whiteSpace: wrap ? 'pre-wrap' : 'pre' }}
+                  onClick={() => {
+                    if (line === undefined) return
+                    setClickedLine(line)
+                    saveView({ line })
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    whiteSpace: wrap ? 'pre-wrap' : 'pre',
+                    cursor: line === undefined ? 'default' : 'pointer',
+                    background: line !== undefined && clickedLine === line ? 'rgba(47,85,232,0.12)' : 'transparent',
+                    boxShadow: line !== undefined && clickedLine === line ? `inset 2px 0 0 ${ACCENT}` : 'none',
+                  }}
                 >
                   <span style={gutter}>{row.old?.no ?? ''}</span>
                   <span style={gutter}>{row.new?.no ?? ''}</span>
@@ -591,7 +663,21 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
               <div
                 key={index}
                 data-diff-line={newLine ?? oldLine}
-                style={{ display: 'grid', gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)', columnGap: 6 }}
+                onClick={() => {
+                  const line = newLine ?? oldLine
+                  if (line === undefined) return
+                  setClickedLine(line)
+                  saveView({ line })
+                }}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)',
+                  columnGap: 6,
+                  alignItems: 'start',
+                  cursor: 'pointer',
+                  background: (newLine ?? oldLine) !== undefined && clickedLine === (newLine ?? oldLine) ? 'rgba(47,85,232,0.12)' : 'transparent',
+                  boxShadow: (newLine ?? oldLine) !== undefined && clickedLine === (newLine ?? oldLine) ? `inset 2px 0 0 ${ACCENT}` : 'none',
+                }}
               >
                 <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{oldLine ?? ''}</span>
                 <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.old?.text ?? '') }}>{row.old?.text ?? ''}</span>
