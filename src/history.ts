@@ -226,7 +226,9 @@ export async function commitPatch(
   signal?: AbortSignal,
   file?: string,
 ): Promise<PatchResult> {
-  const args = ['-C', dir, 'show', '--no-color', '--unified=3', '--format=medium', rev]
+  // No commit header: the panel shows the commit metadata itself, and the patch
+  // must start at `diff --git` so its line numbers belong to the file.
+  const args = ['-C', dir, 'show', '--no-color', '--unified=3', '--format=', rev]
   if (file !== undefined && file !== '') args.push('--', file)
   const result = await git(args, {
     signal,

@@ -1738,6 +1738,10 @@ describe('branch history and working-tree changes', () => {
     assert.deepEqual(files.map(file => file.path), ['base.txt'])
     const filePatch = await commitPatch(repo, settings, page.commits[0]!.sha, undefined, 'base.txt')
     assert.match(filePatch.patch, /\+base/u)
+    // The patch starts at the file diff, without a commit/author header.
+    assert.match(filePatch.patch, /^diff --git/u)
+    assert.doesNotMatch(filePatch.patch, /^commit /mu)
+    assert.doesNotMatch(filePatch.patch, /^Author: /mu)
 
     const staged = await worktreePatch(repo, settings, 'staged', 'staged.txt')
     assert.match(staged.patch, /\+staged/u)
