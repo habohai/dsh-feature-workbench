@@ -13,6 +13,8 @@ import type { ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
+import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
+import { listPrFiles, prFilePatch } from './pr-diff.js'
 import { isInside } from './git.js'
 import { invalidatePanel, listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, scanProject, unbindSession } from './workspaces.js'
@@ -183,6 +185,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/branches`
     || pathname === `${SETTINGS_API_PATH}/reference`
     || pathname === `${SETTINGS_API_PATH}/integration`
+    || pathname === `${SETTINGS_API_PATH}/diff`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -618,6 +621,31 @@ export async function handleSettingsRequest(
           })
       invalidatePanel(root)
       writeJson(res, { ok: true, value: { action, ...(reference === undefined ? {} : { reference }) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/diff`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const workspace = requireWorkspaceName(url.searchParams.get('workspace') ?? '')
+      const slot = requireRepositoryName(url.searchParams.get('slot') ?? '')
+      const base = url.searchParams.get('base') ?? ''
+      const head = url.searchParams.get('head') ?? ''
+      const file = url.searchParams.get('file')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? ''))
+      const workspaceDir = workspacePath(root, workspace)
+      const worktree = join(workspaceDir, slot)
+      if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
+      const signal = AbortSignal.timeout(60_000)
+      if (file !== null && file !== '') {
+        const summary = await listPrFiles(worktree, settings, workspaceDir, slot, base, head, signal)
+        const patch = await prFilePatch(worktree, settings, summary.baseRef, summary.headRef, file, signal)
+        writeJson(res, { ok: true, value: patch })
+        return true
+      }
+      const summary = await listPrFiles(worktree, settings, workspaceDir, slot, base, head, signal)
+      writeJson(res, { ok: true, value: summary })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/integration`) {

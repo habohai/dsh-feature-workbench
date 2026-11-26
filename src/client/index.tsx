@@ -7,7 +7,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { AdminBody, PanelBody } from './panel.js'
+import { AdminBody, PanelBody, REVIEW_TAB_ID, ReviewBody } from './panel.js'
 import { WORKBENCH_LOGO_DATA_URL } from './logo.js'
 import { SettingsCard } from './settings.js'
 import type { ClientContext } from './types.js'
@@ -92,6 +92,8 @@ export function registerPanel(ctx: ClientContext): () => void {
     guideTitle: string
     description: string
     order: number
+    /** Whether the tab also appears in the sidebar guide; review opens on demand. */
+    guide?: boolean
     body: ReactNode
   }): void => {
     try {
@@ -100,13 +102,15 @@ export function registerPanel(ctx: ClientContext): () => void {
         kind: spec.kind,
         priority: 'extension',
         title: () => spec.title,
-        guide: [{
-          id: spec.id,
-          order: spec.order,
-          title: () => spec.guideTitle,
-          description: () => spec.description,
-          icon: WorkbenchIcon,
-        }],
+        ...(spec.guide === false ? {} : {
+          guide: [{
+            id: spec.id,
+            order: spec.order,
+            title: () => spec.guideTitle,
+            description: () => spec.description,
+            icon: WorkbenchIcon,
+          }],
+        }),
       }))
     } catch (error) {
       console.warn(`[dsh-feature-workbench] 页签类型注册失败：${error instanceof Error ? error.message : String(error)}`)
@@ -128,6 +132,17 @@ export function registerPanel(ctx: ClientContext): () => void {
       console.warn(`[dsh-feature-workbench] ${spec.id} 标题槽位注册失败（降级为纯文字）`)
     }
   }
+
+  registerTab({
+    id: REVIEW_TAB_ID,
+    kind: REVIEW_TAB_ID,
+    title: '变更审查',
+    guideTitle: '变更审查',
+    description: 'PR 本地改动与文件对比',
+    order: 47,
+    guide: false,
+    body: <ReviewBody />,
+  })
 
   registerTab({
     id: ADMIN_TAB_ID,

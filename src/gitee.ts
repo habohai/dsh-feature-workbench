@@ -48,7 +48,10 @@ export interface PullSummary {
   number: number
   title: string
   state: string
+  /** Source (head) branch. */
   branch: string
+  /** Target (base) branch. */
+  base: string
   url: string
   updatedAt: string
 }
@@ -127,9 +130,10 @@ export function summarizePull(raw: unknown): PullSummary | undefined {
   const title = stringField(record, 'title') ?? `PR #${number}`
   const state = stringField(record, 'state') ?? 'unknown'
   const branch = nestedString(record, 'head', 'ref') ?? ''
+  const base = nestedString(record, 'base', 'ref') ?? nestedString(record, 'base', 'label') ?? ''
   const url = stringField(record, 'html_url') ?? stringField(record, 'url') ?? ''
   const updatedAt = stringField(record, 'updated_at') ?? ''
-  return { number, title, state, branch, url, updatedAt }
+  return { number, title, state, branch, base, url, updatedAt }
 }
 
 /**

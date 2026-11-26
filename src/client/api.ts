@@ -346,6 +346,76 @@ export function integrationAction(input: {
   return callSettings('POST', 'integration', input)
 }
 
+/** One file of a local PR range diff. */
+export interface PrDiffFile {
+  path: string
+  added: number
+  deleted: number
+  binary: boolean
+}
+
+/** Changed files of a local PR range. */
+export interface PrDiffSummary {
+  baseRef: string
+  headRef: string
+  files: PrDiffFile[]
+  truncated: boolean
+}
+
+/** One file comparison of a local PR range. */
+export interface PrDiffPatch {
+  baseRef: string
+  headRef: string
+  patch: string
+  truncated: boolean
+}
+
+/**
+ * List the files between a PR's target and source branches, computed locally.
+ * @param input - workspace, repository slot, branches, and caller Session.
+ * @returns changed files and the refs actually used.
+ */
+export function fetchPrDiff(input: {
+  workspace: string
+  slot: string
+  base: string
+  head: string
+  sessionId?: string
+}): Promise<PrDiffSummary> {
+  const query = new URLSearchParams({
+    workspace: input.workspace,
+    slot: input.slot,
+    base: input.base,
+    head: input.head,
+    sessionId: input.sessionId ?? '',
+  })
+  return callSettings<PrDiffSummary>('GET', `diff?${query.toString()}`)
+}
+
+/**
+ * Compare one file in a local PR range.
+ * @param input - range plus the repository-relative path.
+ * @returns the unified diff text.
+ */
+export function fetchPrPatch(input: {
+  workspace: string
+  slot: string
+  base: string
+  head: string
+  file: string
+  sessionId?: string
+}): Promise<PrDiffPatch> {
+  const query = new URLSearchParams({
+    workspace: input.workspace,
+    slot: input.slot,
+    base: input.base,
+    head: input.head,
+    file: input.file,
+    sessionId: input.sessionId ?? '',
+  })
+  return callSettings<PrDiffPatch>('GET', `diff?${query.toString()}`)
+}
+
 /** One live Session that already sits inside a directory. */
 export interface OccupiedSession {
   sessionId: string

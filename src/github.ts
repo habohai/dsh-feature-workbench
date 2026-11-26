@@ -66,6 +66,9 @@ export function summarizeGithubPull(raw: unknown, branch: string): PullSummary |
     title: typeof entry.title === 'string' ? entry.title : '',
     state,
     branch: headBranch,
+    base: typeof entry.base === 'object' && entry.base !== null && typeof (entry.base as { ref?: unknown }).ref === 'string'
+      ? (entry.base as { ref: string }).ref
+      : '',
     url: typeof entry.html_url === 'string' ? entry.html_url : '',
     updatedAt: typeof entry.updated_at === 'string' ? entry.updated_at : '',
   }

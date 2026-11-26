@@ -131,6 +131,8 @@ export interface PanelPull {
   /** Gitee state: `open`, `merged`, `closed`, and other API values as-is. */
   state: string
   branch: string
+  /** Target (base) branch, used for the local diff. */
+  base: string
   url: string
   updatedAt: string
 }

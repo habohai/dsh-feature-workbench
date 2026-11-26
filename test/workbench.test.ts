@@ -23,6 +23,7 @@ import { collectPulls } from '../src/pulls.js'
 import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
 import { titleFromSessionLog } from '../src/session-titles.js'
 import { zstdCompressSync } from 'node:zlib'
+import { listPrFiles, prFilePatch } from '../src/pr-diff.js'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
@@ -1704,6 +1705,37 @@ describe('creating with references and an integration branch', () => {
     assert.equal(workspace.references.length, 1)
     assert.equal(workspace.repos[0].integrationBranch, 'dev')
     assert.equal(workspace.repos[0].release.state, 'pending')
+  })
+})
+
+describe('local PR diff', () => {
+  test('lists files between the PR target and source branches from local refs', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await writeFile(join(repo, 'app.ts'), 'export const a = 1\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'base'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'feat/pr'], { cwd: repo })
+    await writeFile(join(repo, 'app.ts'), 'export const a = 2\n', 'utf8')
+    await writeFile(join(repo, 'new.txt'), 'hello\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'feature'], { cwd: repo })
+    const settings = normalizeConfig({})
+
+    const summary = await listPrFiles(repo, settings, repo, 'taichu-info', 'main', 'feat/pr')
+    assert.equal(summary.baseRef, 'main')
+    assert.equal(summary.headRef, 'feat/pr')
+    assert.deepEqual(summary.files.map(file => file.path), ['app.ts', 'new.txt'])
+    assert.deepEqual(summary.files.map(file => [file.added, file.deleted]), [[1, 1], [1, 0]])
+
+    const patch = await prFilePatch(repo, settings, summary.baseRef, summary.headRef, 'app.ts')
+    assert.match(patch.patch, /-export const a = 1/u)
+    assert.match(patch.patch, /\+export const a = 2/u)
+
+    // A target branch that does not exist falls back to the trunk instead of failing.
+    const fallback = await listPrFiles(repo, settings, repo, 'taichu-info', 'does-not-exist', 'feat/pr')
+    assert.equal(fallback.baseRef, 'main')
   })
 })
 

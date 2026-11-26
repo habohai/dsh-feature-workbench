@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, LiveSession, OccupiedSession } from './api.js'
+import { adoptIntoFeature, assignWorkspace, fetchPrDiff, fetchPrPatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, LiveSession, OccupiedSession, PrDiffFile as PanelDiffFile } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -39,6 +39,45 @@ const bindingsCache = new Map<string, { at: number, value: BindingsSnapshot }>()
 
 /** Injected by the client build; lets the footer show which bundle is running. */
 declare const __DSH_WORKBENCH_CLIENT_VERSION__: string
+
+
+/** Tab kind of the PR review body. */
+export const REVIEW_TAB_ID = 'dsh-feature-workbench-review'
+
+/** What the review tab should show; set right before opening the tab. */
+export interface ReviewTarget {
+  sessionId?: string
+  workspace: string
+  slot: string
+  base: string
+  head: string
+  number: number
+  title: string
+  url: string
+}
+
+let reviewTarget: ReviewTarget | undefined
+const reviewListeners = new Set<() => void>()
+
+/**
+ * Point the review tab at a PR and notify a mounted body.
+ * @param target - the PR to review.
+ */
+export function openReviewTarget(target: ReviewTarget): void {
+  reviewTarget = target
+  for (const listener of reviewListeners) listener()
+}
+
+/** Subscribe to review-target changes. */
+function subscribeReview(listener: () => void): () => void {
+  reviewListeners.add(listener)
+  return () => reviewListeners.delete(listener)
+}
+
+/** Read the current review target inside React. */
+function useReviewTarget(): ReviewTarget | undefined {
+  return useSyncExternalStore(subscribeReview, () => reviewTarget)
+}
 
 /** Base style of the panel column. */
 const PANEL: CSSProperties = {
@@ -187,11 +226,180 @@ function stateLabel(state: string): string {
 }
 
 /** One pull row: number, state, title, and how many documents mention it. */
+/** Body of the right-sidebar review tab: local PR range, files, and patch. */
+export function ReviewBody(): ReactNode {
+  const target = useReviewTarget()
+  const [summary, setSummary] = useState<{ baseRef: string, headRef: string, files: PanelDiffFile[], truncated: boolean }>()
+  const [selected, setSelected] = useState<string>()
+  const [patch, setPatch] = useState<string>()
+  const [error, setError] = useState<string>()
+  const [patchError, setPatchError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    if (target === undefined) {
+      setSummary(undefined)
+      return
+    }
+    let cancelled = false
+    setBusy(true)
+    setError(undefined)
+    setSummary(undefined)
+    setSelected(undefined)
+    setPatch(undefined)
+    fetchPrDiff({
+      workspace: target.workspace,
+      slot: target.slot,
+      base: target.base,
+      head: target.head,
+      ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    }).then((value) => {
+      if (cancelled) return
+      setSummary(value)
+      const first = value.files[0]
+      if (first !== undefined) setSelected(first.path)
+    }, (reason: unknown) => {
+      if (cancelled) return
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }).finally(() => {
+      if (!cancelled) setBusy(false)
+    })
+    return () => { cancelled = true }
+  }, [target, tick])
+
+  useEffect(() => {
+    if (target === undefined || selected === undefined || summary === undefined) return
+    let cancelled = false
+    setPatch(undefined)
+    setPatchError(undefined)
+    fetchPrPatch({
+      workspace: target.workspace,
+      slot: target.slot,
+      base: target.base,
+      head: target.head,
+      file: selected,
+      ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    }).then((value) => {
+      if (!cancelled) setPatch(value.patch)
+    }, (reason: unknown) => {
+      if (!cancelled) setPatchError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => { cancelled = true }
+  }, [target, selected, summary, tick])
+
+  if (target === undefined) {
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}><strong style={{ flex: '1 1 auto' }}>变更审查</strong></div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7 }}>
+            在工作台里点击一个 PR 行，即可在这里查看它相对目标分支的本地改动。
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const files = summary?.files ?? []
+  const patchLines = patch === undefined ? [] : patch.split('\n')
+  return (
+    <div style={PANEL}>
+      <div style={HEADER}>
+        <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          #{target.number} {target.title}
+        </strong>
+        <button type="button" style={ghostButton()} disabled={busy} onClick={() => setTick(value => value + 1)}>
+          {busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+      <div style={{ ...CONTENT, padding: '8px 12px' }}>
+        <div style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted, marginBottom: 6 }}>
+          {summary === undefined ? `${target.base || 'origin/HEAD'}...${target.head || 'HEAD'}` : `${summary.baseRef}...${summary.headRef}`}
+          {summary?.truncated === true ? ' · 已截断' : ''}
+        </div>
+        {error !== undefined && (
+          <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>{error}</div>
+        )}
+        <div style={{ display: 'grid', gap: 1, maxHeight: 190, overflow: 'auto', marginBottom: 8 }}>
+          {files.map(file => (
+            <button
+              key={file.path}
+              type="button"
+              onClick={() => setSelected(file.path)}
+              style={{
+                appearance: 'none',
+                border: 'none',
+                background: selected === file.path ? TOKEN.hover : 'transparent',
+                borderRadius: 5,
+                padding: '3px 6px',
+                display: 'flex',
+                alignItems: 'baseline',
+                gap: 8,
+                fontSize: 11.5,
+                cursor: 'pointer',
+                textAlign: 'left',
+                color: TOKEN.text,
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+                {file.path}
+              </span>
+              <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+              </span>
+            </button>
+          ))}
+          {summary !== undefined && files.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>两个分支之间没有差异。</div>
+          )}
+        </div>
+        {patchError !== undefined && (
+          <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
+        )}
+        <div style={{
+          flex: '1 1 auto',
+          minHeight: 0,
+          overflow: 'auto',
+          border: `1px solid ${TOKEN.border}`,
+          borderRadius: 6,
+          padding: '4px 0',
+          fontFamily: MONO,
+          fontSize: 11,
+          lineHeight: 1.5,
+          background: TOKEN.surface,
+        }}>
+          {patchLines.map((line, index) => {
+            const added = line.startsWith('+') && !line.startsWith('+++')
+            const removed = line.startsWith('-') && !line.startsWith('---')
+            return (
+              <div
+                key={index}
+                style={{
+                  whiteSpace: 'pre',
+                  padding: '0 8px',
+                  color: added ? 'var(--dsw-alias-label-success, #1a7f37)' : removed ? 'var(--dsw-alias-label-danger, #b42318)' : TOKEN.text,
+                  background: added ? 'rgba(26,127,55,0.08)' : removed ? 'rgba(180,35,24,0.08)' : 'transparent',
+                }}
+              >
+                {line === '' ? ' ' : line}
+              </div>
+            )
+          })}
+          {patch !== undefined && patchLines.length === 0 && (
+            <div style={{ color: TOKEN.muted, padding: '0 8px' }}>没有可显示的 diff。</div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function PullRow(props: {
   pull: PanelPull
   docs: number
   depth?: number
-  onOpen?: (url: string) => void
+  onOpen?: () => void
   onMenu?: (event: { clientX: number, clientY: number }, url: string) => void
 }) {
   const { pull, docs, depth = 0, onOpen, onMenu } = props
@@ -229,14 +437,14 @@ function PullRow(props: {
       href={pull.url}
       target="_blank"
       rel="noreferrer"
-      title={`打开 PR #${pull.number}`}
+      title={`查看 PR #${pull.number} 的本地改动`}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       onClick={(event) => {
         if (onOpen === undefined) return
         // Follow the app's link preference: DSH's in-app browser tab by default.
         event.preventDefault()
-        onOpen(pull.url)
+        onOpen()
       }}
       onContextMenu={(event) => {
         if (onMenu === undefined) return
@@ -371,7 +579,7 @@ function RepoRow(props: {
   onRemove: (slot: string) => void
   onConfigure?: () => void
   onRefreshRelease?: () => void
-  onOpenPull?: (url: string) => void
+  onOpenPull?: (pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
@@ -479,7 +687,7 @@ function RepoRow(props: {
               pull={pull}
               docs={docsOf(pull.number)}
               depth={1}
-              {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })}
+              {...(onOpenPull === undefined ? {} : { onOpen: () => onOpenPull(pull) })}
               {...(onPullMenu === undefined ? {} : { onMenu: onPullMenu })}
             />
           ))}
@@ -501,7 +709,7 @@ function RepoRow(props: {
               pull={pull}
               docs={docsOf(pull.number)}
               depth={1}
-              {...(onOpenPull === undefined ? {} : { onOpen: onOpenPull })}
+              {...(onOpenPull === undefined ? {} : { onOpen: () => onOpenPull(pull) })}
               {...(onPullMenu === undefined ? {} : { onMenu: onPullMenu })}
             />
                 ))}
@@ -574,7 +782,7 @@ function FeatureCard(props: {
   onConfigureBranch?: (repo: PanelRepo) => void
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
-  onOpenPull?: (url: string) => void
+  onOpenPull?: (workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
   /** Inline warning shown above the card body (ownership mismatch). */
@@ -905,7 +1113,7 @@ function FeatureCard(props: {
                   onRemove={setRemovingSlot}
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
-                  onOpenPull={onOpenPull}
+                  onOpenPull={onOpenPull === undefined ? undefined : pull => onOpenPull(workspace, repo, pull)}
                   onPullMenu={onPullMenu}
                   docsOf={docCountOf}
                 />
@@ -2269,6 +2477,25 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [pullMenu])
 
+  const openPr = useCallback((workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull): void => {
+    openReviewTarget({
+      ...(sessionId === undefined ? {} : { sessionId }),
+      workspace: workspace.name,
+      slot: repo.name,
+      base: pull.base,
+      head: pull.branch,
+      number: pull.number,
+      title: pull.title,
+      url: pull.url,
+    })
+    try {
+      ctx.sidebarRight?.openTab(REVIEW_TAB_ID)
+      if (ctx.sidebarRight?.isExpanded?.() === false) ctx.sidebarRight.toggleExpanded?.()
+    } catch {
+      setError('无法打开右侧变更审查页签')
+    }
+  }, [sessionId, ctx])
+
   const openPull = useCallback((url: string): void => {
     if (url === '') return
     try {
@@ -2761,7 +2988,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
-                onOpenPull={openPull}
+                onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                 onRelease={ownedHere ? () => releaseHere(workspace) : undefined}
@@ -2803,7 +3030,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
-                onOpenPull={openPull}
+                onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
                   sessions={mode === 'admin' ? liveSessions : undefined}
@@ -2876,7 +3103,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
             onClick={event => event.stopPropagation()}
           >
             <MenuItem onSelect={() => { openPull(pullMenu.url); setPullMenu(undefined) }}>
-              在 DSH 浏览器打开
+              在 DSH 浏览器打开 PR
             </MenuItem>
             <MenuItem onSelect={() => { openExternal(pullMenu.url); setPullMenu(undefined) }}>
               在系统浏览器打开
