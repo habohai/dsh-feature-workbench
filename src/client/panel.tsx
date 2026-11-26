@@ -68,6 +68,12 @@ export function openReviewTarget(target: ReviewTarget): void {
   for (const listener of reviewListeners) listener()
 }
 
+/** Cached diff data so returning to the review tab renders immediately. */
+const reviewCache = new Map<string, {
+  summary: PrDiffSummary
+  patches: Map<string, { patch: string, tick: number }>
+}>()
+
 /** Per-PR view state so switching tabs does not lose the file or scroll position. */
 interface ReviewViewState {
   selected?: string
@@ -358,6 +364,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const diffRef = useRef<HTMLDivElement | null>(null)
   const pendingScroll = useRef<number | undefined>(undefined)
   const savedSelected = useRef<string | undefined>(undefined)
+  const loadedTick = useRef(0)
+  const fileListRef = useRef<HTMLDivElement | null>(null)
 
   /** Merge one partial view record for the current PR. */
   const saveView = useCallback((patch: Partial<ReviewViewState>): void => {
@@ -372,7 +380,25 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       return
     }
     let cancelled = false
-    const saved = reviewViews.get(reviewKeyOf(target))
+    const key = reviewKeyOf(target)
+    const saved = reviewViews.get(key)
+    const cached = reviewCache.get(key)
+    if (cached !== undefined && loadedTick.current === tick) {
+      setSummary(cached.summary)
+      const restoredCache = cached.summary.files.find(file => file.path === saved?.selected)
+      const nextCache = restoredCache ?? cached.summary.files[0]
+      setSelected(nextCache?.path)
+      setBusy(false)
+      setError(undefined)
+      setPatch(undefined)
+      setViewLine(undefined)
+      setClickedLine(saved?.line)
+      setSplit(saved?.split === true)
+      setWrap(saved?.wrap === true)
+      pendingScroll.current = saved?.scrollTop
+      savedSelected.current = saved?.selected
+      return
+    }
     setBusy(true)
     setError(undefined)
     setSummary(undefined)
@@ -392,6 +418,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
     }).then((value) => {
       if (cancelled) return
+      reviewCache.set(key, { summary: value, patches: cached?.patches ?? new Map() })
+      loadedTick.current = tick
       setSummary(value)
       const restored = value.files.find(file => file.path === savedSelected.current)
       const next = restored ?? value.files[0]
@@ -408,9 +436,14 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   useEffect(() => {
     if (target === undefined || selected === undefined || summary === undefined) return
     let cancelled = false
-    setPatch(undefined)
+    const key = reviewKeyOf(target)
+    const cachedPatch = reviewCache.get(key)?.patches.get(selected)
+    if (cachedPatch !== undefined && cachedPatch.tick === tick) {
+      setPatch(cachedPatch.patch)
+      setPatchError(undefined)
+      return () => { cancelled = true }
+    }
     setPatchError(undefined)
-    setViewLine(undefined)
     fetchPrPatch({
       workspace: target.workspace,
       slot: target.slot,
@@ -419,7 +452,11 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       file: selected,
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
     }).then((value) => {
-      if (!cancelled) setPatch(value.patch)
+      if (cancelled) return
+      const entry = reviewCache.get(key) ?? { summary, patches: new Map<string, { patch: string, tick: number }>() }
+      entry.patches.set(selected, { patch: value.patch, tick })
+      reviewCache.set(key, entry)
+      setPatch(value.patch)
     }, (reason: unknown) => {
       if (!cancelled) setPatchError(reason instanceof Error ? reason.message : String(reason))
     })
@@ -466,10 +503,17 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     const top = pendingScroll.current
     pendingScroll.current = undefined
     if (top !== undefined) {
-      container.scrollTop = top
-      trackScroll()
+      requestAnimationFrame(() => {
+        container.scrollTop = top
+        trackScroll()
+      })
     }
   }, [patch, trackScroll])
+
+  useEffect(() => {
+    const selectedRow = fileListRef.current?.querySelector('[data-file-current="true"]')
+    if (selectedRow instanceof HTMLElement) selectedRow.scrollIntoView({ block: 'nearest' })
+  }, [selected, summary])
 
   if (target === undefined) {
     return (
@@ -533,10 +577,11 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
-        <div style={{ display: 'grid', gap: 1, maxHeight: 150, overflow: 'auto', flex: '0 0 auto' }}>
+        <div ref={fileListRef} style={{ display: 'grid', gap: 1, maxHeight: 150, overflow: 'auto', flex: '0 0 auto' }}>
           {files.map(file => (
             <div
               key={file.path}
+              data-file-current={selected === file.path ? 'true' : 'false'}
               style={{
                 display: 'flex',
                 alignItems: 'center',
