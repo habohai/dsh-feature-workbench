@@ -7,7 +7,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { AdminBody, PanelBody, REVIEW_TAB_ID, ReviewBody } from './panel.js'
+import { AdminBody, HISTORY_TAB_ID, HistoryBody, PanelBody, REVIEW_TAB_ID, ReviewBody } from './panel.js'
 import { WORKBENCH_LOGO_DATA_URL } from './logo.js'
 import { SettingsCard } from './settings.js'
 import type { ClientContext } from './types.js'
@@ -132,6 +132,17 @@ export function registerPanel(ctx: ClientContext): () => void {
       console.warn(`[dsh-feature-workbench] ${spec.id} 标题槽位注册失败（降级为纯文字）`)
     }
   }
+
+  registerTab({
+    id: HISTORY_TAB_ID,
+    kind: HISTORY_TAB_ID,
+    title: '提交与改动',
+    guideTitle: '提交与改动',
+    description: '分支最近的提交与未提交改动',
+    order: 48,
+    guide: false,
+    body: <HistoryBody ctx={ctx} />,
+  })
 
   registerTab({
     id: REVIEW_TAB_ID,

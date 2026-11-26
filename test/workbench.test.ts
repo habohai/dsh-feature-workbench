@@ -24,6 +24,7 @@ import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
 import { titleFromSessionLog } from '../src/session-titles.js'
 import { zstdCompressSync } from 'node:zlib'
 import { listPrFiles, prFilePatch } from '../src/pr-diff.js'
+import { commitPatch, listHistory, worktreePatch } from '../src/history.js'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
@@ -1705,6 +1706,44 @@ describe('creating with references and an integration branch', () => {
     assert.equal(workspace.references.length, 1)
     assert.equal(workspace.repos[0].integrationBranch, 'dev')
     assert.equal(workspace.repos[0].release.state, 'pending')
+  })
+})
+
+describe('branch history and working-tree changes', () => {
+  test('lists commits and the staged, unstaged, and untracked groups', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await writeFile(join(repo, 'base.txt'), 'base\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'base commit'], { cwd: repo })
+    const settings = normalizeConfig({})
+
+    await writeFile(join(repo, 'staged.txt'), 'staged\n', 'utf8')
+    await run('git', ['add', 'staged.txt'], { cwd: repo })
+    await writeFile(join(repo, 'base.txt'), 'changed\n', 'utf8')
+    await writeFile(join(repo, 'untracked.txt'), 'hello\nworld\n', 'utf8')
+
+    const page = await listHistory(repo, settings, {})
+    assert.equal(page.branch, 'main')
+    assert.ok(page.commits.length >= 1)
+    assert.equal(page.commits[0]?.subject, 'base commit')
+    assert.ok(page.commits[0]?.author !== '')
+    const byGroup = (group: string): string[] => page.changes.filter(file => file.group === group).map(file => file.path).sort()
+    assert.deepEqual(byGroup('staged'), ['staged.txt'])
+    assert.deepEqual(byGroup('unstaged'), ['base.txt'])
+    assert.deepEqual(byGroup('untracked'), ['untracked.txt'])
+
+    const commit = await commitPatch(repo, settings, page.commits[0]!.sha)
+    assert.match(commit.patch, /\+base/u)
+
+    const staged = await worktreePatch(repo, settings, 'staged', 'staged.txt')
+    assert.match(staged.patch, /\+staged/u)
+    const unstaged = await worktreePatch(repo, settings, 'unstaged', 'base.txt')
+    assert.match(unstaged.patch, /-base/u)
+    const untracked = await worktreePatch(repo, settings, 'untracked', 'untracked.txt')
+    assert.match(untracked.patch, /new file mode/u)
+    assert.match(untracked.patch, /\+hello/u)
   })
 })
 

@@ -418,6 +418,106 @@ export function fetchPrPatch(input: {
   return callSettings<PrDiffPatch>('GET', `diff?${query.toString()}`)
 }
 
+/** One commit row of a branch history page. */
+export interface CommitRow {
+  sha: string
+  short: string
+  author: string
+  at: string
+  subject: string
+}
+
+/** One working-tree change file. */
+export interface ChangeFile {
+  path: string
+  added: number
+  deleted: number
+  binary: boolean
+  group: 'staged' | 'unstaged' | 'untracked'
+}
+
+/** Branch history plus the working-tree state. */
+export interface HistoryPage {
+  branch: string
+  head: string
+  worktree: string
+  commits: CommitRow[]
+  hasMore: boolean
+  changes: ChangeFile[]
+}
+
+/** One patch result. */
+export interface HistoryPatch {
+  patch: string
+  truncated: boolean
+  binary?: boolean
+}
+
+/**
+ * Read the checked-out branch's newest commits and the working-tree changes.
+ * @param input - workspace, slot, pagination, and caller Session.
+ * @returns the history page.
+ */
+export function fetchHistory(input: {
+  workspace: string
+  slot: string
+  skip?: number
+  limit?: number
+  sessionId?: string
+}): Promise<HistoryPage> {
+  const query = new URLSearchParams({
+    workspace: input.workspace,
+    slot: input.slot,
+    skip: String(input.skip ?? 0),
+    limit: String(input.limit ?? 50),
+    sessionId: input.sessionId ?? '',
+  })
+  return callSettings<HistoryPage>('GET', `history?${query.toString()}`)
+}
+
+/**
+ * Read one commit's patch.
+ * @param input - workspace、slot、revision, and caller Session.
+ * @returns the patch.
+ */
+export function fetchCommitPatch(input: {
+  workspace: string
+  slot: string
+  rev: string
+  sessionId?: string
+}): Promise<HistoryPatch> {
+  const query = new URLSearchParams({
+    workspace: input.workspace,
+    slot: input.slot,
+    kind: 'commit',
+    rev: input.rev,
+    sessionId: input.sessionId ?? '',
+  })
+  return callSettings<HistoryPatch>('GET', `history-diff?${query.toString()}`)
+}
+
+/**
+ * Read one working-tree file's patch.
+ * @param input - workspace, slot, group, path, and caller Session.
+ * @returns the patch.
+ */
+export function fetchWorktreePatch(input: {
+  workspace: string
+  slot: string
+  group: ChangeFile['group']
+  file: string
+  sessionId?: string
+}): Promise<HistoryPatch> {
+  const query = new URLSearchParams({
+    workspace: input.workspace,
+    slot: input.slot,
+    kind: input.group,
+    file: input.file,
+    sessionId: input.sessionId ?? '',
+  })
+  return callSettings<HistoryPatch>('GET', `history-diff?${query.toString()}`)
+}
+
 /** One live Session that already sits inside a directory. */
 export interface OccupiedSession {
   sessionId: string

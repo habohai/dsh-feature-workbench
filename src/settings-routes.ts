@@ -15,6 +15,7 @@ import { boundWorkspaceOf } from './bound.js'
 import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
 import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
+import { commitPatch, listHistory, worktreePatch } from './history.js'
 import { isInside } from './git.js'
 import { invalidatePanel, listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, scanProject, unbindSession } from './workspaces.js'
@@ -186,6 +187,8 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/reference`
     || pathname === `${SETTINGS_API_PATH}/integration`
     || pathname === `${SETTINGS_API_PATH}/diff`
+    || pathname === `${SETTINGS_API_PATH}/history`
+    || pathname === `${SETTINGS_API_PATH}/history-diff`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -621,6 +624,51 @@ export async function handleSettingsRequest(
           })
       invalidatePanel(root)
       writeJson(res, { ok: true, value: { action, ...(reference === undefined ? {} : { reference }) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/history`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const workspace = requireWorkspaceName(url.searchParams.get('workspace') ?? '')
+      const slot = requireRepositoryName(url.searchParams.get('slot') ?? '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? ''))
+      const worktree = join(workspacePath(root, workspace), slot)
+      if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
+      const skip = Number(url.searchParams.get('skip') ?? '0')
+      const limit = Number(url.searchParams.get('limit') ?? '50')
+      const page = await listHistory(worktree, settings, {
+        skip: Number.isFinite(skip) ? skip : 0,
+        limit: Number.isFinite(limit) ? limit : 50,
+        signal: AbortSignal.timeout(60_000),
+      })
+      writeJson(res, { ok: true, value: page })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/history-diff`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const workspace = requireWorkspaceName(url.searchParams.get('workspace') ?? '')
+      const slot = requireRepositoryName(url.searchParams.get('slot') ?? '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? ''))
+      const worktree = join(workspacePath(root, workspace), slot)
+      if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
+      const kind = url.searchParams.get('kind') ?? 'commit'
+      const signal = AbortSignal.timeout(60_000)
+      if (kind === 'commit') {
+        const rev = url.searchParams.get('rev') ?? ''
+        if (rev === '') throw new Error('rev 不能为空')
+        writeJson(res, { ok: true, value: await commitPatch(worktree, settings, rev, signal) })
+        return true
+      }
+      const group = kind === 'staged' || kind === 'unstaged' || kind === 'untracked' ? kind : undefined
+      if (group === undefined) throw new Error(`不支持的 kind：${kind}`)
+      const file = url.searchParams.get('file') ?? ''
+      if (file === '') throw new Error('file 不能为空')
+      writeJson(res, { ok: true, value: await worktreePatch(worktree, settings, group, file, signal) })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/diff`) {

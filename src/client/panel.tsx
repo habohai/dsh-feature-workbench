@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, fetchPrDiff, fetchPrPatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, LiveSession, OccupiedSession, PrDiffSummary } from './api.js'
+import { adoptIntoFeature, assignWorkspace, fetchCommitPatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffSummary } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -93,6 +93,44 @@ const reviewViews = new Map<string, ReviewViewState>()
 function reviewKeyOf(target: ReviewTarget): string {
   return `${target.workspace}/${target.slot}/${target.base}...${target.head}`
 }
+
+/** Tab kind of the branch-history body. */
+export const HISTORY_TAB_ID = 'dsh-feature-workbench-history'
+
+/** What the history tab should show; set right before opening it. */
+export interface HistoryTarget {
+  sessionId?: string
+  workspace: string
+  slot: string
+  title: string
+}
+
+let historyTarget: HistoryTarget | undefined
+const historyListeners = new Set<() => void>()
+
+/**
+ * Point the history tab at a repository and notify a mounted body.
+ * @param target - the repository to inspect.
+ */
+export function openHistoryTarget(target: HistoryTarget): void {
+  historyTarget = target
+  for (const listener of historyListeners) listener()
+}
+
+/** Read the current history target inside React. */
+function useHistoryTarget(): HistoryTarget | undefined {
+  return useSyncExternalStore(
+    listener => {
+      historyListeners.add(listener)
+      return () => historyListeners.delete(listener)
+    },
+    () => historyTarget,
+  )
+}
+
+/** Cached history pages and patches, keyed by repository and selection. */
+const historyCache = new Map<string, HistoryPage>()
+const historyPatchCache = new Map<string, string>()
 
 /** Subscribe to review-target changes. */
 function subscribeReview(listener: () => void): () => void {
@@ -749,6 +787,327 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   )
 }
 
+/** Body of the right-sidebar history tab: commits, working-tree groups, patches. */
+export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
+  const { ctx } = props
+  const target = useHistoryTarget()
+  const [page, setPage] = useState<HistoryPage>()
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [selection, setSelection] = useState<{ kind: 'change', file: ChangeFile } | { kind: 'commit', commit: CommitRow }>()
+  const [patch, setPatch] = useState<string>()
+  const [patchError, setPatchError] = useState<string>()
+  const [wrap, setWrap] = useState(false)
+  const [clickedLine, setClickedLine] = useState<number>()
+  const [viewLine, setViewLine] = useState<number>()
+  const [tick, setTick] = useState(0)
+  const [limit, setLimit] = useState(50)
+  const diffRef = useRef<HTMLDivElement | null>(null)
+
+  const cacheKey = target === undefined ? '' : `${target.workspace}/${target.slot}`
+
+  useEffect(() => {
+    if (target === undefined) {
+      setPage(undefined)
+      return
+    }
+    const cached = historyCache.get(cacheKey)
+    if (cached !== undefined && tick === 0) {
+      setPage(cached)
+      setError(undefined)
+      return
+    }
+    let cancelled = false
+    setBusy(true)
+    setError(undefined)
+    fetchHistory({
+      workspace: target.workspace,
+      slot: target.slot,
+      limit,
+      ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    }).then((value) => {
+      if (cancelled) return
+      historyCache.set(cacheKey, value)
+      setPage(value)
+    }, (reason: unknown) => {
+      if (cancelled) return
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }).finally(() => {
+      if (!cancelled) setBusy(false)
+    })
+    return () => { cancelled = true }
+  }, [target, tick, limit, cacheKey])
+
+  const selectionKey = selection === undefined ? '' : selection.kind === 'change'
+    ? `${cacheKey}::${selection.file.group}:${selection.file.path}`
+    : `${cacheKey}::commit:${selection.commit.sha}`
+
+  useEffect(() => {
+    if (target === undefined || selection === undefined) {
+      setPatch(undefined)
+      return
+    }
+    setClickedLine(undefined)
+    setViewLine(undefined)
+    const cached = historyPatchCache.get(selectionKey)
+    if (cached !== undefined) {
+      setPatch(cached)
+      setPatchError(undefined)
+      return
+    }
+    let cancelled = false
+    setPatch(undefined)
+    setPatchError(undefined)
+    const request = selection.kind === 'change'
+      ? fetchWorktreePatch({
+        workspace: target.workspace,
+        slot: target.slot,
+        group: selection.file.group,
+        file: selection.file.path,
+        ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+      })
+      : fetchCommitPatch({
+        workspace: target.workspace,
+        slot: target.slot,
+        rev: selection.commit.sha,
+        ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+      })
+    request.then((value) => {
+      if (cancelled) return
+      if (value.binary === true) {
+        setPatchError('二进制文件，无法显示文本 diff')
+        return
+      }
+      historyPatchCache.set(selectionKey, value.patch)
+      setPatch(value.patch)
+    }, (reason: unknown) => {
+      if (cancelled) return
+      setPatchError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => { cancelled = true }
+  }, [target, selection, selectionKey])
+
+  const openWholeFile = useCallback((): void => {
+    if (target === undefined || target.sessionId === undefined || page === undefined) return
+    if (selection === undefined || selection.kind !== 'change') return
+    const absolute = `${page.worktree}/${selection.file.path}`
+    try {
+      ctx.sidebarRight?.openResource?.(
+        sessionFileAddress(target.sessionId, absolute),
+        viewLine === undefined ? undefined : { params: { line: viewLine } },
+      )
+    } catch {
+      // Older clients without the resource surface keep the diff view only.
+    }
+  }, [ctx, target, page, selection, viewLine])
+
+  useEffect(() => {
+    const container = diffRef.current
+    if (container === null) return
+    const top = container.scrollTop
+    let current: number | undefined
+    const elements = Array.from(container.querySelectorAll<HTMLElement>('[data-diff-line]'))
+    for (const element of elements) {
+      if (element.offsetTop + element.offsetHeight > top + 2) {
+        const value = Number(element.dataset.diffLine)
+        if (Number.isFinite(value)) current = value
+        break
+      }
+    }
+    setViewLine(current)
+  }, [patch, clickedLine])
+
+  if (target === undefined) {
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}><strong style={{ flex: '1 1 auto' }}>提交与改动</strong></div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7 }}>
+            在仓库行点击「提交与改动」，查看最近提交和未提交的改动。
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const groups: ChangeFile['group'][] = ['staged', 'unstaged', 'untracked']
+  const groupLabel: Record<ChangeFile['group'], string> = {
+    staged: '已暂存',
+    unstaged: '未暂存',
+    untracked: '未跟踪',
+  }
+  const changes = page?.changes ?? []
+  const rows = patch === undefined ? [] : patchRows(patch, false)
+  const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
+  return (
+    <div style={PANEL}>
+      <div style={HEADER}>
+        <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {target.title}
+        </strong>
+        <button type="button" style={ghostButton()} disabled={busy} onClick={() => setTick(value => value + 1)}>
+          {busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap',
+        padding: '6px 12px', borderBottom: `1px solid ${TOKEN.border}`, flex: 'none',
+      }}>
+        <span style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+          {page === undefined ? '' : `${page.branch}${page.head === '' ? '' : ` @ ${page.head}`}`}
+        </span>
+        <span style={{ flex: '1 1 auto' }} />
+        <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
+        {clickedLine !== undefined && (
+          <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {clickedLine} 行</span>
+        )}
+        <button
+          type="button"
+          style={ghostButton()}
+          disabled={selection === undefined || selection.kind !== 'change'}
+          onClick={openWholeFile}
+          title="用 DSH 文件预览打开整个文件"
+        >
+          打开整个文件
+        </button>
+      </div>
+      {error !== undefined && (
+        <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
+      )}
+      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
+        <div style={{ display: 'grid', gap: 1, maxHeight: 220, overflow: 'auto', flex: '0 0 auto' }}>
+          {changes.length > 0 && (
+            <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>工作区改动 · {changes.length}</div>
+          )}
+          {groups.map(group => {
+            const files = changes.filter(file => file.group === group)
+            if (files.length === 0) return null
+            return (
+              <div key={group}>
+                <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>{groupLabel[group]} · {files.length}</div>
+                {files.map(file => {
+                  const active = selection?.kind === 'change' && selection.file.path === file.path && selection.file.group === file.group
+                  return (
+                    <button
+                      key={`${group}:${file.path}`}
+                      type="button"
+                      onClick={() => setSelection({ kind: 'change', file })}
+                      style={{
+                        appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
+                        borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'center', gap: 8,
+                        fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+                        {file.path}
+                      </span>
+                      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                        {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
+          {(page?.commits ?? []).length > 0 && (
+            <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '4px 0 2px' }}>最近提交</div>
+          )}
+          {(page?.commits ?? []).map(commit => {
+            const active = selection?.kind === 'commit' && selection.commit.sha === commit.sha
+            const when = commit.at === '' ? '' : new Date(commit.at).toLocaleString()
+            return (
+              <button
+                key={commit.sha}
+                type="button"
+                onClick={() => setSelection({ kind: 'commit', commit })}
+                style={{
+                  appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
+                  borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'baseline', gap: 8,
+                  fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
+                }}
+              >
+                <span style={{ flex: 'none', fontFamily: MONO, color: TOKEN.muted }}>{commit.short}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
+                  {commit.subject}
+                </span>
+                <span style={{ flex: 'none', fontSize: 10.5, color: TOKEN.muted }}>{commit.author} · {when}</span>
+              </button>
+            )
+          })}
+          {page?.hasMore === true && (
+            <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 50)}>加载更多提交</button>
+          )}
+          {page !== undefined && changes.length === 0 && page.commits.length === 0 && (
+            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>没有提交或未提交的改动。</div>
+          )}
+        </div>
+        {selection?.kind === 'commit' && (
+          <div style={{ fontSize: 10.5, color: TOKEN.muted, flex: 'none' }}>
+            {selection.commit.short} · {selection.commit.author} · {selection.commit.at === '' ? '' : new Date(selection.commit.at).toLocaleString()}
+          </div>
+        )}
+        {patchError !== undefined && (
+          <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
+        )}
+        <div
+          ref={diffRef}
+          style={{
+            flex: '1 1 auto', minHeight: 0, overflow: 'auto',
+            border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: '4px 0',
+            fontFamily: MONO, fontSize: 11, lineHeight: 1.5, background: TOKEN.surface,
+            whiteSpace: wrap ? 'pre-wrap' : 'pre',
+          }}
+        >
+          {rows.map((row, index) => {
+            if (row.kind === 'meta') {
+              return (
+                <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
+                  <span style={gutter} />
+                  <span style={gutter} />
+                  <span style={{ flex: '1 1 auto', color: TOKEN.muted, padding: '0 6px' }}>{row.text}</span>
+                </div>
+              )
+            }
+            if (row.kind === 'hunk') {
+              return (
+                <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
+                  <span style={gutter} />
+                  <span style={gutter} />
+                  <span style={{ flex: '1 1 auto', color: TOKEN.muted, padding: '2px 6px' }}>{row.text}</span>
+                </div>
+              )
+            }
+            const text = row.new?.text ?? row.old?.text ?? ''
+            const line = row.new?.no ?? row.old?.no
+            return (
+              <div
+                key={index}
+                data-diff-line={line}
+                onClick={() => { if (line !== undefined) setClickedLine(line) }}
+                style={{
+                  display: 'flex', alignItems: 'flex-start',
+                  whiteSpace: wrap ? 'pre-wrap' : 'pre',
+                  cursor: line === undefined ? 'default' : 'pointer',
+                  background: line !== undefined && clickedLine === line ? 'rgba(47,85,232,0.12)' : 'transparent',
+                  boxShadow: line !== undefined && clickedLine === line ? `inset 2px 0 0 ${ACCENT}` : 'none',
+                }}
+              >
+                <span style={gutter}>{row.old?.no ?? ''}</span>
+                <span style={gutter}>{row.new?.no ?? ''}</span>
+                <span style={{ flex: '1 1 auto', padding: '0 6px', ...diffLineStyle(text) }}>{text}</span>
+              </div>
+            )
+          })}
+          {selection === undefined && (
+            <div style={{ color: TOKEN.muted, padding: '0 8px' }}>选择一个提交或改动查看 diff。</div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function PullRow(props: {
   pull: PanelPull
   docs: number
@@ -933,11 +1292,12 @@ function RepoRow(props: {
   onRemove: (slot: string) => void
   onConfigure?: () => void
   onRefreshRelease?: () => void
+  onOpenHistory?: () => void
   onOpenPull?: (pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenPull, onPullMenu, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenHistory, onOpenPull, onPullMenu, docsOf } = props
   const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
@@ -999,6 +1359,11 @@ function RepoRow(props: {
               onClick={() => onConfigure()}
             >
               {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
+            </button>
+          )}
+          {onOpenHistory !== undefined && (
+            <button type="button" style={ghostButton()} title="查看最近提交与未提交改动" onClick={() => onOpenHistory()}>
+              提交与改动
             </button>
           )}
           {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
@@ -1136,6 +1501,7 @@ function FeatureCard(props: {
   onConfigureBranch?: (repo: PanelRepo) => void
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
+  onOpenHistory?: (workspace: PanelWorkspace, repo: PanelRepo) => void
   onOpenPull?: (workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
@@ -1145,7 +1511,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -1467,6 +1833,7 @@ function FeatureCard(props: {
                   onRemove={setRemovingSlot}
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
+                  onOpenHistory={onOpenHistory === undefined ? undefined : () => onOpenHistory(workspace, repo)}
                   onOpenPull={onOpenPull === undefined ? undefined : pull => onOpenPull(workspace, repo, pull)}
                   onPullMenu={onPullMenu}
                   docsOf={docCountOf}
@@ -2850,6 +3217,21 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId, ctx])
 
+  const openHistory = useCallback((workspace: PanelWorkspace, repo: PanelRepo): void => {
+    openHistoryTarget({
+      ...(sessionId === undefined ? {} : { sessionId }),
+      workspace: workspace.name,
+      slot: repo.name,
+      title: `${repo.name} · 提交与改动`,
+    })
+    try {
+      ctx.sidebarRight?.openTab(HISTORY_TAB_ID)
+      if (ctx.sidebarRight?.isExpanded?.() === false) ctx.sidebarRight.toggleExpanded?.()
+    } catch {
+      setError('无法打开右侧提交页签')
+    }
+  }, [sessionId, ctx])
+
   const openPull = useCallback((url: string): void => {
     if (url === '') return
     try {
@@ -3342,6 +3724,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
+                onOpenHistory={openHistory}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
@@ -3384,6 +3767,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
+                onOpenHistory={openHistory}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
