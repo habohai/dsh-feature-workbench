@@ -129,7 +129,7 @@ function useHistoryTarget(): HistoryTarget | undefined {
 }
 
 /** Cached history pages and patches, keyed by repository and selection. */
-const historyCache = new Map<string, HistoryPage>()
+const historyCache = new Map<string, { page: HistoryPage, limit: number }>()
 const historyPatchCache = new Map<string, string>()
 
 /** Subscribe to review-target changes. */
@@ -813,8 +813,10 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
       return
     }
     const cached = historyCache.get(cacheKey)
-    if (cached !== undefined && tick === 0) {
-      setPage(cached)
+    // Only reuse a cached page when it already covers the requested page size;
+    // otherwise 加载更多 would silently render the same list again.
+    if (cached !== undefined && tick === 0 && cached.limit >= limit) {
+      setPage(cached.page)
       setError(undefined)
       return
     }
@@ -828,7 +830,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
     }).then((value) => {
       if (cancelled) return
-      historyCache.set(cacheKey, value)
+      historyCache.set(cacheKey, { page: value, limit })
       setPage(value)
     }, (reason: unknown) => {
       if (cancelled) return
