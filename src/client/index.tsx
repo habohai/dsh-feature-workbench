@@ -66,9 +66,9 @@ function WorkbenchIcon(props: { size?: number }): ReactNode {
 /** Tab chip content: glyph plus the tab name. */
 function TabTitle(props: { label?: string }): ReactNode {
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, lineHeight: 1 }}>
       <WorkbenchIcon size={16} />
-      <span>{props.label ?? '工作台'}</span>
+      <span style={{ lineHeight: '16px', whiteSpace: 'nowrap' }}>{props.label ?? '工作台'}</span>
     </span>
   )
 }

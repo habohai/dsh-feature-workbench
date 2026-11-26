@@ -562,6 +562,15 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         <button
           type="button"
           style={ghostButton()}
+          disabled={current === undefined || (clickedLine ?? viewLine) === undefined}
+          onClick={() => { if (selected !== undefined) openFile(selected, clickedLine ?? viewLine) }}
+          title="在已打开的文件预览里再次定位并高亮这一行（DSH 的高亮会淡出）"
+        >
+          高亮第 {clickedLine ?? viewLine ?? 'N'} 行
+        </button>
+        <button
+          type="button"
+          style={ghostButton()}
           disabled={current === undefined}
           onClick={() => { if (selected !== undefined) openFile(selected, clickedLine ?? viewLine) }}
           title="用 DSH 文件预览打开整个文件，并跳到当前查看的行"
