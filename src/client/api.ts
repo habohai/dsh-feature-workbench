@@ -446,6 +446,14 @@ export interface HistoryPage {
   changes: ChangeFile[]
 }
 
+/** One file changed by a commit. */
+export interface CommitFile {
+  path: string
+  added: number
+  deleted: number
+  binary: boolean
+}
+
 /** One patch result. */
 export interface HistoryPatch {
   patch: string
@@ -476,14 +484,36 @@ export function fetchHistory(input: {
 }
 
 /**
- * Read one commit's patch.
- * @param input - workspace、slot、revision, and caller Session.
- * @returns the patch.
+ * List the files one commit changed.
+ * @param input - workspace, slot, revision, and caller Session.
+ * @returns the changed files.
  */
-export function fetchCommitPatch(input: {
+export function fetchCommitFiles(input: {
   workspace: string
   slot: string
   rev: string
+  sessionId?: string
+}): Promise<{ files: CommitFile[] }> {
+  const query = new URLSearchParams({
+    workspace: input.workspace,
+    slot: input.slot,
+    kind: 'commit',
+    rev: input.rev,
+    sessionId: input.sessionId ?? '',
+  })
+  return callSettings<{ files: CommitFile[] }>('GET', `history-diff?${query.toString()}`)
+}
+
+/**
+ * Read one file's patch inside a commit.
+ * @param input - workspace, slot, revision, file, and caller Session.
+ * @returns the patch.
+ */
+export function fetchCommitFilePatch(input: {
+  workspace: string
+  slot: string
+  rev: string
+  file: string
   sessionId?: string
 }): Promise<HistoryPatch> {
   const query = new URLSearchParams({
@@ -491,6 +521,7 @@ export function fetchCommitPatch(input: {
     slot: input.slot,
     kind: 'commit',
     rev: input.rev,
+    file: input.file,
     sessionId: input.sessionId ?? '',
   })
   return callSettings<HistoryPatch>('GET', `history-diff?${query.toString()}`)

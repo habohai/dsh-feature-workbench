@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, fetchCommitPatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffSummary } from './api.js'
+import { adoptIntoFeature, assignWorkspace, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffSummary } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -795,6 +795,8 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [selection, setSelection] = useState<{ kind: 'change', file: ChangeFile } | { kind: 'commit', commit: CommitRow }>()
+  const [commitFiles, setCommitFiles] = useState<CommitFile[]>([])
+  const [commitFile, setCommitFile] = useState<CommitFile>()
   const [patch, setPatch] = useState<string>()
   const [patchError, setPatchError] = useState<string>()
   const [wrap, setWrap] = useState(false)
@@ -840,10 +842,36 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
 
   const selectionKey = selection === undefined ? '' : selection.kind === 'change'
     ? `${cacheKey}::${selection.file.group}:${selection.file.path}`
-    : `${cacheKey}::commit:${selection.commit.sha}`
+    : `${cacheKey}::commit:${selection.commit.sha}:${commitFile?.path ?? ''}`
+
+  useEffect(() => {
+    if (target === undefined || selection === undefined || selection.kind !== 'commit') {
+      setCommitFiles([])
+      setCommitFile(undefined)
+      return
+    }
+    let cancelled = false
+    fetchCommitFiles({
+      workspace: target.workspace,
+      slot: target.slot,
+      rev: selection.commit.sha,
+      ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    }).then((value) => {
+      if (cancelled) return
+      setCommitFiles(value.files)
+      setCommitFile(value.files[0])
+    }, () => {
+      if (!cancelled) setCommitFiles([])
+    })
+    return () => { cancelled = true }
+  }, [target, selection])
 
   useEffect(() => {
     if (target === undefined || selection === undefined) {
+      setPatch(undefined)
+      return
+    }
+    if (selection.kind === 'commit' && commitFile === undefined) {
       setPatch(undefined)
       return
     }
@@ -866,10 +894,11 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         file: selection.file.path,
         ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
       })
-      : fetchCommitPatch({
+      : fetchCommitFilePatch({
         workspace: target.workspace,
         slot: target.slot,
         rev: selection.commit.sha,
+        file: commitFile?.path ?? '',
         ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
       })
     request.then((value) => {
@@ -885,7 +914,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
       setPatchError(reason instanceof Error ? reason.message : String(reason))
     })
     return () => { cancelled = true }
-  }, [target, selection, selectionKey])
+  }, [target, selection, selectionKey, commitFile])
 
   const openWholeFile = useCallback((): void => {
     if (target === undefined || target.sessionId === undefined || page === undefined) return
@@ -1035,6 +1064,35 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
               </button>
             )
           })}
+          {selection?.kind === 'commit' && commitFiles.length > 0 && (
+            <div style={{ display: 'grid', gap: 1, paddingLeft: 14 }}>
+              <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>
+                {selection.commit.short} 改动的文件 · {commitFiles.length}
+              </div>
+              {commitFiles.map(file => {
+                const active = commitFile?.path === file.path
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => setCommitFile(file)}
+                    style={{
+                      appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
+                      borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'center', gap: 8,
+                      fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+                      {file.path}
+                    </span>
+                    <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                      {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
           {page?.hasMore === true && (
             <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 50)}>加载更多提交</button>
           )}

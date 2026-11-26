@@ -15,7 +15,7 @@ import { boundWorkspaceOf } from './bound.js'
 import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
 import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
-import { commitPatch, listHistory, worktreePatch } from './history.js'
+import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'
 import { isInside } from './git.js'
 import { invalidatePanel, listLocalRepositories } from './panel-data.js'
 import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, scanProject, unbindSession } from './workspaces.js'
@@ -661,7 +661,12 @@ export async function handleSettingsRequest(
       if (kind === 'commit') {
         const rev = url.searchParams.get('rev') ?? ''
         if (rev === '') throw new Error('rev 不能为空')
-        writeJson(res, { ok: true, value: await commitPatch(worktree, settings, rev, signal) })
+        const file = url.searchParams.get('file') ?? ''
+        if (file === '') {
+          writeJson(res, { ok: true, value: { files: await commitFiles(worktree, settings, rev, signal) } })
+          return true
+        }
+        writeJson(res, { ok: true, value: await commitPatch(worktree, settings, rev, signal, file) })
         return true
       }
       const group = kind === 'staged' || kind === 'unstaged' || kind === 'untracked' ? kind : undefined

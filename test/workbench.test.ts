@@ -24,7 +24,7 @@ import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
 import { titleFromSessionLog } from '../src/session-titles.js'
 import { zstdCompressSync } from 'node:zlib'
 import { listPrFiles, prFilePatch } from '../src/pr-diff.js'
-import { commitPatch, listHistory, worktreePatch } from '../src/history.js'
+import { commitFiles, commitPatch, listHistory, worktreePatch } from '../src/history.js'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
@@ -1734,8 +1734,10 @@ describe('branch history and working-tree changes', () => {
     assert.deepEqual(byGroup('unstaged'), ['base.txt'])
     assert.deepEqual(byGroup('untracked'), ['untracked.txt'])
 
-    const commit = await commitPatch(repo, settings, page.commits[0]!.sha)
-    assert.match(commit.patch, /\+base/u)
+    const files = await commitFiles(repo, settings, page.commits[0]!.sha)
+    assert.deepEqual(files.map(file => file.path), ['base.txt'])
+    const filePatch = await commitPatch(repo, settings, page.commits[0]!.sha, undefined, 'base.txt')
+    assert.match(filePatch.patch, /\+base/u)
 
     const staged = await worktreePatch(repo, settings, 'staged', 'staged.txt')
     assert.match(staged.patch, /\+staged/u)

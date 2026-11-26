@@ -122,13 +122,20 @@ export async function listHistory(
       '-C', dir, 'log', `--skip=${skip}`, '-n', String(limit + 1),
       '--format=%H%x00%h%x00%an%x00%aI%x00%s%x00',
     ], { ...gitOptions, timeoutMs: Math.max(settings.gitTimeoutMs, 30_000) })
-    const fields = log.stdout.split('\0')
-    // Records are five NUL-separated fields each; the trailing separator leaves
-    // one empty fragment.
-    for (let index = 0; index + 4 < fields.length; index += 5) {
-      const [sha, short, author, at, subject] = fields.slice(index, index + 5) as [string, string, string, string, string]
+    // Each commit is one line of five NUL-separated fields; git appends a
+    // newline after every record, so the next SHA starts that line.
+    for (const rawLine of log.stdout.split('\n')) {
+      const line = rawLine.replace(/\0+$/u, '')
+      if (line.trim() === '') continue
+      const [sha = '', short = '', author = '', at = '', ...rest] = line.split('\0')
       if (sha.trim() === '') continue
-      commits.push({ sha, short, author, at, subject })
+      commits.push({
+        sha: sha.trim(),
+        short: short.trim(),
+        author: author.trim(),
+        at: at.trim(),
+        subject: rest.join('\0').trim(),
+      })
     }
     if (commits.length > limit) {
       commits.length = limit
@@ -170,6 +177,40 @@ export async function listHistory(
   return { branch, head, worktree: dir, commits, hasMore, changes }
 }
 
+/** One file changed by a commit. */
+export interface CommitFile {
+  path: string
+  added: number
+  deleted: number
+  binary: boolean
+}
+
+/**
+ * List the files one commit changed.
+ * @param dir - repository worktree.
+ * @param settings - normalized settings.
+ * @param rev - commit hash.
+ * @param signal - cancellation.
+ * @returns the changed files.
+ */
+export async function commitFiles(
+  dir: string,
+  settings: WorkbenchSettings,
+  rev: string,
+  signal?: AbortSignal,
+): Promise<CommitFile[]> {
+  const result = await git(['-C', dir, 'show', '--numstat', '--no-renames', '--format=', '-z', rev], {
+    signal,
+    timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
+  })
+  return parseNumstat(result.stdout, 'staged').map(file => ({
+    path: file.path,
+    added: file.added,
+    deleted: file.deleted,
+    binary: file.binary,
+  }))
+}
+
 /**
  * Return one commit's patch.
  * @param dir - repository worktree.
@@ -183,8 +224,11 @@ export async function commitPatch(
   settings: WorkbenchSettings,
   rev: string,
   signal?: AbortSignal,
+  file?: string,
 ): Promise<PatchResult> {
-  const result = await git(['-C', dir, 'show', '--no-color', '--unified=3', '--format=medium', rev], {
+  const args = ['-C', dir, 'show', '--no-color', '--unified=3', '--format=medium', rev]
+  if (file !== undefined && file !== '') args.push('--', file)
+  const result = await git(args, {
     signal,
     timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
   })
