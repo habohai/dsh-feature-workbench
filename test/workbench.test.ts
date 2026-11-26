@@ -1733,8 +1733,17 @@ describe('local PR diff', () => {
     assert.match(patch.patch, /-export const a = 1/u)
     assert.match(patch.patch, /\+export const a = 2/u)
 
-    // A target branch that does not exist falls back to the trunk instead of failing.
-    const fallback = await listPrFiles(repo, settings, repo, 'taichu-info', 'does-not-exist', 'feat/pr')
+    // A missing explicit target is an error rather than a silent wrong baseline.
+    await assert.rejects(
+      listPrFiles(repo, settings, repo, 'taichu-info', 'does-not-exist', 'feat/pr'),
+      /本地没有目标分支/u,
+    )
+    await assert.rejects(
+      listPrFiles(repo, settings, repo, 'taichu-info', 'main', 'missing-branch'),
+      /本地没有源分支/u,
+    )
+    // Without any PR metadata the configured integration branch supplies the base.
+    const fallback = await listPrFiles(repo, settings, repo, 'taichu-info', '', 'feat/pr')
     assert.equal(fallback.baseRef, 'main')
   })
 })

@@ -110,25 +110,32 @@ export async function resolveRange(
 ): Promise<{ baseRef: string; headRef: string }> {
   const options = { signal, timeoutMs: settings.gitTimeoutMs }
   const integration = await integrationBranchOf(workspaceDir, slot)
-  const baseRef = await firstRef(dir, [
-    base === '' ? '' : `origin/${base}`,
-    base,
-    integration === undefined ? '' : `origin/${integration}`,
-    'origin/HEAD',
-    'origin/master',
-    'origin/main',
-    'master',
-    'main',
-  ], options)
+  const baseRef = base === ''
+    // No target branch in the payload: fall back to the configured integration
+    // branch, then the remote trunk.
+    ? await firstRef(dir, [
+      integration === undefined ? '' : `origin/${integration}`,
+      integration ?? '',
+      'origin/HEAD',
+      'origin/master',
+      'origin/main',
+      'master',
+      'main',
+    ], options)
+    // An explicit target must exist locally; silently comparing another branch
+    // would show the wrong files.
+    : await firstRef(dir, [`origin/${base}`, base], options)
+  if (baseRef === undefined) {
+    throw new Error(`本地没有目标分支 ${base === '' ? '（origin 主干）' : `origin/${base}`}，请先 fetch 或设置集成发布分支`)
+  }
   const headRef = await firstRef(dir, [
     head,
-    head === '' ? '' : `origin/${head}`,
-    'HEAD',
+    ...(head === '' ? ['HEAD'] : [`origin/${head}`]),
   ], options)
-  return {
-    baseRef: baseRef ?? '',
-    headRef: headRef ?? 'HEAD',
+  if (headRef === undefined) {
+    throw new Error(`本地没有源分支 ${head}，请先 fetch 该分支`)
   }
+  return { baseRef, headRef }
 }
 
 /**
