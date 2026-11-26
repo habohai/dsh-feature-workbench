@@ -373,7 +373,6 @@ function diffLineStyle(text: string): CSSProperties {
   const added = text.startsWith('+')
   const removed = text.startsWith('-')
   return {
-    whiteSpace: 'pre',
     padding: '0 6px',
     color: added
       ? 'var(--dsw-alias-label-success, #1a7f37)'
@@ -918,8 +917,13 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
 
   const openWholeFile = useCallback((): void => {
     if (target === undefined || target.sessionId === undefined || page === undefined) return
-    if (selection === undefined || selection.kind !== 'change') return
-    const absolute = `${page.worktree}/${selection.file.path}`
+    const path = selection === undefined
+      ? undefined
+      : selection.kind === 'change'
+        ? selection.file.path
+        : commitFile?.path
+    if (path === undefined) return
+    const absolute = `${page.worktree}/${path}`
     try {
       ctx.sidebarRight?.openResource?.(
         sessionFileAddress(target.sessionId, absolute),
@@ -928,7 +932,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
     } catch {
       // Older clients without the resource surface keep the diff view only.
     }
-  }, [ctx, target, page, selection, viewLine])
+  }, [ctx, target, page, selection, commitFile, viewLine])
 
   useEffect(() => {
     const container = diffRef.current
@@ -993,9 +997,9 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         <button
           type="button"
           style={ghostButton()}
-          disabled={selection === undefined || selection.kind !== 'change'}
+          disabled={selection === undefined || (selection.kind === 'commit' && commitFile === undefined)}
           onClick={openWholeFile}
-          title="用 DSH 文件预览打开整个文件"
+          title={selection?.kind === 'commit' ? '打开该文件在当前工作区的版本（不是提交快照）' : '用 DSH 文件预览打开整个文件'}
         >
           打开整个文件
         </button>
