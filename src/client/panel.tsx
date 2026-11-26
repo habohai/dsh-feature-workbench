@@ -333,6 +333,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const [split, setSplit] = useState(false)
   const [wrap, setWrap] = useState(false)
   const [tick, setTick] = useState(0)
+  const [viewLine, setViewLine] = useState<number>()
+  const diffRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (target === undefined) {
@@ -345,6 +347,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     setSummary(undefined)
     setSelected(undefined)
     setPatch(undefined)
+    setViewLine(undefined)
     fetchPrDiff({
       workspace: target.workspace,
       slot: target.slot,
@@ -370,6 +373,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     let cancelled = false
     setPatch(undefined)
     setPatchError(undefined)
+    setViewLine(undefined)
     fetchPrPatch({
       workspace: target.workspace,
       slot: target.slot,
@@ -385,15 +389,34 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     return () => { cancelled = true }
   }, [target, selected, summary, tick])
 
-  const openFile = useCallback((path: string): void => {
+  const openFile = useCallback((path: string, line?: number): void => {
     if (target === undefined || target.sessionId === undefined || summary === undefined) return
     const absolute = `${summary.worktree}/${path}`
     try {
-      ctx.sidebarRight?.openResource?.(sessionFileAddress(target.sessionId, absolute))
+      ctx.sidebarRight?.openResource?.(
+        sessionFileAddress(target.sessionId, absolute),
+        line === undefined ? undefined : { params: { line } },
+      )
     } catch {
       // Older clients without the resource surface keep the diff view only.
     }
   }, [ctx, target, summary])
+
+  const trackScroll = useCallback((): void => {
+    const container = diffRef.current
+    if (container === null) return
+    const top = container.scrollTop
+    let current: number | undefined
+    const elements = Array.from(container.querySelectorAll<HTMLElement>('[data-diff-line]'))
+    for (const element of elements) {
+      if (element.offsetTop + element.offsetHeight > top + 2) {
+        const value = Number(element.dataset.diffLine)
+        if (Number.isFinite(value)) current = value
+        break
+      }
+    }
+    setViewLine(current)
+  }, [])
 
   if (target === undefined) {
     return (
@@ -411,6 +434,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const files = summary?.files ?? []
   const current = files.find(file => file.path === selected)
   const rows = patch === undefined ? [] : patchRows(patch, split)
+  const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
     <div style={PANEL}>
       <div style={HEADER}>
@@ -421,30 +445,40 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
           {busy ? '读取中…' : '刷新'}
         </button>
       </div>
-      <div style={{ ...CONTENT, padding: '8px 12px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginBottom: 4 }}>
-          <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
-          <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
-          <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(currentValue => !currentValue)} title="长行自动换行">换行</button>
-          <span style={{ flex: '1 1 auto' }} />
-          <button
-            type="button"
-            style={ghostButton()}
-            disabled={current === undefined}
-            onClick={() => { if (selected !== undefined) openFile(selected) }}
-            title="用 DSH 文件预览打开整个文件"
-          >
-            打开整个文件
-          </button>
-        </div>
-        <div style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted, marginBottom: 6 }}>
-          {summary === undefined ? `${target.base || 'origin/HEAD'}...${target.head || 'HEAD'}` : `${summary.baseRef}...${summary.headRef}`}
-          {summary?.truncated === true ? ' · 已截断' : ''}
-        </div>
-        {error !== undefined && (
-          <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>{error}</div>
-        )}
-        <div style={{ display: 'grid', gap: 1, maxHeight: 170, overflow: 'auto', marginBottom: 8 }}>
+      {/* Fixed toolbar: it must stay reachable while the diff scrolls. */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 4,
+        flexWrap: 'wrap',
+        padding: '6px 12px',
+        borderBottom: `1px solid ${TOKEN.border}`,
+        flex: 'none',
+      }}>
+        <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
+        <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
+        <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
+        <span style={{ flex: '1 1 auto' }} />
+        {viewLine !== undefined && <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {viewLine} 行</span>}
+        <button
+          type="button"
+          style={ghostButton()}
+          disabled={current === undefined}
+          onClick={() => { if (selected !== undefined) openFile(selected, viewLine) }}
+          title="用 DSH 文件预览打开整个文件，并跳到当前查看的行"
+        >
+          打开整个文件
+        </button>
+      </div>
+      <div style={{ padding: '6px 12px 0', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted, flex: 'none' }}>
+        {summary === undefined ? `${target.base || 'origin/HEAD'}...${target.head || 'HEAD'}` : `${summary.baseRef}...${summary.headRef}`}
+        {summary?.truncated === true ? ' · 已截断' : ''}
+      </div>
+      {error !== undefined && (
+        <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
+      )}
+      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
+        <div style={{ display: 'grid', gap: 1, maxHeight: 150, overflow: 'auto', flex: '0 0 auto' }}>
           {files.map(file => (
             <div
               key={file.path}
@@ -465,7 +499,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                   background: 'transparent',
                   padding: '3px 6px',
                   display: 'flex',
-                  alignItems: 'baseline',
+                  alignItems: 'center',
                   gap: 8,
                   fontSize: 11.5,
                   cursor: 'pointer',
@@ -473,6 +507,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                   color: TOKEN.text,
                   flex: '1 1 auto',
                   minWidth: 0,
+                  lineHeight: 1.5,
                 }}
               >
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
@@ -499,45 +534,69 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
-        <div style={{
-          flex: '1 1 auto',
-          minHeight: 0,
-          overflow: 'auto',
-          border: `1px solid ${TOKEN.border}`,
-          borderRadius: 6,
-          padding: '4px 0',
-          fontFamily: MONO,
-          fontSize: 11,
-          lineHeight: 1.5,
-          background: TOKEN.surface,
-          whiteSpace: wrap ? 'pre-wrap' : 'pre',
-        }}>
+        <div
+          ref={diffRef}
+          onScroll={trackScroll}
+          style={{
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflow: 'auto',
+            border: `1px solid ${TOKEN.border}`,
+            borderRadius: 6,
+            padding: '4px 0',
+            fontFamily: MONO,
+            fontSize: 11,
+            lineHeight: 1.5,
+            background: TOKEN.surface,
+            whiteSpace: wrap ? 'pre-wrap' : 'pre',
+          }}
+        >
           {rows.map((row, index) => {
             if (row.kind === 'meta') {
-              return <div key={index} style={{ ...diffLineStyle(''), color: TOKEN.muted, padding: '0 8px' }}>{row.text}</div>
-            }
-            if (row.kind === 'hunk') {
-              return <div key={index} style={{ color: TOKEN.muted, padding: '2px 8px', whiteSpace: 'pre' }}>{row.text}</div>
-            }
-            if (!split) {
-              const line = row.new ?? row.old
-              if (line === undefined) return null
-              const number = row.old !== undefined ? row.old.no : row.new?.no
               return (
-                <div key={index} style={{ display: 'flex', whiteSpace: wrap ? 'pre-wrap' : 'pre' }}>
-                  <span style={{ flex: 'none', width: 38, textAlign: 'right', paddingRight: 6, color: TOKEN.muted, userSelect: 'none' }}>
-                    {number ?? ''}
-                  </span>
-                  <span style={diffLineStyle(line.text)}>{line.text.replace(/^([-+ ])/u, '$1')}</span>
+                <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
+                  <span style={gutter} />
+                  <span style={gutter} />
+                  <span style={{ flex: '1 1 auto', color: TOKEN.muted, padding: '0 6px' }}>{row.text}</span>
                 </div>
               )
             }
+            if (row.kind === 'hunk') {
+              return (
+                <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
+                  <span style={gutter} />
+                  <span style={gutter} />
+                  <span style={{ flex: '1 1 auto', color: TOKEN.muted, padding: '2px 6px' }}>{row.text}</span>
+                </div>
+              )
+            }
+            if (!split) {
+              const text = row.new?.text ?? row.old?.text ?? ''
+              const line = row.new?.no ?? row.old?.no
+              return (
+                <div
+                  key={index}
+                  data-diff-line={line}
+                  style={{ display: 'flex', whiteSpace: wrap ? 'pre-wrap' : 'pre' }}
+                >
+                  <span style={gutter}>{row.old?.no ?? ''}</span>
+                  <span style={gutter}>{row.new?.no ?? ''}</span>
+                  <span style={{ flex: '1 1 auto', padding: '0 6px', ...diffLineStyle(text) }}>{text}</span>
+                </div>
+              )
+            }
+            const oldLine = row.old?.no
+            const newLine = row.new?.no
             return (
-              <div key={index} style={{ display: 'grid', gridTemplateColumns: '38px minmax(0,1fr) 38px minmax(0,1fr)', columnGap: 4 }}>
-                <span style={{ textAlign: 'right', color: TOKEN.muted, userSelect: 'none' }}>{row.old?.no ?? ''}</span>
-                <span style={diffLineStyle(row.old?.text ?? '')}>{row.old?.text ?? ''}</span>
-                <span style={{ textAlign: 'right', color: TOKEN.muted, userSelect: 'none' }}>{row.new?.no ?? ''}</span>
-                <span style={diffLineStyle(row.new?.text ?? '')}>{row.new?.text ?? ''}</span>
+              <div
+                key={index}
+                data-diff-line={newLine ?? oldLine}
+                style={{ display: 'grid', gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)', columnGap: 6 }}
+              >
+                <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{oldLine ?? ''}</span>
+                <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.old?.text ?? '') }}>{row.old?.text ?? ''}</span>
+                <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{newLine ?? ''}</span>
+                <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.new?.text ?? '') }}>{row.new?.text ?? ''}</span>
               </div>
             )
           })}
