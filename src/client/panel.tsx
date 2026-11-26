@@ -3570,6 +3570,21 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId])
 
+  /** Open a Workspace document in DSH's own document preview, with a raw-text fallback. */
+  const openDocNative = useCallback((workspace: PanelWorkspace, doc: PanelDoc): void => {
+    if (sessionId !== undefined) {
+      try {
+        if (ctx.sidebarRight?.openResource !== undefined) {
+          ctx.sidebarRight.openResource(sessionFileAddress(sessionId, `${workspace.dir}/${doc.path}`))
+          return
+        }
+      } catch {
+        // Fall through to the panel's own reader.
+      }
+    }
+    void openDoc(workspace, doc)
+  }, [ctx, sessionId, openDoc])
+
   if (referenceAdding !== undefined) {
     return (
       <ReferencePanel
@@ -3872,7 +3887,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 activate={isActive
                   ? (occupied ? { label: '接管到本会话', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)
                   : (ownedHere ? { label: '激活这个 Workspace', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)}
-                onOpen={(row, doc) => void openDoc(row, doc)}
+                onOpen={(row, doc) => openDocNative(row, doc)}
                 onAdd={() => addWorktree(workspace)}
                 onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
@@ -3915,7 +3930,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   selfSessionId={sessionId}
                   pulls={pullsOf(workspace)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
-                  onOpen={(row, doc) => void openDoc(row, doc)}
+                  onOpen={(row, doc) => openDocNative(row, doc)}
                   onAdd={() => addWorktree(workspace)}
                 onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
