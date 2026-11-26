@@ -1004,70 +1004,32 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
-        <div style={{ display: 'grid', gap: 1, maxHeight: 220, overflow: 'auto', flex: '0 0 auto' }}>
-          {changes.length > 0 && (
-            <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>工作区改动 · {changes.length}</div>
-          )}
-          {groups.map(group => {
-            const files = changes.filter(file => file.group === group)
-            if (files.length === 0) return null
-            return (
-              <div key={group}>
-                <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>{groupLabel[group]} · {files.length}</div>
-                {files.map(file => {
-                  const active = selection?.kind === 'change' && selection.file.path === file.path && selection.file.group === file.group
-                  return (
-                    <button
-                      key={`${group}:${file.path}`}
-                      type="button"
-                      onClick={() => setSelection({ kind: 'change', file })}
-                      style={{
-                        appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
-                        borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'center', gap: 8,
-                        fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-                        {file.path}
-                      </span>
-                      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                        {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
-                      </span>
-                    </button>
-                  )
-                })}
+        <div style={{ display: 'grid', gap: 1, maxHeight: 260, overflow: 'auto', flex: '0 0 auto' }}>
+          {selection?.kind === 'commit' ? (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  style={ghostButton()}
+                  onClick={() => {
+                    setSelection(undefined)
+                    setCommitFiles([])
+                    setCommitFile(undefined)
+                    setPatch(undefined)
+                  }}
+                >
+                  ← 提交列表
+                </button>
+                <span style={{ flex: '1 1 auto' }} />
+                <span style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>{selection.commit.sha.slice(0, 8)}</span>
               </div>
-            )
-          })}
-          {(page?.commits ?? []).length > 0 && (
-            <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '4px 0 2px' }}>最近提交</div>
-          )}
-          {(page?.commits ?? []).map(commit => {
-            const active = selection?.kind === 'commit' && selection.commit.sha === commit.sha
-            const when = commit.at === '' ? '' : new Date(commit.at).toLocaleString()
-            return (
-              <button
-                key={commit.sha}
-                type="button"
-                onClick={() => setSelection({ kind: 'commit', commit })}
-                style={{
-                  appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
-                  borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'baseline', gap: 8,
-                  fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
-                }}
-              >
-                <span style={{ flex: 'none', fontFamily: MONO, color: TOKEN.muted }}>{commit.short}</span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
-                  {commit.subject}
-                </span>
-                <span style={{ flex: 'none', fontSize: 10.5, color: TOKEN.muted }}>{commit.author} · {when}</span>
-              </button>
-            )
-          })}
-          {selection?.kind === 'commit' && commitFiles.length > 0 && (
-            <div style={{ display: 'grid', gap: 1, paddingLeft: 14 }}>
-              <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>
-                {selection.commit.short} 改动的文件 · {commitFiles.length}
+              <div style={{ fontSize: 11.5, padding: '2px 0' }}>{selection.commit.subject}</div>
+              <div style={{ fontSize: 10.5, color: TOKEN.muted, paddingBottom: 4 }}>
+                {selection.commit.author}
+                {selection.commit.at === '' ? '' : ` · ${new Date(selection.commit.at).toLocaleString()}`}
+              </div>
+              <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '4px 0 2px' }}>
+                改动的文件 · {commitFiles.length}
               </div>
               {commitFiles.map(file => {
                 const active = commitFile?.path === file.path
@@ -1091,20 +1053,79 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                   </button>
                 )
               })}
-            </div>
-          )}
-          {page?.hasMore === true && (
-            <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 50)}>加载更多提交</button>
-          )}
-          {page !== undefined && changes.length === 0 && page.commits.length === 0 && (
-            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>没有提交或未提交的改动。</div>
+              {commitFiles.length === 0 && (
+                <div style={{ color: TOKEN.muted, fontSize: 11 }}>该提交没有列出的文件（或仍在读取）。</div>
+              )}
+            </>
+          ) : (
+            <>
+              {changes.length > 0 && (
+                <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>工作区改动 · {changes.length}</div>
+              )}
+              {groups.map(group => {
+                const files = changes.filter(file => file.group === group)
+                if (files.length === 0) return null
+                return (
+                  <div key={group}>
+                    <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>{groupLabel[group]} · {files.length}</div>
+                    {files.map(file => {
+                      const active = selection?.kind === 'change' && selection.file.path === file.path && selection.file.group === file.group
+                      return (
+                        <button
+                          key={`${group}:${file.path}`}
+                          type="button"
+                          onClick={() => setSelection({ kind: 'change', file })}
+                          style={{
+                            appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
+                            borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'center', gap: 8,
+                            fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
+                          }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+                            {file.path}
+                          </span>
+                          <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                            {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )
+              })}
+              {(page?.commits ?? []).length > 0 && (
+                <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '4px 0 2px' }}>最近提交</div>
+              )}
+              {(page?.commits ?? []).map(commit => {
+                const when = commit.at === '' ? '' : new Date(commit.at).toLocaleString()
+                return (
+                  <button
+                    key={commit.sha}
+                    type="button"
+                    onClick={() => setSelection({ kind: 'commit', commit })}
+                    style={{
+                      appearance: 'none', border: 'none', background: 'transparent',
+                      borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'baseline', gap: 8,
+                      fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
+                    }}
+                  >
+                    <span style={{ flex: 'none', fontFamily: MONO, color: TOKEN.muted }}>{commit.short}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
+                      {commit.subject}
+                    </span>
+                    <span style={{ flex: 'none', fontSize: 10.5, color: TOKEN.muted }}>{commit.author} · {when}</span>
+                  </button>
+                )
+              })}
+              {page?.hasMore === true && (
+                <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 50)}>加载更多提交</button>
+              )}
+              {page !== undefined && changes.length === 0 && (page.commits.length === 0) && (
+                <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>没有提交或未提交的改动。</div>
+              )}
+            </>
           )}
         </div>
-        {selection?.kind === 'commit' && (
-          <div style={{ fontSize: 10.5, color: TOKEN.muted, flex: 'none' }}>
-            {selection.commit.short} · {selection.commit.author} · {selection.commit.at === '' ? '' : new Date(selection.commit.at).toLocaleString()}
-          </div>
-        )}
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
