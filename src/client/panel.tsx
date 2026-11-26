@@ -1440,11 +1440,6 @@ function RepoRow(props: {
               {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
             </button>
           )}
-          {onOpenHistory !== undefined && (
-            <button type="button" style={ghostButton()} title="查看最近提交与未提交改动" onClick={() => onOpenHistory()}>
-              提交与改动
-            </button>
-          )}
           {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
             <button type="button" style={ghostButton()} title="fetch 远端集成发布分支并重算状态" onClick={() => onRefreshRelease()}>
               刷新
@@ -1456,23 +1451,48 @@ function RepoRow(props: {
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 16, marginTop: 1, minWidth: 0, flexWrap: 'wrap', rowGap: 2 }}>
-        <span
-          title={repo.branch === '' ? 'detached HEAD' : `分支 ${repo.branch}`}
-          style={{
-            fontFamily: MONO,
-            fontSize: 10.5,
-            color: TOKEN.muted,
-            background: TOKEN.surface,
-            borderRadius: 999,
-            padding: '0 7px',
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {repo.branch === '' ? '(detached)' : repo.branch}
-        </span>
+        {onOpenHistory === undefined ? (
+          <span
+            title={repo.branch === '' ? 'detached HEAD' : `分支 ${repo.branch}`}
+            style={{
+              fontFamily: MONO,
+              fontSize: 10.5,
+              color: TOKEN.muted,
+              background: TOKEN.surface,
+              borderRadius: 999,
+              padding: '0 7px',
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {repo.branch === '' ? '(detached)' : repo.branch}
+          </span>
+        ) : (
+          <button
+            type="button"
+            title={`查看 ${repo.branch === '' ? 'HEAD' : repo.branch} 最近的提交与未提交改动`}
+            onClick={() => onOpenHistory()}
+            style={{
+              appearance: 'none',
+              border: 'none',
+              fontFamily: MONO,
+              fontSize: 10.5,
+              color: TOKEN.muted,
+              background: TOKEN.surface,
+              borderRadius: 999,
+              padding: '1px 8px',
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              cursor: 'pointer',
+            }}
+          >
+            {repo.branch === '' ? '(detached)' : repo.branch}
+          </button>
+        )}
         {(pulls?.pulls.length ?? 0) > 0 && (
           <span style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>{pulls?.pulls.length} PR</span>
         )}
