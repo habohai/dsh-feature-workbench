@@ -402,7 +402,9 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const pendingScroll = useRef<number | undefined>(undefined)
   const savedSelected = useRef<string | undefined>(undefined)
   const loadedTick = useRef(0)
-  const fileListRef = useRef<HTMLDivElement | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [fileQuery, setFileQuery] = useState('')
+  const pickerRef = useRef<HTMLDivElement | null>(null)
 
   /** Merge one partial view record for the current PR. */
   const saveView = useCallback((patch: Partial<ReviewViewState>): void => {
@@ -548,9 +550,18 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   }, [patch, trackScroll])
 
   useEffect(() => {
-    const selectedRow = fileListRef.current?.querySelector('[data-file-current="true"]')
-    if (selectedRow instanceof HTMLElement) selectedRow.scrollIntoView({ block: 'nearest' })
-  }, [selected, summary])
+    if (!pickerOpen) return
+    const close = (event: MouseEvent): void => {
+      if (pickerRef.current !== null && !pickerRef.current.contains(event.target as Node)) setPickerOpen(false)
+    }
+    const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') setPickerOpen(false) }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [pickerOpen])
 
   if (target === undefined) {
     return (
@@ -579,7 +590,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
           {busy ? '读取中…' : '刷新'}
         </button>
       </div>
-      {/* Fixed toolbar: it must stay reachable while the diff scrolls. */}
+      {/* Fixed toolbar: file selector plus view controls, matching DSH's review header. */}
       <div style={{
         display: 'flex',
         alignItems: 'center',
@@ -589,10 +600,108 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         borderBottom: `1px solid ${TOKEN.border}`,
         flex: 'none',
       }}>
+        <div ref={pickerRef} style={{ position: 'relative', flex: '1 1 260px', minWidth: 160, maxWidth: 520 }}>
+          <button
+            type="button"
+            onClick={() => setPickerOpen(value => !value)}
+            title="选择要查看的文件"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              width: '100%',
+              background: 'transparent',
+              border: `1px solid ${TOKEN.border}`,
+              borderRadius: 6,
+              padding: '3px 8px',
+              cursor: 'pointer',
+              color: TOKEN.text,
+            }}
+          >
+            <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: MONO, fontSize: 11.5, textAlign: 'left' }}>
+              {selected ?? '选择文件'}
+            </span>
+            {current !== undefined && (
+              <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                {current.binary ? 'binary' : `+${current.added} −${current.deleted}`}
+              </span>
+            )}
+            <span style={{ flex: 'none', color: TOKEN.muted, fontSize: 10 }}>▾</span>
+          </button>
+          {pickerOpen && (
+            <div style={{
+              position: 'absolute',
+              zIndex: 60,
+              top: '100%',
+              left: 0,
+              right: 0,
+              marginTop: 4,
+              display: 'grid',
+              gap: 2,
+              background: TOKEN.popover,
+              border: `1px solid ${TOKEN.border}`,
+              borderRadius: 8,
+              padding: 4,
+              boxShadow: '0 10px 30px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.08)',
+              minWidth: 260,
+            }}>
+              <input
+                autoFocus
+                type="text"
+                value={fileQuery}
+                placeholder="搜索文件…"
+                onChange={event => setFileQuery(event.target.value)}
+                style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
+              />
+              <div style={{ maxHeight: 240, overflow: 'auto', display: 'grid', gap: 1 }}>
+                {files
+                  .filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))
+                  .map(file => (
+                    <button
+                      key={file.path}
+                      type="button"
+                      onClick={() => {
+                        pendingScroll.current = 0
+                        setClickedLine(undefined)
+                        saveView({ selected: file.path, scrollTop: 0, line: undefined })
+                        setSelected(file.path)
+                        setPickerOpen(false)
+                        setFileQuery('')
+                      }}
+                      style={{
+                        appearance: 'none',
+                        border: 'none',
+                        background: selected === file.path ? TOKEN.hover : 'transparent',
+                        borderRadius: 5,
+                        padding: '3px 6px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        fontSize: 11.5,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        color: TOKEN.text,
+                        width: '100%',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+                        {file.path}
+                      </span>
+                      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                        {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+                      </span>
+                    </button>
+                  ))}
+                {files.length === 0 && (
+                  <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>没有可显示的差异。</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
         <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
         <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
-        <span style={{ flex: '1 1 auto' }} />
         {(clickedLine ?? viewLine) !== undefined && (
           <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {clickedLine ?? viewLine} 行</span>
         )}
@@ -615,7 +724,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
           打开整个文件
         </button>
       </div>
-      <div style={{ padding: '6px 12px 0', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted, flex: 'none' }}>
+      <div style={{ padding: '4px 12px 0', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted, flex: 'none' }}>
         {summary === undefined ? `${target.base || 'origin/HEAD'}...${target.head || 'HEAD'}` : `${summary.baseRef}...${summary.headRef}`}
         {summary?.truncated === true ? ' · 已截断' : ''}
       </div>
@@ -623,65 +732,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
-        <div ref={fileListRef} style={{ display: 'grid', gap: 1, maxHeight: 150, overflow: 'auto', flex: '0 0 auto' }}>
-          {files.map(file => (
-            <div
-              key={file.path}
-              data-file-current={selected === file.path ? 'true' : 'false'}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                borderRadius: 5,
-                background: selected === file.path ? TOKEN.hover : 'transparent',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  pendingScroll.current = 0
-                  setClickedLine(undefined)
-                  saveView({ selected: file.path, scrollTop: 0, line: undefined })
-                  setSelected(file.path)
-                }}
-                style={{
-                  appearance: 'none',
-                  border: 'none',
-                  background: 'transparent',
-                  padding: '3px 0',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 11.5,
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  color: TOKEN.text,
-                  flex: '1 1 auto',
-                  minWidth: 0,
-                  lineHeight: 1.5,
-                }}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-                  {file.path}
-                </span>
-                <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                  {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
-                </span>
-              </button>
-              <button
-                type="button"
-                style={{ ...ghostButton(), flex: 'none' }}
-                title="用 DSH 文件预览打开整个文件"
-                onClick={() => openFile(file.path)}
-              >
-                打开
-              </button>
-            </div>
-          ))}
-          {summary !== undefined && files.length === 0 && (
-            <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>两个分支之间没有差异。</div>
-          )}
-        </div>
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}

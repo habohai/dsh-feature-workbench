@@ -1,6 +1,6 @@
 {
   "name": "dsh-feature-workbench",
-  "version": "0.20.33",
+  "version": "0.20.34",
   "private": true,
   "description": "Feature workbench for DeepSeek Harness: one directory per requirement holding every repository's Git worktree, with a fixed docs layout for PRD, per-PR review findings, and bug details.",
   "type": "module",
