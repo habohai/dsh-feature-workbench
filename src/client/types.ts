@@ -19,6 +19,8 @@ export interface ClientSidebarRight {
   /** Session currently shown in the main column. */
   readonly mounted?: ClientSnapshot<string | undefined>
   openTab(kind: string, options?: { params?: Record<string, unknown> }): void
+  /** Open a `dsh-resource://` address with whichever tab type claims it. */
+  openResource?(address: string, options?: { params?: Record<string, unknown> }): void
   isExpanded?(): boolean
   toggleExpanded?(): void
 }

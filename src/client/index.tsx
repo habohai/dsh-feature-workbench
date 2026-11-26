@@ -141,7 +141,7 @@ export function registerPanel(ctx: ClientContext): () => void {
     description: 'PR 本地改动与文件对比',
     order: 47,
     guide: false,
-    body: <ReviewBody />,
+    body: <ReviewBody ctx={ctx} />,
   })
 
   registerTab({

@@ -20,7 +20,7 @@ import type {
   PanelSnapshot,
 } from '../panel-types.js'
 import { adoptIntoFeature, assignWorkspace, fetchPrDiff, fetchPrPatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, LiveSession, OccupiedSession, PrDiffFile as PanelDiffFile } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, LiveSession, OccupiedSession, PrDiffSummary } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -226,15 +226,112 @@ function stateLabel(state: string): string {
 }
 
 /** One pull row: number, state, title, and how many documents mention it. */
-/** Body of the right-sidebar review tab: local PR range, files, and patch. */
-export function ReviewBody(): ReactNode {
+/** Build the DSH Session file address for the native document preview. */
+function sessionFileAddress(sessionId: string, path: string): string {
+  const segments = path.replace(/\\/gu, '/').split('/').map(segment => encodeURIComponent(segment))
+  return `dsh-resource://file/session/${encodeURIComponent(sessionId)}/${segments.join('/')}`
+}
+
+/** One rendered row of a unified or split comparison. */
+type PatchRow =
+  | { kind: 'meta', text: string }
+  | { kind: 'hunk', text: string }
+  | { kind: 'line', old?: { no?: number, text: string }, new?: { no?: number, text: string } }
+
+/**
+ * Turn a unified diff into rows, pairing removed and added lines for the split view.
+ * @param patch - unified diff text.
+ * @param split - whether to pair sides, or keep reading order.
+ * @returns rows with old/new line numbers.
+ */
+function patchRows(patch: string, split: boolean): PatchRow[] {
+  const rows: PatchRow[] = []
+  let oldNo = 0
+  let newNo = 0
+  let removed: Array<{ no: number, text: string }> = []
+  let added: Array<{ no: number, text: string }> = []
+  const flush = (): void => {
+    if (split) {
+      while (removed.length > 0 || added.length > 0) {
+        const left = removed.shift()
+        const right = added.shift()
+        rows.push({ kind: 'line', ...(left === undefined ? {} : { old: left }), ...(right === undefined ? {} : { new: right }) })
+      }
+      return
+    }
+    for (const line of removed) rows.push({ kind: 'line', old: line })
+    for (const line of added) rows.push({ kind: 'line', new: line })
+    removed = []
+    added = []
+  }
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@')) {
+      flush()
+      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(line)
+      if (match !== null) {
+        oldNo = Number(match[1])
+        newNo = Number(match[2])
+      }
+      rows.push({ kind: 'hunk', text: line })
+      continue
+    }
+    if (
+      line.startsWith('diff --git') || line.startsWith('index ') || line.startsWith('--- ')
+      || line.startsWith('+++ ') || line.startsWith('new file') || line.startsWith('deleted file')
+      || line.startsWith('similarity ') || line.startsWith('rename ') || line.startsWith('old mode')
+      || line.startsWith('new mode') || line.startsWith('Binary files')
+    ) {
+      flush()
+      rows.push({ kind: 'meta', text: line })
+      continue
+    }
+    if (line.startsWith('-')) {
+      removed.push({ no: oldNo, text: line })
+      oldNo += 1
+      continue
+    }
+    if (line.startsWith('+')) {
+      added.push({ no: newNo, text: line })
+      newNo += 1
+      continue
+    }
+    flush()
+    rows.push({ kind: 'line', old: { no: oldNo, text: line }, new: { no: newNo, text: line } })
+    oldNo += 1
+    newNo += 1
+  }
+  flush()
+  return rows
+}
+
+/** Colour of one diff line by its prefix. */
+function diffLineStyle(text: string): CSSProperties {
+  const added = text.startsWith('+')
+  const removed = text.startsWith('-')
+  return {
+    whiteSpace: 'pre',
+    padding: '0 6px',
+    color: added
+      ? 'var(--dsw-alias-label-success, #1a7f37)'
+      : removed
+        ? 'var(--dsw-alias-label-danger, #b42318)'
+        : TOKEN.text,
+    background: added ? 'rgba(26,127,55,0.08)' : removed ? 'rgba(180,35,24,0.08)' : 'transparent',
+  }
+}
+
+/** Body of the right-sidebar review tab: local PR range, files, and comparison. */
+export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
+  const { ctx } = props
   const target = useReviewTarget()
-  const [summary, setSummary] = useState<{ baseRef: string, headRef: string, files: PanelDiffFile[], truncated: boolean }>()
+  const [summary, setSummary] = useState<PrDiffSummary>()
   const [selected, setSelected] = useState<string>()
   const [patch, setPatch] = useState<string>()
   const [error, setError] = useState<string>()
   const [patchError, setPatchError] = useState<string>()
   const [busy, setBusy] = useState(false)
+  const [split, setSplit] = useState(false)
+  const [wrap, setWrap] = useState(false)
   const [tick, setTick] = useState(0)
 
   useEffect(() => {
@@ -288,6 +385,16 @@ export function ReviewBody(): ReactNode {
     return () => { cancelled = true }
   }, [target, selected, summary, tick])
 
+  const openFile = useCallback((path: string): void => {
+    if (target === undefined || target.sessionId === undefined || summary === undefined) return
+    const absolute = `${summary.worktree}/${path}`
+    try {
+      ctx.sidebarRight?.openResource?.(sessionFileAddress(target.sessionId, absolute))
+    } catch {
+      // Older clients without the resource surface keep the diff view only.
+    }
+  }, [ctx, target, summary])
+
   if (target === undefined) {
     return (
       <div style={PANEL}>
@@ -302,7 +409,8 @@ export function ReviewBody(): ReactNode {
   }
 
   const files = summary?.files ?? []
-  const patchLines = patch === undefined ? [] : patch.split('\n')
+  const current = files.find(file => file.path === selected)
+  const rows = patch === undefined ? [] : patchRows(patch, split)
   return (
     <div style={PANEL}>
       <div style={HEADER}>
@@ -314,6 +422,21 @@ export function ReviewBody(): ReactNode {
         </button>
       </div>
       <div style={{ ...CONTENT, padding: '8px 12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginBottom: 4 }}>
+          <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
+          <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
+          <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(currentValue => !currentValue)} title="长行自动换行">换行</button>
+          <span style={{ flex: '1 1 auto' }} />
+          <button
+            type="button"
+            style={ghostButton()}
+            disabled={current === undefined}
+            onClick={() => { if (selected !== undefined) openFile(selected) }}
+            title="用 DSH 文件预览打开整个文件"
+          >
+            打开整个文件
+          </button>
+        </div>
         <div style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted, marginBottom: 6 }}>
           {summary === undefined ? `${target.base || 'origin/HEAD'}...${target.head || 'HEAD'}` : `${summary.baseRef}...${summary.headRef}`}
           {summary?.truncated === true ? ' · 已截断' : ''}
@@ -321,34 +444,53 @@ export function ReviewBody(): ReactNode {
         {error !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>{error}</div>
         )}
-        <div style={{ display: 'grid', gap: 1, maxHeight: 190, overflow: 'auto', marginBottom: 8 }}>
+        <div style={{ display: 'grid', gap: 1, maxHeight: 170, overflow: 'auto', marginBottom: 8 }}>
           {files.map(file => (
-            <button
+            <div
               key={file.path}
-              type="button"
-              onClick={() => setSelected(file.path)}
               style={{
-                appearance: 'none',
-                border: 'none',
-                background: selected === file.path ? TOKEN.hover : 'transparent',
-                borderRadius: 5,
-                padding: '3px 6px',
                 display: 'flex',
-                alignItems: 'baseline',
-                gap: 8,
-                fontSize: 11.5,
-                cursor: 'pointer',
-                textAlign: 'left',
-                color: TOKEN.text,
+                alignItems: 'center',
+                gap: 6,
+                borderRadius: 5,
+                background: selected === file.path ? TOKEN.hover : 'transparent',
               }}
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-                {file.path}
-              </span>
-              <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setSelected(file.path)}
+                style={{
+                  appearance: 'none',
+                  border: 'none',
+                  background: 'transparent',
+                  padding: '3px 6px',
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: 8,
+                  fontSize: 11.5,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  color: TOKEN.text,
+                  flex: '1 1 auto',
+                  minWidth: 0,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+                  {file.path}
+                </span>
+                <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+                  {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+                </span>
+              </button>
+              <button
+                type="button"
+                style={{ ...ghostButton(), flex: 'none' }}
+                title="用 DSH 文件预览打开整个文件"
+                onClick={() => openFile(file.path)}
+              >
+                打开
+              </button>
+            </div>
           ))}
           {summary !== undefined && files.length === 0 && (
             <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>两个分支之间没有差异。</div>
@@ -368,25 +510,38 @@ export function ReviewBody(): ReactNode {
           fontSize: 11,
           lineHeight: 1.5,
           background: TOKEN.surface,
+          whiteSpace: wrap ? 'pre-wrap' : 'pre',
         }}>
-          {patchLines.map((line, index) => {
-            const added = line.startsWith('+') && !line.startsWith('+++')
-            const removed = line.startsWith('-') && !line.startsWith('---')
+          {rows.map((row, index) => {
+            if (row.kind === 'meta') {
+              return <div key={index} style={{ ...diffLineStyle(''), color: TOKEN.muted, padding: '0 8px' }}>{row.text}</div>
+            }
+            if (row.kind === 'hunk') {
+              return <div key={index} style={{ color: TOKEN.muted, padding: '2px 8px', whiteSpace: 'pre' }}>{row.text}</div>
+            }
+            if (!split) {
+              const line = row.new ?? row.old
+              if (line === undefined) return null
+              const number = row.old !== undefined ? row.old.no : row.new?.no
+              return (
+                <div key={index} style={{ display: 'flex', whiteSpace: wrap ? 'pre-wrap' : 'pre' }}>
+                  <span style={{ flex: 'none', width: 38, textAlign: 'right', paddingRight: 6, color: TOKEN.muted, userSelect: 'none' }}>
+                    {number ?? ''}
+                  </span>
+                  <span style={diffLineStyle(line.text)}>{line.text.replace(/^([-+ ])/u, '$1')}</span>
+                </div>
+              )
+            }
             return (
-              <div
-                key={index}
-                style={{
-                  whiteSpace: 'pre',
-                  padding: '0 8px',
-                  color: added ? 'var(--dsw-alias-label-success, #1a7f37)' : removed ? 'var(--dsw-alias-label-danger, #b42318)' : TOKEN.text,
-                  background: added ? 'rgba(26,127,55,0.08)' : removed ? 'rgba(180,35,24,0.08)' : 'transparent',
-                }}
-              >
-                {line === '' ? ' ' : line}
+              <div key={index} style={{ display: 'grid', gridTemplateColumns: '38px minmax(0,1fr) 38px minmax(0,1fr)', columnGap: 4 }}>
+                <span style={{ textAlign: 'right', color: TOKEN.muted, userSelect: 'none' }}>{row.old?.no ?? ''}</span>
+                <span style={diffLineStyle(row.old?.text ?? '')}>{row.old?.text ?? ''}</span>
+                <span style={{ textAlign: 'right', color: TOKEN.muted, userSelect: 'none' }}>{row.new?.no ?? ''}</span>
+                <span style={diffLineStyle(row.new?.text ?? '')}>{row.new?.text ?? ''}</span>
               </div>
             )
           })}
-          {patch !== undefined && patchLines.length === 0 && (
+          {patch !== undefined && rows.length === 0 && (
             <div style={{ color: TOKEN.muted, padding: '0 8px' }}>没有可显示的 diff。</div>
           )}
         </div>

@@ -25,6 +25,8 @@ export interface DiffSummary {
   baseRef: string
   /** Ref actually used for the source side (e.g. `feat/x`). */
   headRef: string
+  /** Absolute repository worktree the paths are relative to. */
+  worktree: string
   files: DiffFile[]
   /** Whether the list was cut by the file cap. */
   truncated: boolean
@@ -186,6 +188,7 @@ export async function listPrFiles(
   return {
     baseRef,
     headRef,
+    worktree: dir,
     files: truncated ? files.slice(0, FILE_MAX) : files,
     truncated,
   }

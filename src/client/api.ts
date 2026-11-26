@@ -358,6 +358,8 @@ export interface PrDiffFile {
 export interface PrDiffSummary {
   baseRef: string
   headRef: string
+  /** Absolute repository worktree the file paths are relative to. */
+  worktree: string
   files: PrDiffFile[]
   truncated: boolean
 }
