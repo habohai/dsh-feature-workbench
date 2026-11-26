@@ -637,10 +637,10 @@ export async function handleSettingsRequest(
       const worktree = join(workspacePath(root, workspace), slot)
       if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
       const skip = Number(url.searchParams.get('skip') ?? '0')
-      const limit = Number(url.searchParams.get('limit') ?? '50')
+      const limit = Number(url.searchParams.get('limit') ?? '20')
       const page = await listHistory(worktree, settings, {
         skip: Number.isFinite(skip) ? skip : 0,
-        limit: Number.isFinite(limit) ? limit : 50,
+        limit: Number.isFinite(limit) ? limit : 20,
         signal: AbortSignal.timeout(60_000),
       })
       writeJson(res, { ok: true, value: page })

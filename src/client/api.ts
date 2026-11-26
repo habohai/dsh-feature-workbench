@@ -477,7 +477,7 @@ export function fetchHistory(input: {
     workspace: input.workspace,
     slot: input.slot,
     skip: String(input.skip ?? 0),
-    limit: String(input.limit ?? 50),
+    limit: String(input.limit ?? 20),
     sessionId: input.sessionId ?? '',
   })
   return callSettings<HistoryPage>('GET', `history?${query.toString()}`)

@@ -802,7 +802,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const [clickedLine, setClickedLine] = useState<number>()
   const [viewLine, setViewLine] = useState<number>()
   const [tick, setTick] = useState(0)
-  const [limit, setLimit] = useState(50)
+  const [limit, setLimit] = useState(20)
   const diffRef = useRef<HTMLDivElement | null>(null)
 
   const cacheKey = target === undefined ? '' : `${target.workspace}/${target.slot}`
@@ -1124,7 +1124,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                 )
               })}
               {page?.hasMore === true && (
-                <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 50)}>加载更多提交</button>
+                <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 20)}>加载更多提交</button>
               )}
               {page !== undefined && changes.length === 0 && (page.commits.length === 0) && (
                 <div style={{ color: TOKEN.muted, fontSize: 11.5 }}>没有提交或未提交的改动。</div>
