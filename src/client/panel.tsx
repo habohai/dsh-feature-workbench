@@ -20,7 +20,7 @@ import type {
   PanelSnapshot,
 } from '../panel-types.js'
 import { adoptIntoFeature, assignWorkspace, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffSummary } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -66,6 +66,25 @@ const reviewListeners = new Set<() => void>()
 export function openReviewTarget(target: ReviewTarget): void {
   reviewTarget = target
   for (const listener of reviewListeners) listener()
+}
+
+/** Whether a panel is wide enough to pin a file list beside the diff. */
+function useWideLayout(ref: { current: HTMLElement | null }, threshold = 760): boolean {
+  const [wide, setWide] = useState(false)
+  useEffect(() => {
+    const element = ref.current
+    if (element === null) return
+    const measure = (): void => setWide(element.clientWidth >= threshold)
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [ref, threshold])
+  return wide
 }
 
 /** Cached diff data so returning to the review tab renders immediately. */
@@ -399,6 +418,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const [viewLine, setViewLine] = useState<number>()
   const [clickedLine, setClickedLine] = useState<number>()
   const diffRef = useRef<HTMLDivElement | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const wide = useWideLayout(rootRef)
   const pendingScroll = useRef<number | undefined>(undefined)
   const savedSelected = useRef<string | undefined>(undefined)
   const loadedTick = useRef(0)
@@ -578,10 +599,47 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
 
   const files = summary?.files ?? []
   const current = files.find(file => file.path === selected)
+  const chooseFile = (path: string): void => {
+    pendingScroll.current = 0
+    setClickedLine(undefined)
+    saveView({ selected: path, scrollTop: 0, line: undefined })
+    setSelected(path)
+    setPickerOpen(false)
+    setFileQuery('')
+  }
+  const renderFileButton = (file: PrDiffFile): ReactNode => (
+    <button
+      key={file.path}
+      type="button"
+      onClick={() => chooseFile(file.path)}
+      style={{
+        appearance: 'none',
+        border: 'none',
+        background: selected === file.path ? TOKEN.hover : 'transparent',
+        borderRadius: 5,
+        padding: '3px 6px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        fontSize: 11.5,
+        cursor: 'pointer',
+        textAlign: 'left',
+        color: TOKEN.text,
+        width: '100%',
+      }}
+    >
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+        {file.path}
+      </span>
+      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+        {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+      </span>
+    </button>
+  )
   const rows = patch === undefined ? [] : patchRows(patch, split)
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
-    <div style={PANEL}>
+    <div ref={rootRef} style={PANEL}>
       <div style={HEADER}>
         <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           #{target.number} {target.title}
@@ -600,6 +658,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         borderBottom: `1px solid ${TOKEN.border}`,
         flex: 'none',
       }}>
+        {!wide && (
         <div ref={pickerRef} style={{ position: 'relative', flex: '1 1 260px', minWidth: 160, maxWidth: 520 }}>
           <button
             type="button"
@@ -656,42 +715,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
               <div style={{ maxHeight: 240, overflow: 'auto', display: 'grid', gap: 1 }}>
                 {files
                   .filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))
-                  .map(file => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      onClick={() => {
-                        pendingScroll.current = 0
-                        setClickedLine(undefined)
-                        saveView({ selected: file.path, scrollTop: 0, line: undefined })
-                        setSelected(file.path)
-                        setPickerOpen(false)
-                        setFileQuery('')
-                      }}
-                      style={{
-                        appearance: 'none',
-                        border: 'none',
-                        background: selected === file.path ? TOKEN.hover : 'transparent',
-                        borderRadius: 5,
-                        padding: '3px 6px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        fontSize: 11.5,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                        color: TOKEN.text,
-                        width: '100%',
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-                        {file.path}
-                      </span>
-                      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                        {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
-                      </span>
-                    </button>
-                  ))}
+                  .map(renderFileButton)}
                 {files.length === 0 && (
                   <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>没有可显示的差异。</div>
                 )}
@@ -699,6 +723,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
             </div>
           )}
         </div>
+        )}
         <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
         <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
@@ -731,7 +756,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       {error !== undefined && (
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
-      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
+      <div style={{ display: 'flex', flexDirection: wide ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6 }}>
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
@@ -831,6 +857,34 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
             <div style={{ color: TOKEN.muted, padding: '0 8px' }}>没有可显示的 diff。</div>
           )}
         </div>
+        </div>
+        {wide && (
+          <div style={{
+            width: 220,
+            flex: 'none',
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+            borderLeft: `1px solid ${TOKEN.border}`,
+            paddingLeft: 8,
+            overflow: 'auto',
+          }}>
+            <input
+              type="text"
+              value={fileQuery}
+              placeholder="搜索文件…"
+              onChange={event => setFileQuery(event.target.value)}
+              style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', flex: 'none' }}
+            />
+            {files
+              .filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))
+              .map(renderFileButton)}
+            {files.length === 0 && (
+              <div style={{ color: TOKEN.muted, fontSize: 11 }}>没有可显示的差异。</div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -854,6 +908,8 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const [tick, setTick] = useState(0)
   const [limit, setLimit] = useState(20)
   const diffRef = useRef<HTMLDivElement | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const wide = useWideLayout(rootRef)
 
   const cacheKey = target === undefined ? '' : `${target.workspace}/${target.slot}`
 
@@ -1025,7 +1081,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const rows = patch === undefined ? [] : patchRows(patch, false)
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
-    <div style={PANEL}>
+    <div ref={rootRef} style={PANEL}>
       <div style={HEADER}>
         <strong style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {target.title}
@@ -1059,8 +1115,16 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
       {error !== undefined && (
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
-      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 6 }}>
-        <div style={{ display: 'grid', gap: 1, maxHeight: 260, overflow: 'auto', flex: '0 0 auto' }}>
+      <div style={{ display: 'flex', flexDirection: wide ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
+        <div style={{
+          display: 'grid',
+          gap: 1,
+          maxHeight: wide ? undefined : 260,
+          overflow: 'auto',
+          flex: '0 0 auto',
+          order: wide ? 2 : 1,
+          ...(wide ? { width: 280, flex: '1 1 auto', borderLeft: `1px solid ${TOKEN.border}`, paddingLeft: 8 } : {}),
+        }}>
           {selection?.kind === 'commit' ? (
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1182,6 +1246,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
             </>
           )}
         </div>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6, order: wide ? 1 : 2 }}>
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
@@ -1237,6 +1302,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
           {selection === undefined && (
             <div style={{ color: TOKEN.muted, padding: '0 8px' }}>选择一个提交或改动查看 diff。</div>
           )}
+        </div>
         </div>
       </div>
     </div>
