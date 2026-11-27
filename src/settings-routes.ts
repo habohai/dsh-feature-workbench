@@ -697,7 +697,12 @@ export async function handleSettingsRequest(
         writeJson(res, { ok: true, value: patch })
         return true
       }
-      const summary = await listPrFiles(worktree, settings, workspaceDir, slot, base, head, signal)
+      const state = url.searchParams.get('state') ?? ''
+      const number = Number(url.searchParams.get('number') ?? '')
+      const summary = await listPrFiles(worktree, settings, workspaceDir, slot, base, head, signal, {
+        ...(state === '' ? {} : { state }),
+        ...(Number.isFinite(number) && number > 0 ? { number } : {}),
+      })
       writeJson(res, { ok: true, value: summary })
       return true
     }

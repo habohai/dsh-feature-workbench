@@ -362,6 +362,8 @@ export interface PrDiffSummary {
   worktree: string
   files: PrDiffFile[]
   truncated: boolean
+  /** Explanation when a merged/closed PR has no local range. */
+  note?: string
 }
 
 /** One file comparison of a local PR range. */
@@ -382,6 +384,8 @@ export function fetchPrDiff(input: {
   slot: string
   base: string
   head: string
+  state?: string
+  number?: number
   sessionId?: string
 }): Promise<PrDiffSummary> {
   const query = new URLSearchParams({
@@ -389,6 +393,8 @@ export function fetchPrDiff(input: {
     slot: input.slot,
     base: input.base,
     head: input.head,
+    state: input.state ?? '',
+    number: input.number === undefined ? '' : String(input.number),
     sessionId: input.sessionId ?? '',
   })
   return callSettings<PrDiffSummary>('GET', `diff?${query.toString()}`)

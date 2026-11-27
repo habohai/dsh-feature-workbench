@@ -1790,6 +1790,13 @@ describe('local PR diff', () => {
     // Without any PR metadata the configured integration branch supplies the base.
     const fallback = await listPrFiles(repo, settings, repo, 'taichu-info', '', 'feat/pr')
     assert.equal(fallback.baseRef, 'main')
+
+    // A merged PR loses its three-dot range; the merge commit restores the files.
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    await run('git', ['merge', '-q', '--no-ff', 'feat/pr', '-m', 'Merge PR #7'], { cwd: repo })
+    const merged = await listPrFiles(repo, settings, repo, 'taichu-info', 'main', 'feat/pr', undefined, { state: 'merged', number: 7 })
+    assert.deepEqual(merged.files.map(file => file.path), ['app.ts', 'new.txt'])
+    assert.match(merged.note ?? '', /已合入/u)
   })
 })
 

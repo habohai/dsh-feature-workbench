@@ -51,6 +51,7 @@ export interface ReviewTarget {
   slot: string
   base: string
   head: string
+  state: string
   number: number
   title: string
   url: string
@@ -629,6 +630,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       slot: target.slot,
       base: target.base,
       head: target.head,
+      state: target.state,
+      number: target.number,
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
     }).then((value) => {
       if (cancelled) return
@@ -908,6 +911,9 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         {summary === undefined ? `${target.base || 'origin/HEAD'}...${target.head || 'HEAD'}` : `${summary.baseRef}...${summary.headRef}`}
         {summary?.truncated === true ? ' · 已截断' : ''}
       </div>
+      {summary?.note !== undefined && (
+        <div style={{ padding: '2px 12px 0', color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6, flex: 'none' }}>{summary.note}</div>
+      )}
       {error !== undefined && (
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
@@ -1043,7 +1049,9 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 onSelect={chooseFile}
               />
               {files.length === 0 && (
-                <div style={{ color: TOKEN.muted, fontSize: 11 }}>没有可显示的差异。</div>
+                <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>
+                  {summary?.note ?? '没有可显示的差异。'}
+                </div>
               )}
             </div>
           </>
@@ -3587,6 +3595,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       slot: repo.name,
       base: pull.base,
       head: pull.branch,
+      state: pull.state,
       number: pull.number,
       title: pull.title,
       url: pull.url,

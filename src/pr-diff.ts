@@ -30,6 +30,8 @@ export interface DiffSummary {
   files: DiffFile[]
   /** Whether the list was cut by the file cap. */
   truncated: boolean
+  /** Explanation when a merged/closed PR has no local range. */
+  note?: string
 }
 
 /** Result of one file comparison. */
@@ -141,6 +143,38 @@ export async function resolveRange(
 }
 
 /**
+ * Find the merge commit that brought a PR head into the base branch.
+ * @param dir - repository worktree.
+ * @param settings - normalized settings.
+ * @param baseRef - target ref.
+ * @param headRef - source ref (may be gone after a merge).
+ * @param number - PR number, used as a message fallback.
+ * @param signal - cancellation.
+ * @returns the merge commit, when one can be identified.
+ */
+async function findMergeCommit(
+  dir: string,
+  settings: WorkbenchSettings,
+  baseRef: string,
+  headRef: string,
+  number: number | undefined,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const options = { signal, timeoutMs: Math.max(settings.gitTimeoutMs, 30_000), allowFailure: true }
+  if (headRef !== '') {
+    const ancestry = await git(['-C', dir, 'rev-list', '--ancestry-path', '--merges', '--reverse', '--max-count=1', `${headRef}..${baseRef}`], options)
+    const sha = ancestry.ok ? ancestry.stdout.trim() : ''
+    if (sha !== '') return sha
+  }
+  if (number !== undefined) {
+    const byMessage = await git(['-C', dir, 'log', '--merges', '--format=%H', '-n', '1', `--grep=#${number}`, baseRef], options)
+    const sha = byMessage.ok ? byMessage.stdout.trim() : ''
+    if (sha !== '') return sha
+  }
+  return undefined
+}
+
+/**
  * List the files a PR range changed.
  * @param dir - repository worktree.
  * @param settings - normalized settings.
@@ -159,6 +193,7 @@ export async function listPrFiles(
   base: string,
   head: string,
   signal?: AbortSignal,
+  options: { state?: string, number?: number } = {},
 ): Promise<DiffSummary> {
   const { baseRef, headRef } = await resolveRange(dir, settings, workspaceDir, slot, base, head, signal)
   if (baseRef === '') {
@@ -184,6 +219,38 @@ export async function listPrFiles(
     })
   }
   files.sort((left, right) => left.path.localeCompare(right.path))
+  let note: string | undefined
+  if (files.length === 0 && (options.state === 'merged' || options.state === 'closed')) {
+    // The PR's commits already sit in the target branch, so the three-dot range
+    // is empty. Recover the merge commit that brought them in, when there is one.
+    const merge = await findMergeCommit(dir, settings, baseRef, headRef, options.number, signal)
+    if (merge !== undefined) {
+      const merged = await git(['-C', dir, 'diff', '--numstat', '--no-renames', '-z', `${merge}^1`, merge], {
+        signal,
+        timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
+      })
+      for (const record of merged.stdout.split('\0')) {
+        if (record === '') continue
+        const [addedRaw, deletedRaw, ...pathParts] = record.split('\t')
+        if (pathParts.length === 0) continue
+        const binary = addedRaw === '-' || deletedRaw === '-'
+        files.push({
+          path: pathParts.join('\t'),
+          added: binary ? 0 : Number(addedRaw),
+          deleted: binary ? 0 : Number(deletedRaw),
+          binary,
+        })
+      }
+      files.sort((left, right) => left.path.localeCompare(right.path))
+      note = options.state === 'merged'
+        ? `PR 已合入，已用合并提交 ${merge.slice(0, 8)} 展示改动`
+        : `PR 已关闭，已用合并提交 ${merge.slice(0, 8)} 展示改动`
+    } else {
+      note = options.state === 'merged'
+        ? '该 PR 已合入目标分支，本地没有可对比的分支范围（可能是 squash/rebase 合入）'
+        : '该 PR 已关闭，本地没有可对比的分支范围'
+    }
+  }
   const truncated = files.length > FILE_MAX
   return {
     baseRef,
@@ -191,6 +258,7 @@ export async function listPrFiles(
     worktree: dir,
     files: truncated ? files.slice(0, FILE_MAX) : files,
     truncated,
+    ...(note === undefined ? {} : { note }),
   }
 }
 
