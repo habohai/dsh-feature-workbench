@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type {
   LocalRepository,
   PanelDoc,
@@ -387,6 +387,23 @@ function patchRows(patch: string, split: boolean): PatchRow[] {
   return rows
 }
 
+/**
+ * Group changed files by their directory for the pinned tree.
+ * @param files - files in path order.
+ * @returns directory sections in first-seen order.
+ */
+function groupFilesByDir<T extends { path: string }>(files: T[]): Array<{ dir: string, files: T[] }> {
+  const groups: Array<{ dir: string, files: T[] }> = []
+  for (const file of files) {
+    const slash = file.path.lastIndexOf('/')
+    const dir = slash < 0 ? '' : file.path.slice(0, slash)
+    const last = groups.at(-1)
+    if (last !== undefined && last.dir === dir) last.files.push(file)
+    else groups.push({ dir, files: [file] })
+  }
+  return groups
+}
+
 /** Colour of one diff line by its prefix. */
 function diffLineStyle(text: string): CSSProperties {
   const added = text.startsWith('+')
@@ -426,6 +443,26 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [fileQuery, setFileQuery] = useState('')
   const pickerRef = useRef<HTMLDivElement | null>(null)
+  const [listWidth, setListWidth] = useState(240)
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
+  const layoutRef = useRef<HTMLDivElement | null>(null)
+
+  /** Drag the divider between the diff and the pinned file tree. */
+  const startResize = useCallback((event: ReactMouseEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = listWidth
+    const move = (moveEvent: MouseEvent): void => {
+      const next = Math.min(460, Math.max(180, startWidth + (startX - moveEvent.clientX)))
+      setListWidth(next)
+    }
+    const up = (): void => {
+      document.removeEventListener('mousemove', move)
+      document.removeEventListener('mouseup', up)
+    }
+    document.addEventListener('mousemove', move)
+    document.addEventListener('mouseup', up)
+  }, [listWidth])
 
   /** Merge one partial view record for the current PR. */
   const saveView = useCallback((patch: Partial<ReviewViewState>): void => {
@@ -607,10 +644,11 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     setPickerOpen(false)
     setFileQuery('')
   }
-  const renderFileButton = (file: PrDiffFile): ReactNode => (
+  const renderFileButton = (file: PrDiffFile, label = file.path): ReactNode => (
     <button
       key={file.path}
       type="button"
+      title={file.path}
       onClick={() => chooseFile(file.path)}
       style={{
         appearance: 'none',
@@ -629,7 +667,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       }}
     >
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-        {file.path}
+        {label}
       </span>
       <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
         {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
@@ -715,7 +753,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
               <div style={{ maxHeight: 240, overflow: 'auto', display: 'grid', gap: 1 }}>
                 {files
                   .filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))
-                  .map(renderFileButton)}
+                  .map(file => renderFileButton(file))}
                 {files.length === 0 && (
                   <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>没有可显示的差异。</div>
                 )}
@@ -859,31 +897,78 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         </div>
         </div>
         {wide && (
-          <div style={{
-            width: 220,
-            flex: 'none',
-            minHeight: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-            borderLeft: `1px solid ${TOKEN.border}`,
-            paddingLeft: 8,
-            overflow: 'auto',
-          }}>
-            <input
-              type="text"
-              value={fileQuery}
-              placeholder="搜索文件…"
-              onChange={event => setFileQuery(event.target.value)}
-              style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', flex: 'none' }}
+          <>
+            <div
+              onMouseDown={startResize}
+              title="拖动调整文件列表宽度"
+              style={{ flex: 'none', width: 4, cursor: 'col-resize', alignSelf: 'stretch', borderRadius: 2, background: TOKEN.border }}
             />
-            {files
-              .filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))
-              .map(renderFileButton)}
-            {files.length === 0 && (
-              <div style={{ color: TOKEN.muted, fontSize: 11 }}>没有可显示的差异。</div>
-            )}
-          </div>
+            <div style={{
+              width: listWidth,
+              flex: 'none',
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              paddingLeft: 6,
+              overflow: 'auto',
+            }}>
+              <input
+                type="text"
+                value={fileQuery}
+                placeholder="搜索文件…"
+                onChange={event => setFileQuery(event.target.value)}
+                style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', flex: 'none' }}
+              />
+              {groupFilesByDir(files.filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase())))
+                .map(group => {
+                  const key = group.dir === '' ? '(root)' : group.dir
+                  const collapsed = collapsedDirs.has(group.dir)
+                  return (
+                    <div key={key} style={{ display: 'grid', gap: 1 }}>
+                      <button
+                        type="button"
+                        onClick={() => setCollapsedDirs((current) => {
+                          const next = new Set(current)
+                          if (next.has(group.dir)) next.delete(group.dir)
+                          else next.add(group.dir)
+                          return next
+                        })}
+                        style={{
+                          appearance: 'none',
+                          border: 'none',
+                          background: 'transparent',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '2px 2px',
+                          cursor: 'pointer',
+                          color: TOKEN.muted,
+                          fontSize: 10.5,
+                          fontFamily: MONO,
+                          width: '100%',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span style={{ flex: 'none', transform: collapsed ? 'rotate(-90deg)' : 'none', transition: 'transform 100ms' }}>▾</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
+                          {group.dir === '' ? '（根目录）' : group.dir}
+                        </span>
+                        <span style={{ flex: 'none' }}>{group.files.length}</span>
+                      </button>
+                      {!collapsed && group.files.map(file => (
+                        <div key={file.path} style={{ paddingLeft: 12 }}>
+                          {renderFileButton(file, file.path.slice(file.path.lastIndexOf('/') + 1))}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })}
+              {files.length === 0 && (
+                <div style={{ color: TOKEN.muted, fontSize: 11 }}>没有可显示的差异。</div>
+              )}
+            </div>
+          </>
         )}
       </div>
     </div>
@@ -910,6 +995,23 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const diffRef = useRef<HTMLDivElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const wide = useWideLayout(rootRef)
+  const [listWidth, setListWidth] = useState(280)
+
+  /** Drag the divider between the diff and the pinned list. */
+  const startResize = useCallback((event: ReactMouseEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = listWidth
+    const move = (moveEvent: MouseEvent): void => {
+      setListWidth(Math.min(520, Math.max(200, startWidth + (startX - moveEvent.clientX))))
+    }
+    const up = (): void => {
+      document.removeEventListener('mousemove', move)
+      document.removeEventListener('mouseup', up)
+    }
+    document.addEventListener('mousemove', move)
+    document.addEventListener('mouseup', up)
+  }, [listWidth])
 
   const cacheKey = target === undefined ? '' : `${target.workspace}/${target.slot}`
 
@@ -1116,14 +1218,21 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
       <div style={{ display: 'flex', flexDirection: wide ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
+        {wide && (
+          <div
+            onMouseDown={startResize}
+            title="拖动调整列表宽度"
+            style={{ flex: 'none', width: 4, cursor: 'col-resize', alignSelf: 'stretch', borderRadius: 2, background: TOKEN.border, order: 2 }}
+          />
+        )}
         <div style={{
           display: 'grid',
           gap: 1,
           maxHeight: wide ? undefined : 260,
           overflow: 'auto',
           flex: '0 0 auto',
-          order: wide ? 2 : 1,
-          ...(wide ? { width: 280, flex: '1 1 auto', borderLeft: `1px solid ${TOKEN.border}`, paddingLeft: 8 } : {}),
+          order: wide ? 3 : 1,
+          ...(wide ? { width: listWidth, flex: 'none', borderLeft: `1px solid ${TOKEN.border}`, paddingLeft: 8 } : {}),
         }}>
           {selection?.kind === 'commit' ? (
             <>
