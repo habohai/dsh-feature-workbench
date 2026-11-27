@@ -387,24 +387,142 @@ function patchRows(patch: string, split: boolean): PatchRow[] {
   return rows
 }
 
-/**
- * Group changed files by their directory for the pinned tree.
- * @param files - files in path order.
- * @returns directory sections in first-seen order.
- */
-function groupFilesByDir<T extends { path: string }>(files: T[]): Array<{ dir: string, files: T[] }> {
-  const groups: Array<{ dir: string, files: T[] }> = []
-  for (const file of files) {
-    const slash = file.path.lastIndexOf('/')
-    const dir = slash < 0 ? '' : file.path.slice(0, slash)
-    const last = groups.at(-1)
-    if (last !== undefined && last.dir === dir) last.files.push(file)
-    else groups.push({ dir, files: [file] })
-  }
-  return groups
+/** One file row shown in a tree. */
+interface TreeFile {
+  path: string
+  added: number
+  deleted: number
+  binary: boolean
 }
 
-/** Colour of one diff line by its prefix. */
+/** One node of a rendered directory tree. */
+interface TreeNode {
+  name: string
+  path: string
+  children: TreeNode[]
+  file?: TreeFile
+}
+
+/**
+ * Build a nested directory tree from repository-relative paths.
+ * @param files - files in path order.
+ * @returns root nodes.
+ */
+function buildFileTree(files: TreeFile[]): TreeNode[] {
+  const roots: TreeNode[] = []
+  for (const file of files) {
+    const segments = file.path.split('/')
+    let level = roots
+    let prefix = ''
+    for (const [index, segment] of segments.entries()) {
+      prefix = prefix === '' ? segment : `${prefix}/${segment}`
+      const last = index === segments.length - 1
+      let node = level.find(candidate => candidate.name === segment)
+      if (node === undefined) {
+        node = { name: segment, path: prefix, children: [] }
+        level.push(node)
+      }
+      if (last) node.file = file
+      level = node.children
+    }
+  }
+  return roots
+}
+
+/**
+ * Collapsible file tree for changed files.
+ * @param props - files, selected path, and selection callback.
+ * @returns the tree.
+ */
+function FileTree(props: { files: TreeFile[], selectedPath?: string, onSelect: (path: string) => void }): ReactNode {
+  const { files, selectedPath, onSelect } = props
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const roots = useMemo(() => buildFileTree(files), [files])
+
+  const renderNode = (node: TreeNode, depth: number): ReactNode => {
+    const indent = depth * 12
+    if (node.file !== undefined) {
+      const file = node.file
+      const active = selectedPath === file.path
+      return (
+        <button
+          key={node.path}
+          type="button"
+          title={node.path}
+          onClick={() => onSelect(file.path)}
+          style={{
+            appearance: 'none',
+            border: 'none',
+            background: active ? TOKEN.hover : 'transparent',
+            borderRadius: 5,
+            padding: '3px 6px',
+            paddingLeft: indent + 18,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 11.5,
+            cursor: 'pointer',
+            textAlign: 'left',
+            color: TOKEN.text,
+            width: '100%',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
+            {node.name}
+          </span>
+          <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
+            {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
+          </span>
+        </button>
+      )
+    }
+    const isCollapsed = collapsed.has(node.path)
+    return (
+      <div key={node.path}>
+        <button
+          type="button"
+          title={node.path}
+          onClick={() => setCollapsed((current) => {
+            const next = new Set(current)
+            if (next.has(node.path)) next.delete(node.path)
+            else next.add(node.path)
+            return next
+          })}
+          style={{
+            appearance: 'none',
+            border: 'none',
+            background: 'transparent',
+            borderRadius: 5,
+            padding: '3px 6px',
+            paddingLeft: indent + 2,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11.5,
+            cursor: 'pointer',
+            textAlign: 'left',
+            color: TOKEN.text,
+            width: '100%',
+          }}
+        >
+          <span style={{ flex: 'none', color: TOKEN.muted, width: 10 }}>{isCollapsed ? '▸' : '▾'}</span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO, color: TOKEN.muted }}>
+            {node.name}/
+          </span>
+        </button>
+        {!isCollapsed && node.children.map(child => renderNode(child, depth + 1))}
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 1, alignContent: 'start' }}>
+      {roots.map(node => renderNode(node, 0))}
+    </div>
+  )
+}
+
+/** Colour of one diff line by its prefix. *//** Colour of one diff line by its prefix. */
 function diffLineStyle(text: string): CSSProperties {
   const added = text.startsWith('+')
   const removed = text.startsWith('-')
@@ -444,7 +562,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const [fileQuery, setFileQuery] = useState('')
   const pickerRef = useRef<HTMLDivElement | null>(null)
   const [listWidth, setListWidth] = useState(240)
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set())
   const layoutRef = useRef<HTMLDivElement | null>(null)
 
   /** Drag the divider between the diff and the pinned file tree. */
@@ -920,50 +1037,11 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 onChange={event => setFileQuery(event.target.value)}
                 style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px', flex: 'none' }}
               />
-              {groupFilesByDir(files.filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase())))
-                .map(group => {
-                  const key = group.dir === '' ? '(root)' : group.dir
-                  const collapsed = collapsedDirs.has(group.dir)
-                  return (
-                    <div key={key} style={{ display: 'grid', gap: 1 }}>
-                      <button
-                        type="button"
-                        onClick={() => setCollapsedDirs((current) => {
-                          const next = new Set(current)
-                          if (next.has(group.dir)) next.delete(group.dir)
-                          else next.add(group.dir)
-                          return next
-                        })}
-                        style={{
-                          appearance: 'none',
-                          border: 'none',
-                          background: 'transparent',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          padding: '2px 2px',
-                          cursor: 'pointer',
-                          color: TOKEN.muted,
-                          fontSize: 10.5,
-                          fontFamily: MONO,
-                          width: '100%',
-                          textAlign: 'left',
-                        }}
-                      >
-                        <span style={{ flex: 'none', transform: collapsed ? 'rotate(-90deg)' : 'none', transition: 'transform 100ms' }}>▾</span>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
-                          {group.dir === '' ? '（根目录）' : group.dir}
-                        </span>
-                        <span style={{ flex: 'none' }}>{group.files.length}</span>
-                      </button>
-                      {!collapsed && group.files.map(file => (
-                        <div key={file.path} style={{ paddingLeft: 12 }}>
-                          {renderFileButton(file, file.path.slice(file.path.lastIndexOf('/') + 1))}
-                        </div>
-                      ))}
-                    </div>
-                  )
-                })}
+              <FileTree
+                files={files.filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))}
+                selectedPath={selected}
+                onSelect={chooseFile}
+              />
               {files.length === 0 && (
                 <div style={{ color: TOKEN.muted, fontSize: 11 }}>没有可显示的差异。</div>
               )}
@@ -1228,6 +1306,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         <div style={{
           display: 'grid',
           gap: 1,
+          alignContent: 'start',
           maxHeight: wide ? undefined : 260,
           overflow: 'auto',
           flex: '0 0 auto',
@@ -1260,28 +1339,14 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
               <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '4px 0 2px' }}>
                 改动的文件 · {commitFiles.length}
               </div>
-              {commitFiles.map(file => {
-                const active = commitFile?.path === file.path
-                return (
-                  <button
-                    key={file.path}
-                    type="button"
-                    onClick={() => setCommitFile(file)}
-                    style={{
-                      appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
-                      borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'center', gap: 8,
-                      fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-                      {file.path}
-                    </span>
-                    <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                      {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
-                    </span>
-                  </button>
-                )
-              })}
+              <FileTree
+                files={commitFiles}
+                selectedPath={commitFile?.path}
+                onSelect={(path) => {
+                  const file = commitFiles.find(candidate => candidate.path === path)
+                  if (file !== undefined) setCommitFile(file)
+                }}
+              />
               {commitFiles.length === 0 && (
                 <div style={{ color: TOKEN.muted, fontSize: 11 }}>该提交没有列出的文件（或仍在读取）。</div>
               )}
@@ -1297,28 +1362,15 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                 return (
                   <div key={group}>
                     <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>{groupLabel[group]} · {files.length}</div>
-                    {files.map(file => {
-                      const active = selection?.kind === 'change' && selection.file.path === file.path && selection.file.group === file.group
-                      return (
-                        <button
-                          key={`${group}:${file.path}`}
-                          type="button"
-                          onClick={() => setSelection({ kind: 'change', file })}
-                          style={{
-                            appearance: 'none', border: 'none', background: active ? TOKEN.hover : 'transparent',
-                            borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'center', gap: 8,
-                            fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
-                          }}
-                        >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto', fontFamily: MONO }}>
-                            {file.path}
-                          </span>
-                          <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                            {file.binary ? 'binary' : `+${file.added} −${file.deleted}`}
-                          </span>
-                        </button>
-                      )
-                    })}
+                    <FileTree
+                      files={files}
+                      selectedPath={selection?.kind === 'change' && selection.file.group === group ? selection.file.path : undefined}
+                      onSelect={(path) => {
+                        const file = files.find(candidate => candidate.path === path)
+                        if (file !== undefined) setSelection({ kind: 'change', file })
+                      }}
+                    />
+
                   </div>
                 )
               })}
