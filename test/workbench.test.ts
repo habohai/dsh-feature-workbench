@@ -17,7 +17,7 @@ import { promisify } from 'node:util'
 import { normalizeConfig } from '../src/config.js'
 import type { AgentLike, ToolDefinitionLike, ToolRunContext, WorkbenchContext } from '../src/dsh.js'
 import type { ConfigEditorServiceLike, CredentialsServiceLike } from '../src/dsh.js'
-import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
+import { giteeApiBase, listBranchPulls, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
 import { githubApiBase, githubTokenRef, listGithubPulls, summarizeGithubPull } from '../src/github.js'
 import { collectPulls } from '../src/pulls.js'
 import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
@@ -1706,6 +1706,48 @@ describe('creating with references and an integration branch', () => {
     assert.equal(workspace.references.length, 1)
     assert.equal(workspace.repos[0].integrationBranch, 'dev')
     assert.equal(workspace.repos[0].release.state, 'pending')
+  })
+})
+
+describe('pull request retry behaviour', () => {
+  const repository = { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' }
+  const pull = {
+    number: 7,
+    title: 'fix',
+    state: 'open',
+    head: { ref: 'feat/x' },
+    base: { ref: 'master' },
+    html_url: 'https://gitee.com/acme/taichu-info/pulls/7',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+
+  test('retries once after a gateway error', { timeout: 20_000 }, async () => {
+    let calls = 0
+    const result = await listBranchPulls({
+      repository: { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' },
+      branch: 'feat/x',
+      token: 't',
+      fetchImpl: async () => {
+        calls += 1
+        if (calls === 1) return { ok: false, status: 502, json: async () => ({}) }
+        return { ok: true, status: 200, json: async () => [pull] }
+      },
+    })
+    assert.equal(calls, 2)
+    assert.equal(result.pulls.length, 1)
+    assert.equal(result.pulls[0]?.number, 7)
+    assert.equal(result.pulls[0]?.base, 'master')
+  })
+
+  test('reports rate limiting with a readable message', { timeout: 20_000 }, async () => {
+    const result = await listBranchPulls({
+      repository: { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' },
+      branch: 'feat/x',
+      token: 't',
+      fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({}) }),
+    })
+    assert.match(result.error ?? '', /限流/u)
+    assert.equal(result.pulls.length, 0)
   })
 })
 

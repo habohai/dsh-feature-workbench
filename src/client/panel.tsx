@@ -3734,7 +3734,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         await deleteWorktrees(sessionId, { workspace: workspace.name, mode })
       }
       await load(true)
-      await loadPulls(true)
+      await loadPulls(false)
       await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -3758,7 +3758,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       await switchWorktree(sessionId, path, takeover ? { takeover: true } : {})
       setClaiming(undefined)
       await load(true)
-      await loadPulls(true)
+      await loadPulls(false)
       await loadBindings()
       await loadSessions()
     } catch (reason) {
@@ -3847,7 +3847,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           onCreated={() => {
             setCreating(false)
             void load(true)
-            void loadPulls(true)
+            void loadPulls(false)
           }}
         />
       </div>
@@ -4063,7 +4063,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           title={snapshot?.root ?? ''}
           onClick={() => {
             void load(true)
-            void loadPulls(true)
+            void loadPulls(false)
           }}
         >
           {loading ? '扫描中…' : '刷新'}

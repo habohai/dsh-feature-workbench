@@ -24,10 +24,10 @@ const CACHE_TTL_MS = 30_000
 const STALE_TTL_MS = 5 * 60_000
 
 /** How many repositories are queried concurrently. */
-const MAX_PARALLEL = 8
+const MAX_PARALLEL = 4
 
 /** Per-request network deadline; a slow instance should not hold the panel. */
-const REQUEST_TIMEOUT_MS = 3_500
+const REQUEST_TIMEOUT_MS = 9_000
 
 /** Upper bound on repositories queried per scan. */
 const MAX_REPOS = 20

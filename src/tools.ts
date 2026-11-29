@@ -25,7 +25,6 @@ import { invalidatePanel } from './panel-data.js'
 import { addReference, refreshReference, removeReference, type ReferenceInput, type ReferenceOutcome } from './refs.js'
 import { refreshIntegrationStatus, releaseStatus } from './integration.js'
 import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
-import { invalidatePulls } from './pulls.js'
 import type { DocKind } from './layout.js'
 import {
   adoptWorktree,
@@ -777,7 +776,6 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
     execute: async (args, exec) => {
       const result = await removeFeatureWorktrees(ctx, settings, exec, args)
       invalidatePanel()
-      invalidatePulls()
       return result
     },
   }))
