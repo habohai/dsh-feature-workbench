@@ -75,15 +75,21 @@ function useWideLayout(ref: { current: HTMLElement | null }, threshold = 760): b
   useEffect(() => {
     const element = ref.current
     if (element === null) return
-    const measure = (): void => setWide(element.clientWidth >= threshold)
-    measure()
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', measure)
-      return () => window.removeEventListener('resize', measure)
+    const measure = (): void => {
+      const width = element.getBoundingClientRect().width
+      if (width > 0) setWide(width >= threshold)
     }
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
+    measure()
+    // The dock may attach the body before its pane receives its final width.
+    const timers = [0, 120, 400].map(delay => setTimeout(measure, delay))
+    window.addEventListener('resize', measure)
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
+    observer?.observe(element)
+    return () => {
+      for (const timer of timers) clearTimeout(timer)
+      window.removeEventListener('resize', measure)
+      observer?.disconnect()
+    }
   }, [ref, threshold])
   return wide
 }
@@ -556,6 +562,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const diffRef = useRef<HTMLDivElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const wide = useWideLayout(rootRef)
+  const [layoutOverride, setLayoutOverride] = useState<boolean>()
+  const pinned = layoutOverride ?? wide
   const pendingScroll = useRef<number | undefined>(undefined)
   const savedSelected = useRef<string | undefined>(undefined)
   const loadedTick = useRef(0)
@@ -799,6 +807,14 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         borderBottom: `1px solid ${TOKEN.border}`,
         flex: 'none',
       }}>
+        <button
+          type="button"
+          style={ghostButton()}
+          onClick={() => setLayoutOverride(!pinned)}
+          title={pinned ? '把列表放到 diff 上方' : '把列表固定到右侧'}
+        >
+          {pinned ? '列表在上' : '列表在右'}
+        </button>
         <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
         <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
@@ -834,8 +850,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
       {error !== undefined && (
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
-      <div style={{ display: 'flex', flexDirection: wide ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
-        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6, order: wide ? 1 : 2 }}>
+      <div style={{ display: 'flex', flexDirection: pinned ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6, order: pinned ? 1 : 2 }}>
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
@@ -936,7 +952,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
           )}
         </div>
         </div>
-        {wide && (
+        {pinned && (
           <div
             onMouseDown={startResize}
             title="拖动调整文件列表宽度"
@@ -944,17 +960,17 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
           />
         )}
         <div style={{
-          width: wide ? listWidth : undefined,
-          flex: wide ? 'none' : '0 0 auto',
-          maxHeight: wide ? undefined : 200,
+          width: pinned ? listWidth : undefined,
+          flex: pinned ? 'none' : '0 0 auto',
+          maxHeight: pinned ? undefined : 200,
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
           gap: 2,
           paddingLeft: 6,
           overflow: 'auto',
-          order: wide ? 3 : 1,
-          ...(wide ? {} : { borderBottom: `1px solid ${TOKEN.border}`, paddingBottom: 6 }),
+          order: pinned ? 3 : 1,
+          ...(pinned ? {} : { borderBottom: `1px solid ${TOKEN.border}`, paddingBottom: 6 }),
         }}>
               <input
                 type="text"
@@ -1000,6 +1016,8 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const diffRef = useRef<HTMLDivElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const wide = useWideLayout(rootRef)
+  const [layoutOverride, setLayoutOverride] = useState<boolean>()
+  const pinned = layoutOverride ?? wide
   const [listWidth, setListWidth] = useState(280)
 
   /** Drag the divider between the diff and the pinned list. */
@@ -1229,6 +1247,14 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
           {page === undefined ? '' : `${page.branch}${page.head === '' ? '' : ` @ ${page.head}`}`}
         </span>
         <span style={{ flex: '1 1 auto' }} />
+        <button
+          type="button"
+          style={ghostButton()}
+          onClick={() => setLayoutOverride(!pinned)}
+          title={pinned ? '把列表放到 diff 上方' : '把列表固定到右侧'}
+        >
+          {pinned ? '列表在上' : '列表在右'}
+        </button>
         <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
         <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
@@ -1257,8 +1283,8 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
       {error !== undefined && (
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
-      <div style={{ display: 'flex', flexDirection: wide ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
-        {wide && (
+      <div style={{ display: 'flex', flexDirection: pinned ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
+        {pinned && (
           <div
             onMouseDown={startResize}
             title="拖动调整列表宽度"
@@ -1269,11 +1295,11 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
           display: 'grid',
           gap: 1,
           alignContent: 'start',
-          maxHeight: wide ? undefined : 260,
+          maxHeight: pinned ? undefined : 260,
           overflow: 'auto',
           flex: '0 0 auto',
-          order: wide ? 3 : 1,
-          ...(wide ? { width: listWidth, flex: 'none', borderLeft: `1px solid ${TOKEN.border}`, paddingLeft: 8 } : {}),
+          order: pinned ? 3 : 1,
+          ...(pinned ? { width: listWidth, flex: 'none', borderLeft: `1px solid ${TOKEN.border}`, paddingLeft: 8 } : {}),
         }}>
           {selection?.kind === 'commit' ? (
             <>
@@ -1357,7 +1383,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
             </>
           )}
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6, order: wide ? 1 : 2 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6, order: pinned ? 1 : 2 }}>
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
