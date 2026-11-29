@@ -559,9 +559,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const pendingScroll = useRef<number | undefined>(undefined)
   const savedSelected = useRef<string | undefined>(undefined)
   const loadedTick = useRef(0)
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [fileQuery, setFileQuery] = useState('')
-  const pickerRef = useRef<HTMLDivElement | null>(null)
   const [listWidth, setListWidth] = useState(240)
   const layoutRef = useRef<HTMLDivElement | null>(null)
 
@@ -727,19 +725,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     }
   }, [patch, trackScroll])
 
-  useEffect(() => {
-    if (!pickerOpen) return
-    const close = (event: MouseEvent): void => {
-      if (pickerRef.current !== null && !pickerRef.current.contains(event.target as Node)) setPickerOpen(false)
-    }
-    const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') setPickerOpen(false) }
-    document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [pickerOpen])
 
   if (target === undefined) {
     return (
@@ -761,8 +746,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     setClickedLine(undefined)
     saveView({ selected: path, scrollTop: 0, line: undefined })
     setSelected(path)
-    setPickerOpen(false)
-    setFileQuery('')
   }
   const renderFileButton = (file: PrDiffFile, label = file.path): ReactNode => (
     <button
@@ -816,72 +799,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         borderBottom: `1px solid ${TOKEN.border}`,
         flex: 'none',
       }}>
-        {!wide && (
-        <div ref={pickerRef} style={{ position: 'relative', flex: '1 1 260px', minWidth: 160, maxWidth: 520 }}>
-          <button
-            type="button"
-            onClick={() => setPickerOpen(value => !value)}
-            title="选择要查看的文件"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              width: '100%',
-              background: 'transparent',
-              border: `1px solid ${TOKEN.border}`,
-              borderRadius: 6,
-              padding: '3px 8px',
-              cursor: 'pointer',
-              color: TOKEN.text,
-            }}
-          >
-            <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: MONO, fontSize: 11.5, textAlign: 'left' }}>
-              {selected ?? '选择文件'}
-            </span>
-            {current !== undefined && (
-              <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
-                {current.binary ? 'binary' : `+${current.added} −${current.deleted}`}
-              </span>
-            )}
-            <span style={{ flex: 'none', color: TOKEN.muted, fontSize: 10 }}>▾</span>
-          </button>
-          {pickerOpen && (
-            <div style={{
-              position: 'absolute',
-              zIndex: 60,
-              top: '100%',
-              left: 0,
-              right: 0,
-              marginTop: 4,
-              display: 'grid',
-              gap: 2,
-              background: TOKEN.popover,
-              border: `1px solid ${TOKEN.border}`,
-              borderRadius: 8,
-              padding: 4,
-              boxShadow: '0 10px 30px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.08)',
-              minWidth: 260,
-            }}>
-              <input
-                autoFocus
-                type="text"
-                value={fileQuery}
-                placeholder="搜索文件…"
-                onChange={event => setFileQuery(event.target.value)}
-                style={{ ...INPUT, fontSize: 11.5, padding: '3px 7px' }}
-              />
-              <div style={{ maxHeight: 240, overflow: 'auto', display: 'grid', gap: 1 }}>
-                {files
-                  .filter(file => fileQuery.trim() === '' || file.path.toLowerCase().includes(fileQuery.trim().toLowerCase()))
-                  .map(file => renderFileButton(file))}
-                {files.length === 0 && (
-                  <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>没有可显示的差异。</div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-        )}
         <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
         <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
@@ -918,7 +835,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
       )}
       <div style={{ display: 'flex', flexDirection: wide ? 'row' : 'column', flex: '1 1 auto', minHeight: 0, padding: '6px 12px 10px', gap: 8 }}>
-        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minWidth: 0, minHeight: 0, gap: 6, order: wide ? 1 : 2 }}>
         {patchError !== undefined && (
           <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7 }}>{patchError}</div>
         )}
@@ -1020,22 +937,25 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
         </div>
         </div>
         {wide && (
-          <>
-            <div
-              onMouseDown={startResize}
-              title="拖动调整文件列表宽度"
-              style={{ flex: 'none', width: 4, cursor: 'col-resize', alignSelf: 'stretch', borderRadius: 2, background: TOKEN.border }}
-            />
-            <div style={{
-              width: listWidth,
-              flex: 'none',
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 2,
-              paddingLeft: 6,
-              overflow: 'auto',
-            }}>
+          <div
+            onMouseDown={startResize}
+            title="拖动调整文件列表宽度"
+            style={{ flex: 'none', width: 4, cursor: 'col-resize', alignSelf: 'stretch', borderRadius: 2, background: TOKEN.border, order: 2 }}
+          />
+        )}
+        <div style={{
+          width: wide ? listWidth : undefined,
+          flex: wide ? 'none' : '0 0 auto',
+          maxHeight: wide ? undefined : 200,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 2,
+          paddingLeft: 6,
+          overflow: 'auto',
+          order: wide ? 3 : 1,
+          ...(wide ? {} : { borderBottom: `1px solid ${TOKEN.border}`, paddingBottom: 6 }),
+        }}>
               <input
                 type="text"
                 value={fileQuery}
@@ -1054,8 +974,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 </div>
               )}
             </div>
-          </>
-        )}
       </div>
     </div>
   )
@@ -1074,6 +992,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const [patch, setPatch] = useState<string>()
   const [patchError, setPatchError] = useState<string>()
   const [wrap, setWrap] = useState(false)
+  const [split, setSplit] = useState(false)
   const [clickedLine, setClickedLine] = useState<number>()
   const [viewLine, setViewLine] = useState<number>()
   const [tick, setTick] = useState(0)
@@ -1266,7 +1185,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
     untracked: '未跟踪',
   }
   const changes = page?.changes ?? []
-  const rows = patch === undefined ? [] : patchRows(patch, false)
+  const rows = patch === undefined ? [] : patchRows(patch, split)
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
     <div ref={rootRef} style={PANEL}>
@@ -1286,10 +1205,21 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
           {page === undefined ? '' : `${page.branch}${page.head === '' ? '' : ` @ ${page.head}`}`}
         </span>
         <span style={{ flex: '1 1 auto' }} />
+        <button type="button" style={ghostButton(!split)} onClick={() => setSplit(false)} title="单列显示改动">统一</button>
+        <button type="button" style={ghostButton(split)} onClick={() => setSplit(true)} title="左右并排显示改动">并排</button>
         <button type="button" style={ghostButton(wrap)} onClick={() => setWrap(value => !value)} title="长行自动换行">换行</button>
-        {clickedLine !== undefined && (
-          <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {clickedLine} 行</span>
+        {(clickedLine ?? viewLine) !== undefined && (
+          <span style={{ color: TOKEN.muted, fontSize: 10.5, fontFamily: MONO }}>第 {clickedLine ?? viewLine} 行</span>
         )}
+        <button
+          type="button"
+          style={ghostButton()}
+          disabled={viewLine === undefined}
+          onClick={openWholeFile}
+          title="在已打开的文件预览里再次定位并高亮这一行"
+        >
+          高亮第 {clickedLine ?? viewLine ?? 'N'} 行
+        </button>
         <button
           type="button"
           style={ghostButton()}
@@ -1444,6 +1374,32 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                   <span style={gutter} />
                   <span style={gutter} />
                   <span style={{ flex: '1 1 auto', color: TOKEN.muted, padding: '2px 6px' }}>{row.text}</span>
+                </div>
+              )
+            }
+            if (split) {
+              const oldLine = row.old?.no
+              const newLine = row.new?.no
+              const current = newLine ?? oldLine
+              return (
+                <div
+                  key={index}
+                  data-diff-line={current}
+                  onClick={() => { if (current !== undefined) setClickedLine(current) }}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)',
+                    columnGap: 6,
+                    alignItems: 'start',
+                    cursor: current === undefined ? 'default' : 'pointer',
+                    background: current !== undefined && clickedLine === current ? 'rgba(47,85,232,0.12)' : 'transparent',
+                    boxShadow: current !== undefined && clickedLine === current ? `inset 2px 0 0 ${ACCENT}` : 'none',
+                  }}
+                >
+                  <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{oldLine ?? ''}</span>
+                  <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.old?.text ?? '') }}>{row.old?.text ?? ''}</span>
+                  <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{newLine ?? ''}</span>
+                  <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.new?.text ?? '') }}>{row.new?.text ?? ''}</span>
                 </div>
               )
             }
