@@ -1,5 +1,5 @@
 /**
- * Configuration normalization for the feature workbench.
+ * Configuration normalization for the workspace workbench.
  *
  * The bundle declares no `Config` schema (that would need a schemastery import),
  * so values are read defensively from the loader row and validated here.
@@ -7,11 +7,11 @@
 
 /** Deployment defaults; every field is documented in `cordis.patch.yml`. */
 export interface WorkbenchSettings {
-  /** Parent directory of feature directories; empty means the Session project. */
+  /** Parent directory of workspace directories; empty means the Session project. */
   root: string
-  /** Prefix for branches whose feature name has no recognized kind prefix. */
+  /** Prefix for branches whose workspace name has no recognized kind prefix. */
   branchPrefix: string
-  /** Documentation directory name inside a feature. */
+  /** Documentation directory name inside a workspace. */
   docsDir: string
   /** Whether to add the convention paragraph to every agent's system prompt. */
   promptSection: boolean

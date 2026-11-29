@@ -1,5 +1,5 @@
 /**
- * Unit and integration coverage for the feature workbench.
+ * Unit and integration coverage for the workspace workbench.
  *
  * The integration cases build real Git repositories in a temporary project, so
  * the layout, branch, docs, adopt, and remove behaviours are exercised exactly
@@ -17,27 +17,36 @@ import { promisify } from 'node:util'
 import { normalizeConfig } from '../src/config.js'
 import type { AgentLike, ToolDefinitionLike, ToolRunContext, WorkbenchContext } from '../src/dsh.js'
 import type { ConfigEditorServiceLike, CredentialsServiceLike } from '../src/dsh.js'
-import { giteeApiBase, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
+import { giteeApiBase, listBranchPulls, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
 import { githubApiBase, githubTokenRef, listGithubPulls, summarizeGithubPull } from '../src/github.js'
 import { collectPulls } from '../src/pulls.js'
 import { readConfigSnapshot, storeToken } from '../src/settings-store.js'
 import { titleFromSessionLog } from '../src/session-titles.js'
 import { zstdCompressSync } from 'node:zlib'
+import { listPrFiles, prFilePatch } from '../src/pr-diff.js'
+import { commitFiles, commitPatch, listHistory, worktreePatch } from '../src/history.js'
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
+import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
+import { publishWorkbenchChange } from '../src/events.js'
+import { invalidateSessionProjections } from '../src/session-state.js'
+import { releaseInLedger } from '../src/ledger.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath } from '../src/git.js'
 import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
-import { branchForFeature, docRelativePath, requireFeatureName, slugify } from '../src/layout.js'
+import { branchForFeature, docRelativePath, requireWorkspaceName, slugify } from '../src/layout.js'
 
 const run = promisify(execFile)
 
 /** Cache directory used by every test unless a test overrides it. */
 const SUITE_CACHE = join(tmpdir(), `feature-workbench-suite-${process.pid}`)
-process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+// Session projections are read from DSH_HOME; keep the suite off the real home.
+const SUITE_DSH_HOME = join(tmpdir(), `feature-workbench-dshhome-suite-${process.pid}`)
+process.env.DSH_HOME = SUITE_DSH_HOME
 
 /** Temporary project directories to delete after the run. */
 const temporary: string[] = []
@@ -45,6 +54,7 @@ const temporary: string[] = []
 after(async () => {
   await Promise.all(temporary.map(directory => rm(directory, { recursive: true, force: true })))
   await rm(SUITE_CACHE, { recursive: true, force: true })
+  await rm(SUITE_DSH_HOME, { recursive: true, force: true })
 })
 
 /**
@@ -85,6 +95,7 @@ interface Harness {
   setCwd: (path: string) => void
   sessionCwd: (id: string) => string | undefined
   addSession: (id: string, cwd: string) => void
+  addClosedSession: (id: string) => void
 }
 
 /**
@@ -148,6 +159,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   const sessions = new Map<string, string>([['session-under-test', root]])
   for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
   const liveOf = (id: string): AgentLike => ({ session: { id, header: { cwd: sessions.get(id) ?? root } } })
+  const closed = new Set<string>()
   let current = root
   const ctx: WorkbenchContext = {
     get(name: string) {
@@ -168,10 +180,13 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     credentials: credentials.service,
     agents: {
       list: () => [...sessions.keys()].map(liveOf),
-      get: (id: string) => (sessions.has(id) ? liveOf(id) : liveOf('session-under-test')),
+      get: (id: string) => {
+      if (closed.has(id)) return undefined
+      return sessions.has(id) ? liveOf(id) : liveOf('session-under-test')
+    },
     },
     sessions: {
-      get: (id: string) => ({ id, header: { cwd: root } }),
+      get: (id: string) => ({ id, header: { cwd: sessions.get(id) ?? root } }),
     },
     webServer: {
       register(route) {
@@ -224,6 +239,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     setCwd: path => { sessions.set('session-under-test', path); current = path },
     sessionCwd: (id: string) => sessions.get(id),
     addSession: (id: string, cwd: string) => { sessions.set(id, cwd) },
+    addClosedSession: (id: string) => { closed.add(id) },
   }
 }
 
@@ -263,7 +279,7 @@ async function call(built: Harness, name: string, args: unknown, root: string): 
 }
 
 describe('conventions', () => {
-  test('derives the development branch from the feature name', () => {
+  test('derives the development branch from the workspace name', () => {
     assert.equal(branchForFeature('feat-dcu-mlu', 'feat'), 'feat/dcu-mlu')
     assert.equal(branchForFeature('fix-login', 'feat'), 'fix/login')
     assert.equal(branchForFeature('dcu-mlu', 'feat'), 'feat/dcu-mlu')
@@ -283,8 +299,8 @@ describe('conventions', () => {
     assert.match(docRelativePath(settings, 'bug', { title: 'Pool leak', now: new Date(2026, 0, 2) }), /docs\/bugs\/20260102-pool-leak\.md$/u)
   })
 
-  test('rejects a feature name that escapes the project', () => {
-    assert.throws(() => requireFeatureName('../escape'), /without separators|one directory name/u)
+  test('rejects a workspace name that escapes the project', () => {
+    assert.throws(() => requireWorkspaceName('../escape'), /without separators|one directory name/u)
     assert.equal(slugify('Review Finding #3'), 'review-finding-3')
   })
 })
@@ -321,7 +337,7 @@ describe('repository picker and trunk base', () => {
     const built = install(root, {})
 
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-trunk',
+      workspace: 'feat-trunk',
       repos: [{ name: 'taichu-info' }],
     }, root)
     assert.equal(created.ok, true)
@@ -330,7 +346,7 @@ describe('repository picker and trunk base', () => {
     assert.equal(log.stdout.trim().split('\n').length, 1, 'only the trunk commit is present')
 
     const explicit = await call(built, 'workspace_create', {
-      feature: 'feat-explicit',
+      workspace: 'feat-explicit',
       repos: [{ name: 'taichu-info', base: 'feat/wip' }],
     }, root)
     assert.equal(explicit.ok, true)
@@ -339,7 +355,7 @@ describe('repository picker and trunk base', () => {
 
     // The picker defaults to the checkout's current branch, so its commits travel along.
     const fromCurrent = await call(built, 'workspace_create', {
-      feature: 'feat-current',
+      workspace: 'feat-current',
       repos: [{ name: 'taichu-info', base: 'feat/wip' }],
     }, root)
     assert.equal(fromCurrent.ok, true)
@@ -348,14 +364,15 @@ describe('repository picker and trunk base', () => {
   })
 })
 
-describe('feature workspace', () => {
-  test('creates one directory per feature with a worktree per repository', { timeout: 60_000 }, async () => {
+describe('workspace workspace', () => {
+  test('creates one directory per workspace with a worktree per repository', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     await initRepo(join(root, 'taichu-info-api'))
     const built = install(root, {})
     assert.deepEqual([...built.tools.keys()].sort(), [
       'workspace_adopt',
+      'workspace_configure',
       'workspace_create',
       'workspace_docs_write',
       'workspace_list',
@@ -370,12 +387,12 @@ describe('feature workspace', () => {
     ])
 
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       repos: [{ name: 'taichu-info' }, { name: 'taichu-info-api' }],
     }, root)
 
     assert.equal(created.ok, true)
-    assert.equal(created.featureDir, await canonicalPath(join(root, 'feat-dcu-mlu')))
+    assert.equal(created.workspaceDir, await canonicalPath(join(root, 'feat-dcu-mlu')))
     assert.deepEqual(created.repos.map((repo: any) => repo.status), ['created', 'created'])
     assert.deepEqual(created.repos.map((repo: any) => repo.branch), ['feat/dcu-mlu', 'feat/dcu-mlu'])
     assert.equal((await stat(join(root, 'feat-dcu-mlu', 'taichu-info'))).isDirectory(), true)
@@ -385,7 +402,7 @@ describe('feature workspace', () => {
     assert.match(index, /docs\/prd\.md/u)
 
     const again = await call(built, 'workspace_create', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       repos: [{ name: 'taichu-info' }],
     }, root)
     assert.equal(again.repos[0].status, 'exists')
@@ -400,7 +417,7 @@ describe('feature workspace', () => {
     const built = install(root, {})
 
     await assert.rejects(
-      call(built, 'workspace_create', { feature: 'feat-taken', repos: [{ name: 'taichu-info' }] }, root),
+      call(built, 'workspace_create', { workspace: 'feat-taken', repos: [{ name: 'taichu-info' }] }, root),
       /已存在且不是本插件管理/u,
     )
     assert.equal(await readFile(join(root, 'feat-taken', 'keep.txt'), 'utf8'), 'do not touch')
@@ -412,12 +429,12 @@ describe('feature workspace', () => {
     await initRepo(join(root, 'taichu-info'))
     await initRepo(join(root, 'taichu-info-api'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
 
     const prd = join(root, 'feat-x', 'docs', 'prd.md')
     await writeFile(prd, '# 手写 PRD\n', 'utf8')
     const again = await call(built, 'workspace_create', {
-      feature: 'feat-x',
+      workspace: 'feat-x',
       repos: [{ name: 'taichu-info-api' }],
     }, root)
     assert.equal(again.ok, true)
@@ -433,7 +450,7 @@ describe('feature workspace', () => {
     const built = install(root, {})
 
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-other',
+      workspace: 'feat-other',
       repos: [{ name: 'taichu-info', branch: 'feat/taken' }],
     }, root)
     assert.equal(created.ok, false)
@@ -449,7 +466,7 @@ describe('feature workspace', () => {
     await initRepo(join(root, 'taichu-contract'))
     const built = install(root, {})
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-api',
+      workspace: 'feat-api',
       repos: [
         { name: 'taichu-contract', slot: 'contract-user', branch: 'feat/contract-user' },
         { name: 'taichu-contract', slot: 'contract-order', branch: 'feat/contract-order' },
@@ -462,18 +479,18 @@ describe('feature workspace', () => {
     ])
     assert.equal((await stat(join(root, 'feat-api', 'contract-user'))).isDirectory(), true)
     assert.equal((await stat(join(root, 'feat-api', 'contract-order'))).isDirectory(), true)
-    const listed = await call(built, 'workspace_list', { feature: 'feat-api' }, root)
-    assert.deepEqual(listed.features[0].repos.map((repo: { name: string; repository?: string }) => [repo.name, repo.repository]), [
+    const listed = await call(built, 'workspace_list', { workspace: 'feat-api' }, root)
+    assert.deepEqual(listed.workspaces[0].repos.map((repo: { name: string; repository?: string }) => [repo.name, repo.repository]), [
       ['contract-order', 'taichu-contract'],
       ['contract-user', 'taichu-contract'],
     ])
     const conflict = await call(built, 'workspace_create', {
-      feature: 'feat-api',
+      workspace: 'feat-api',
       repos: [{ name: 'taichu-contract', slot: 'contract-user', branch: 'feat/another' }],
     }, root)
     assert.equal(conflict.ok, false)
     assert.match(conflict.repos[0].error, /不能当作/u)
-    await call(built, 'workspace_worktree_remove', { feature: 'feat-api', repo: 'contract-user' }, root)
+    await call(built, 'workspace_worktree_remove', { workspace: 'feat-api', repo: 'contract-user' }, root)
     await assert.rejects(stat(join(root, 'feat-api', 'contract-user')))
     assert.equal((await stat(join(root, 'feat-api', 'contract-order'))).isDirectory(), true)
   })
@@ -486,7 +503,7 @@ describe('feature workspace', () => {
     const built = install(root, {})
 
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-mix',
+      workspace: 'feat-mix',
       repos: [
         { name: 'taichu-info', branch: 'feat/monitor-old' },
         { name: 'taichu-info-api' },
@@ -503,10 +520,10 @@ describe('feature workspace', () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
 
     const first = await call(built, 'workspace_docs_write', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       kind: 'pr-review',
       pr: '128',
       author: 'code-review',
@@ -517,7 +534,7 @@ describe('feature workspace', () => {
     assert.equal(first.created, true)
 
     const second = await call(built, 'workspace_docs_write', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       kind: 'pr-review',
       pr: '128',
       author: 'code-review',
@@ -530,7 +547,7 @@ describe('feature workspace', () => {
     assert.match(body, /repo\.Save/u)
   })
 
-  test('reports legacy worktrees and adopts them into a feature', { timeout: 60_000 }, async () => {
+  test('reports legacy worktrees and adopts them into a workspace', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     const repo = await initRepo(join(root, 'taichu-info'))
     const legacy = join(root, 'taichu-info-dcu-mlu')
@@ -541,7 +558,7 @@ describe('feature workspace', () => {
     assert.deepEqual(listed.legacy.map((item: any) => item.path), [await canonicalPath(legacy)])
 
     const adopted = await call(built, 'workspace_adopt', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       path: legacy,
     }, root)
     assert.equal(adopted.to, await canonicalPath(join(root, 'feat-dcu-mlu', 'taichu-info-dcu-mlu')))
@@ -549,21 +566,21 @@ describe('feature workspace', () => {
 
     const after = await call(built, 'workspace_list', {}, root)
     assert.deepEqual(after.legacy, [])
-    assert.equal(after.features.some((feature: any) => feature.name === 'feat-dcu-mlu'), true)
+    assert.equal(after.workspaces.some((workspace: any) => workspace.name === 'feat-dcu-mlu'), true)
   })
 
   test('removes a worktree but keeps the branch by default', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
 
     await writeFile(join(root, 'feat-dcu-mlu', 'taichu-info', 'dirty.txt'), 'x', 'utf8')
-    const refused = await call(built, 'workspace_worktree_remove', { feature: 'feat-dcu-mlu', repo: 'taichu-info' }, root)
+    const refused = await call(built, 'workspace_worktree_remove', { workspace: 'feat-dcu-mlu', repo: 'taichu-info' }, root)
     assert.equal(refused.removed, false)
 
     const removed = await call(built, 'workspace_worktree_remove', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       repo: 'taichu-info',
       force: true,
     }, root)
@@ -588,7 +605,7 @@ describe('panel data', () => {
     assert.equal(classifyDoc(settings, 'docs/README.md'), undefined)
   })
 
-  test('reads only Markdown documents under the feature docs directory', async () => {
+  test('reads only Markdown documents under the workspace docs directory', async () => {
     const root = await tempProject()
     await mkdir(join(root, 'feat-dcu-mlu', 'docs'), { recursive: true })
     await writeFile(join(root, 'feat-dcu-mlu', 'docs', 'prd.md'), '# 需求\n正文\n', 'utf8')
@@ -609,11 +626,11 @@ describe('panel data', () => {
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
     await call(built, 'workspace_create', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       repos: [{ name: 'taichu-info' }],
     }, root)
     await call(built, 'workspace_docs_write', {
-      feature: 'feat-dcu-mlu',
+      workspace: 'feat-dcu-mlu',
       kind: 'prd',
       title: 'PRD',
       content: '## 背景\n内容',
@@ -630,19 +647,19 @@ describe('panel data', () => {
       },
     } as unknown as ServerResponse
     await route.handler(
-      { method: 'GET', url: '/workspace/api/features?sessionId=s1' } as IncomingMessage,
+      { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1' } as IncomingMessage,
       res,
     )
-    const snapshot = JSON.parse(body) as { ok: boolean; value: { features: Array<{ name: string; repos: unknown[]; docs: Array<{ path: string }> }> } }
+    const snapshot = JSON.parse(body) as { ok: boolean; value: { workspaces: Array<{ name: string; repos: unknown[]; docs: Array<{ path: string }> }> } }
     assert.equal(snapshot.ok, true)
-    assert.equal(snapshot.value.features.length, 1)
-    assert.equal(snapshot.value.features[0].name, 'feat-dcu-mlu')
-    assert.equal(snapshot.value.features[0].repos.length, 1)
-    assert.equal(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'), true)
+    assert.equal(snapshot.value.workspaces.length, 1)
+    assert.equal(snapshot.value.workspaces[0].name, 'feat-dcu-mlu')
+    assert.equal(snapshot.value.workspaces[0].repos.length, 1)
+    assert.equal(snapshot.value.workspaces[0].docs.some(doc => doc.path === 'docs/prd.md'), true)
 
     body = ''
     await route.handler(
-      { method: 'GET', url: '/workspace/api/doc?sessionId=s1&feature=feat-dcu-mlu&path=docs%2Fprd.md' } as IncomingMessage,
+      { method: 'GET', url: '/workspace/api/doc?sessionId=s1&workspace=feat-dcu-mlu&path=docs%2Fprd.md' } as IncomingMessage,
       res,
     )
     const document = JSON.parse(body) as { ok: boolean; value: { text: string } }
@@ -711,15 +728,15 @@ describe('gitee and settings', () => {
       built.ctx,
       settings,
       {},
-      fakeRequest('POST', '/workspace/settings-api/settings', { branchPrefix: 'feature', autoEnter: true }),
+      fakeRequest('POST', '/workspace/settings-api/settings', { branchPrefix: 'workspace', autoEnter: true }),
       second.res,
     )
     const saved = JSON.parse(second.read()) as { ok: boolean; value: { config: { branchPrefix: string; autoEnter: boolean; overridden: boolean }, overridden: boolean } }
     assert.equal(saved.ok, true)
-    assert.equal(saved.value.config.branchPrefix, 'feature')
+    assert.equal(saved.value.config.branchPrefix, 'workspace')
     assert.equal(saved.value.config.autoEnter, true)
     assert.equal(saved.value.overridden, true)
-    assert.deepEqual(built.storedConfig().branchPrefix, 'feature')
+    assert.deepEqual(built.storedConfig().branchPrefix, 'workspace')
 
     const invalid = fakeResponse()
     await handleSettingsRequest(
@@ -759,13 +776,13 @@ describe('gitee and settings', () => {
     assert.equal(built.token('GITEE_TOKEN'), undefined)
   })
 
-  test('lists pull requests of the feature branch through Gitee', { timeout: 60_000 }, async () => {
+  test('lists pull requests of the workspace branch through Gitee', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     await run('git', ['remote', 'add', 'origin', 'https://gitee.com/acme/taichu-info.git'], { cwd: join(root, 'taichu-info') })
     const built = install(root, {})
     const settings = normalizeConfig({})
-    await call(built, 'workspace_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
 
     const token = fakeResponse()
     await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/token', { host: 'gitee.com', token: 'secret' }), token.res)
@@ -796,7 +813,7 @@ describe('gitee and settings', () => {
       ok: boolean
       value: {
         tokenConfigured: boolean
-        features: Array<{ feature: string; repos: Array<{ host: string; ownerRepo: string; pulls: Array<{ number: number; state: string }> }> }>
+        workspaces: Array<{ workspace: string; repos: Array<{ host: string; ownerRepo: string; pulls: Array<{ number: number; state: string }> }> }>
       }
     }
     assert.equal(payload.ok, true)
@@ -804,9 +821,9 @@ describe('gitee and settings', () => {
     assert.equal(seen.length, 1)
     assert.match(seen[0], /access_token=secret/u)
     assert.match(seen[0], /repos\/acme\/taichu-info\/pulls/u)
-    assert.equal(payload.value.features[0].repos[0].host, 'gitee.com')
-    assert.equal(payload.value.features[0].repos[0].ownerRepo, 'acme/taichu-info')
-    assert.deepEqual(payload.value.features[0].repos[0].pulls.map(pull => pull.number), [7])
+    assert.equal(payload.value.workspaces[0].repos[0].host, 'gitee.com')
+    assert.equal(payload.value.workspaces[0].repos[0].ownerRepo, 'acme/taichu-info')
+    assert.deepEqual(payload.value.workspaces[0].repos[0].pulls.map(pull => pull.number), [7])
   })
 
   test('queries a self-hosted Gitee instance with its own token', { timeout: 60_000 }, async () => {
@@ -839,7 +856,7 @@ describe('gitee and settings', () => {
     assert.equal(JSON.parse(token.read()).ok, true)
     assert.equal(built.token('GITEE_TOKEN_GIT_CORP_EXAMPLE'), 'corp-token')
 
-    await call(built, 'workspace_create', { feature: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
 
     const seen: string[] = []
     const fetchImpl = async (url: string) => {
@@ -862,23 +879,23 @@ describe('gitee and settings', () => {
     )
     const payload = JSON.parse(pulls.read()) as {
       ok: boolean
-      value: { features: Array<{ repos: Array<{ host: string; pulls: Array<{ number: number }> }> }> }
+      value: { workspaces: Array<{ repos: Array<{ host: string; pulls: Array<{ number: number }> }> }> }
     }
     assert.equal(payload.ok, true)
     assert.equal(seen.length, 1)
     assert.match(seen[0], /^https:\/\/git\.corp\.example\/api\/v5\/repos\/team\/taichu-info\/pulls/u)
     assert.match(seen[0], /access_token=corp-token/u)
-    assert.equal(payload.value.features[0].repos[0].host, 'git.corp.example')
-    assert.deepEqual(payload.value.features[0].repos[0].pulls.map(pull => pull.number), [3])
+    assert.equal(payload.value.workspaces[0].repos[0].host, 'git.corp.example')
+    assert.deepEqual(payload.value.workspaces[0].repos[0].pulls.map(pull => pull.number), [3])
   })
 })
 
 
 describe('legacy migration', () => {
-  test('infers feature names from the branch, then the directory', () => {
-    assert.deepEqual(inferFeature('feat/dcu-mlu', 'taichu-infra', 'taichu-infra-dcu-mlu'), { feature: 'feat-dcu-mlu', inferred: 'branch' })
-    assert.deepEqual(inferFeature('wt/monitor', 'taichu-infra', 'taichu-infra-monitor'), { feature: 'feat-monitor', inferred: 'directory' })
-    assert.deepEqual(inferFeature('dev', 'taichu-studio', 'taichu-studio_test-quant-adapt'), { feature: 'feat-test-quant-adapt', inferred: 'directory' })
+  test('infers workspace names from the branch, then the directory', () => {
+    assert.deepEqual(inferFeature('feat/dcu-mlu', 'taichu-infra', 'taichu-infra-dcu-mlu'), { workspace: 'feat-dcu-mlu', inferred: 'branch' })
+    assert.deepEqual(inferFeature('wt/monitor', 'taichu-infra', 'taichu-infra-monitor'), { workspace: 'feat-monitor', inferred: 'directory' })
+    assert.deepEqual(inferFeature('dev', 'taichu-studio', 'taichu-studio_test-quant-adapt'), { workspace: 'feat-test-quant-adapt', inferred: 'directory' })
     assert.deepEqual(inferFeature('dev', 'taichu-studio', 'elsewhere'), { inferred: 'unknown' })
   })
 
@@ -893,7 +910,7 @@ describe('legacy migration', () => {
     const plan = await call(built, 'workspace_migrate', {}, root)
     assert.equal(plan.dryRun, true)
     assert.equal(plan.rows.length, 1)
-    assert.equal(plan.rows[0].feature, 'feat-monitor')
+    assert.equal(plan.rows[0].workspace, 'feat-monitor')
     assert.equal(plan.rows[0].to, join(await canonicalPath(root), 'feat-monitor', 'taichu-infra'))
     assert.equal(plan.rows[0].sessions.length, 1)
     await assert.doesNotReject(stat(legacy))
@@ -928,21 +945,21 @@ describe('legacy migration', () => {
 
     const grouped = await call(built, 'workspace_migrate', {
       dryRun: true,
-      groups: [{ feature: 'feat-monitor', paths: ['taichu-infra-wt-monitor'] }],
+      groups: [{ workspace: 'feat-monitor', paths: ['taichu-infra-wt-monitor'] }],
     }, root)
-    assert.equal(grouped.rows[0].feature, 'feat-monitor')
+    assert.equal(grouped.rows[0].workspace, 'feat-monitor')
     assert.equal(grouped.rows[0].inferred, 'group')
 
     await mkdir(join(root, 'feat-monitor', 'taichu-infra'), { recursive: true })
     const blocked = await call(built, 'workspace_migrate', {
       dryRun: true,
-      groups: [{ feature: 'feat-monitor', paths: ['taichu-infra-wt-monitor'] }],
+      groups: [{ workspace: 'feat-monitor', paths: ['taichu-infra-wt-monitor'] }],
     }, root)
     assert.equal(blocked.rows[0].skip, true)
     assert.match(blocked.rows[0].reason, /已存在/u)
   })
 
-  test('gathers different-branch worktrees into one feature', { timeout: 60_000 }, async () => {
+  test('gathers different-branch worktrees into one workspace', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     const repoA = await initRepo(join(root, 'taichu-infra'))
     const repoB = await initRepo(join(root, 'taichu-infra-api'))
@@ -952,11 +969,11 @@ describe('legacy migration', () => {
 
     const plan = await call(built, 'workspace_migrate', {
       dryRun: true,
-      feature: 'feat-monitor',
+      workspace: 'feat-monitor',
       paths: ['taichu-infra-monitor', 'taichu-infra-api-card'],
     }, root)
     assert.equal(plan.rows.length, 2)
-    assert.deepEqual(plan.rows.map((row: { feature: string }) => row.feature), ['feat-monitor', 'feat-monitor'])
+    assert.deepEqual(plan.rows.map((row: { workspace: string }) => row.workspace), ['feat-monitor', 'feat-monitor'])
     assert.deepEqual(plan.rows.map((row: { branch: string }) => row.branch), ['feat/monitor', 'feat/card-status'])
     assert.deepEqual(plan.rows.map((row: { inferred: string }) => row.inferred), ['argument', 'argument'])
   })
@@ -1000,11 +1017,11 @@ describe('removing worktrees directories', () => {
     await initRepo(join(root, 'taichu-info-api'))
     const built = install(root, {})
     await call(built, 'workspace_create', {
-      feature: 'feat-drop',
+      workspace: 'feat-drop',
       repos: [{ name: 'taichu-info' }, { name: 'taichu-info-api' }],
     }, root)
 
-    const result = await call(built, 'workspace_remove', { feature: 'feat-drop' }, root)
+    const result = await call(built, 'workspace_remove', { workspace: 'feat-drop' }, root)
     assert.equal(result.ok, true)
     assert.equal(result.keptDocs, true)
     assert.equal(result.deleted, false)
@@ -1019,27 +1036,27 @@ describe('removing worktrees directories', () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-drop', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-drop', repos: [{ name: 'taichu-info' }] }, root)
 
-    const result = await call(built, 'workspace_remove', { feature: 'feat-drop', mode: 'all' }, root)
+    const result = await call(built, 'workspace_remove', { workspace: 'feat-drop', mode: 'all' }, root)
     assert.equal(result.deleted, true)
     await assert.rejects(stat(join(root, 'feat-drop')))
     const listed = await call(built, 'workspace_list', {}, root)
-    assert.deepEqual(listed.features, [])
+    assert.deepEqual(listed.workspaces, [])
   })
 
   test('removes a clean worktree but keeps its branch and warns about unmerged commits', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-keep', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-keep', repos: [{ name: 'taichu-info' }] }, root)
 
     const worktree = join(root, 'feat-keep', 'taichu-info')
-    await writeFile(join(worktree, 'feature.txt'), 'done', 'utf8')
-    await run('git', ['add', 'feature.txt'], { cwd: worktree })
+    await writeFile(join(worktree, 'workspace.txt'), 'done', 'utf8')
+    await run('git', ['add', 'workspace.txt'], { cwd: worktree })
     await run('git', ['commit', '-qm', 'feat: work'], { cwd: worktree })
 
-    const result = await call(built, 'workspace_remove', { feature: 'feat-keep' }, root)
+    const result = await call(built, 'workspace_remove', { workspace: 'feat-keep' }, root)
     assert.equal(result.ok, true)
     await assert.rejects(stat(worktree))
     assert.ok(result.warnings.some((warning: string) => warning.includes('未合入')), JSON.stringify(result.warnings))
@@ -1051,17 +1068,17 @@ describe('removing worktrees directories', () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-drop', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-drop', repos: [{ name: 'taichu-info' }] }, root)
     await writeFile(join(root, 'feat-drop', 'taichu-info', 'dirty.txt'), 'x', 'utf8')
 
     await assert.rejects(
-      call(built, 'workspace_remove', { feature: 'feat-drop', mode: 'all' }, root),
+      call(built, 'workspace_remove', { workspace: 'feat-drop', mode: 'all' }, root),
       /未提交改动/u,
     )
     assert.equal((await stat(join(root, 'feat-drop', 'taichu-info'))).isDirectory(), true)
 
     const forced = await call(built, 'workspace_remove', {
-      feature: 'feat-drop',
+      workspace: 'feat-drop',
       mode: 'all',
       force: true,
     }, root)
@@ -1070,31 +1087,31 @@ describe('removing worktrees directories', () => {
   })
 })
 
-describe('adopting an occupied branch into a feature', () => {
-  test('moves the existing worktree under the feature directory', { timeout: 60_000 }, async () => {
+describe('adopting an occupied branch into a workspace', () => {
+  test('moves the existing worktree under the workspace directory', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     const repo = await initRepo(join(root, 'taichu-studio'))
     await run('git', ['branch', '-M', 'main'], { cwd: repo })
-    await run('git', ['worktree', 'add', '-b', 'feature/finetune-v2-master', join(root, 'taichu-studio-finetune'), 'HEAD'], { cwd: repo })
+    await run('git', ['worktree', 'add', '-b', 'workspace/finetune-v2-master', join(root, 'taichu-studio-finetune'), 'HEAD'], { cwd: repo })
     const built = install(root, {})
     const settings = normalizeConfig({})
 
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-finetune',
-      repos: [{ name: 'taichu-studio', branch: 'feature/finetune-v2-master' }],
+      workspace: 'feat-finetune',
+      repos: [{ name: 'taichu-studio', branch: 'workspace/finetune-v2-master' }],
     }, root)
     assert.equal(created.ok, false)
     assert.equal(created.repos[0].occupied, await canonicalPath(join(root, 'taichu-studio-finetune')))
 
     const adopted = fakeResponse()
     await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/adopt?sessionId=s1', {
-      feature: 'feat-finetune',
+      workspace: 'feat-finetune',
       path: created.repos[0].occupied,
       slot: 'taichu-studio',
     }), adopted.res)
     const payload = JSON.parse(adopted.read()) as { ok: boolean, value: { to: string, branch: string } }
     assert.equal(payload.ok, true, adopted.read().slice(0, 300))
-    assert.equal(payload.value.branch, 'feature/finetune-v2-master')
+    assert.equal(payload.value.branch, 'workspace/finetune-v2-master')
     const moved = await canonicalPath(join(root, 'feat-finetune', 'taichu-studio'))
     assert.equal(payload.value.to, moved)
     assert.equal((await stat(moved)).isDirectory(), true)
@@ -1108,12 +1125,12 @@ describe('taking over a worktree another Session uses', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
-      await call(built, 'workspace_create', { feature: 'feat-shared', repos: [{ name: 'taichu-info' }] }, root)
+      await call(built, 'workspace_create', { workspace: 'feat-shared', repos: [{ name: 'taichu-info' }] }, root)
       const worktree = await canonicalPath(join(root, 'feat-shared', 'taichu-info'))
-      const featureDir = await canonicalPath(join(root, 'feat-shared'))
+      const workspaceDir = await canonicalPath(join(root, 'feat-shared'))
       built.addSession('session-other', worktree)
       const settings = normalizeConfig({})
 
@@ -1130,7 +1147,7 @@ describe('taking over a worktree another Session uses', () => {
       await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: worktree }), refused.res)
       const refusal = JSON.parse(refused.read()) as { ok: boolean, error: string }
       assert.equal(refusal.ok, false)
-      assert.match(refusal.error, /正被 1 个会话使用/u)
+      assert.match(refusal.error, /正被 1 个会话绑定/u)
       assert.equal(await canonicalPath(built.sessionCwd('session-under-test') ?? ''), await canonicalPath(root))
 
       const takeover = fakeResponse()
@@ -1140,29 +1157,312 @@ describe('taking over a worktree another Session uses', () => {
       }), takeover.res)
       const payload = JSON.parse(takeover.read()) as { ok: boolean, value: { cwd: string } }
       assert.equal(payload.ok, true, takeover.read().slice(0, 300))
-      assert.equal(payload.value.cwd, featureDir)
-      assert.equal(built.sessionCwd('session-under-test'), featureDir)
+      assert.equal(payload.value.cwd, workspaceDir)
+      assert.equal(built.sessionCwd('session-under-test'), workspaceDir)
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+
+      // The ledger is the authority: the Session that owns it can be taken over,
+      // and the previous owner is released.
+      const blocked = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-other', { path: workspaceDir }), blocked.res)
+      const blockedPayload = JSON.parse(blocked.read()) as { ok: boolean, error: string }
+      assert.equal(blockedPayload.ok, false)
+      assert.match(blockedPayload.error, /正被 1 个会话绑定/u)
+      const transfer = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-other', {
+        path: workspaceDir,
+        takeover: true,
+      }), transfer.res)
+      assert.equal((JSON.parse(transfer.read()) as { ok: boolean }).ok, true, transfer.read().slice(0, 300))
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
+  })
+})
+
+describe('assigning a Workspace to a Session', () => {
+  test('lists live Sessions with titles and binds on behalf of one', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-assign-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {}, [{ id: 'session-other', cwd: root }])
+      await call(built, 'workspace_create', { workspace: 'feat-assign', repos: [{ name: 'taichu-info' }] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'feat-assign'))
+      const settings = normalizeConfig({})
+
+      const listed = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listed.res)
+      const sessions = (JSON.parse(listed.read()) as { value: { sessions: Array<{ id: string, title?: string }> } }).value.sessions
+      assert.ok(sessions.some(row => row.id === 'session-other'))
+      assert.equal(sessions.find(row => row.id === 'session-other')?.title, '会话标题：dcu-mlu 监控')
+
+      const assigned = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-other',
+        callerSessionId: 'session-under-test',
+      }), assigned.res)
+      const payload = JSON.parse(assigned.read()) as { ok: boolean, value: { cwd: string } }
+      assert.equal(payload.ok, true, assigned.read().slice(0, 300))
+      assert.equal(payload.value.cwd, workspaceDir)
+      assert.equal(built.sessionCwd('session-other'), workspaceDir)
+      assert.deepEqual((await listRemembered('session-other', root)).map(entry => entry.workspace), ['feat-assign'])
+
+      // Exclusivity applies to assignment too.
+      const blocked = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-under-test',
+        callerSessionId: 'session-under-test',
+      }), blocked.res)
+      assert.equal((JSON.parse(blocked.read()) as { ok: boolean }).ok, false)
+
+      const released = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/release', {
+        path: workspaceDir,
+        callerSessionId: 'session-under-test',
+      }), released.res)
+      assert.equal((JSON.parse(released.read()) as { ok: boolean }).ok, true, released.read().slice(0, 200))
+      assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+      assert.deepEqual(await listRemembered('session-other', root), [])
+
+      // A live Session whose cwd is inside a Workspace owns it even without a
+      // cache entry (for example right after a restart).
+      built.addSession('session-cwd', workspaceDir)
+      const listedCwd = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listedCwd.res)
+      const cwdRows = (JSON.parse(listedCwd.read()) as { value: { sessions: Array<{ id: string, workspaces?: string[] }> } }).value.sessions
+      assert.deepEqual(cwdRows.find(row => row.id === 'session-cwd')?.workspaces, [workspaceDir])
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('plugin-owned binding ledger', () => {
+  test('keeps ownership after the legacy cache is deleted', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-ledger-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {}, [{ id: 'session-other', cwd: root }])
+      await call(built, 'workspace_create', { workspace: 'feat-ledger', repos: [{ name: 'taichu-info' }] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'feat-ledger'))
+      const settings = normalizeConfig({})
+      const assigned = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-other',
+        callerSessionId: 'session-under-test',
+      }), assigned.res)
+      assert.equal((JSON.parse(assigned.read()) as { ok: boolean }).ok, true)
+      const ledger = JSON.parse(await readFile(join(cache, 'bindings.json'), 'utf8')) as {
+        projects: Record<string, { workspaces: Record<string, { owner: string }> }>
+      }
+      assert.equal(ledger.projects[await canonicalPath(root)]?.workspaces['feat-ledger']?.owner, 'session-other')
+
+      // The old cache is only a shortcut now: deleting it must not free the owner.
+      await rm(bindingsFile(), { force: true })
+      const listed = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('GET', '/workspace/settings-api/sessions?sessionId=session-under-test'), listed.res)
+      const rows = (JSON.parse(listed.read()) as { value: { sessions: Array<{ id: string, workspaces?: string[] }> } }).value.sessions
+      assert.deepEqual(rows.find(row => row.id === 'session-other')?.workspaces, [workspaceDir])
+
+      const refused = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-under-test', { path: workspaceDir }), refused.res)
+      assert.equal((JSON.parse(refused.read()) as { ok: boolean }).ok, false)
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('pending assignment to a closed Session', () => {
+  test('records the binding while that Session is closed', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-pending-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'workspace_create', { workspace: 'feat-pending', repos: [{ name: 'taichu-info' }] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'feat-pending'))
+      const settings = normalizeConfig({})
+      built.addClosedSession('session-closed')
+      const assigned = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/assign', {
+        path: workspaceDir,
+        sessionId: 'session-closed',
+        callerSessionId: 'session-under-test',
+      }), assigned.res)
+      const payload = JSON.parse(assigned.read()) as { ok: boolean, value: { pending?: boolean } }
+      assert.equal(payload.ok, true, assigned.read().slice(0, 300))
+      assert.equal(payload.value.pending, true)
+      const ledger = JSON.parse(await readFile(join(cache, 'bindings.json'), 'utf8')) as {
+        projects: Record<string, { workspaces: Record<string, { owner: string, pending?: boolean }> }>
+      }
+      const binding = ledger.projects[await canonicalPath(root)]?.workspaces['feat-pending']
+      assert.equal(binding?.owner, 'session-closed')
+      assert.equal(binding?.pending, true)
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('project root resolution', () => {
+  test('walks above a Workspace when the Session opened inside it', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'faq-token', repos: [] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'faq-token'))
+    built.addSession('session-inside', workspaceDir)
+    const resolved = await resolveRouteRoot(built.ctx, normalizeConfig({}), 'session-inside')
+    assert.equal(resolved, await canonicalPath(root))
+  })
+})
+
+describe('stale projection ownership', () => {
+  test('does not re-claim a released Workspace from a live Session projection', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'faq-token', repos: [] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'faq-token'))
+    // Explicit release with the Session back at the project root; the projection
+    // below then lags behind that release.
+    await built.ctx.workingDirectory.set({ session: { id: 'session-under-test', header: { cwd: root } } }, root)
+    built.setCwd(root)
+    await releaseInLedger(root, 'faq-token')
+    // The projection still points at the Workspace right after an explicit
+    // release; only closed Sessions may seed ownership from it.
+    const dir = join(process.env.DSH_HOME ?? '', 'storages', 'session_projcache', 'sessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'session-under-test.json'), JSON.stringify({
+      record: { rows: { workingDirectory: { ver: 1, seq: 1, val: workspaceDir }, title: { ver: 1, seq: 1, val: '在线 token 工厂报错排查' } } },
+    }), 'utf8')
+    invalidateSessionProjections()
+    let body = ''
+    const res = {
+      writeHead() {},
+      setHeader() {},
+      write(chunk: string) { body += chunk; return true },
+      end(chunk?: string) { if (typeof chunk === 'string') body += chunk },
+    }
+    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-under-test&legacy=0' }
+    await handlePanelRequest(built.ctx, normalizeConfig({ root }), req as never, res as never)
+    const value = (JSON.parse(body) as { value: { workspaces: Array<{ name: string, owner?: string }> } }).value
+    assert.equal(value.workspaces.find(row => row.name === 'faq-token')?.owner, undefined)
+  })
+})
+
+describe('occupancy source', () => {
+  test('a remembered shortcut alone does not occupy a Workspace', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-occupancy-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      const built = install(root, {})
+      await call(built, 'workspace_create', { workspace: 'faq-token', repos: [] }, root)
+      const workspaceDir = await canonicalPath(join(root, 'faq-token'))
+      await rememberWorktree('session-ghost', root, { path: workspaceDir, workspace: 'faq-token', slot: '', branch: '' })
+      const settings = normalizeConfig({})
+      const occupancy = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest(
+        'GET',
+        `/workspace/settings-api/occupancy?sessionId=session-under-test&path=${encodeURIComponent(workspaceDir)}`,
+      ), occupancy.res)
+      const rows = (JSON.parse(occupancy.read()) as { value: { sessions: Array<{ sessionId: string }> } }).value.sessions
+      assert.deepEqual(rows, [])
+
+      const bound = fakeResponse()
+      await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=session-under-test', { path: workspaceDir }), bound.res)
+      assert.equal((JSON.parse(bound.read()) as { ok: boolean }).ok, true, bound.read().slice(0, 300))
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('leaving a Workspace directory', () => {
+  test('moves the cwd back to the root but keeps ownership', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'faq-leave', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'faq-leave'))
+    const settings = normalizeConfig({})
+    // Ensure it is bound to this Session first.
+    const bound = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: workspaceDir }), bound.res)
+    assert.equal((JSON.parse(bound.read()) as { ok: boolean }).ok, true)
+    const ledgerBefore = JSON.parse(await readFile(join(SUITE_CACHE, 'bindings.json'), 'utf8')) as {
+      projects: Record<string, { workspaces: Record<string, { owner: string }> }>
+    }
+    const ownerBefore = ledgerBefore.projects[await canonicalPath(root)]?.workspaces['faq-leave']?.owner
+    assert.equal(ownerBefore, 'session-under-test')
+
+    const left = fakeResponse()
+    await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/leave?sessionId=s1', {}), left.res)
+    const payload = JSON.parse(left.read()) as { ok: boolean, value: { cwd: string } }
+    assert.equal(payload.ok, true, left.read().slice(0, 300))
+    assert.equal(await canonicalPath(payload.value.cwd), await canonicalPath(root))
+    const ledgerAfter = JSON.parse(await readFile(join(SUITE_CACHE, 'bindings.json'), 'utf8')) as {
+      projects: Record<string, { workspaces: Record<string, { owner: string }> }>
+    }
+    assert.equal(ledgerAfter.projects[await canonicalPath(root)]?.workspaces['faq-leave']?.owner, 'session-under-test')
+  })
+})
+
+describe('panel change stream', () => {
+  test('pushes a change to the connected panel without polling', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const settings = normalizeConfig({ root })
+    let body = ''
+    let closeHandler: (() => void) | undefined
+    const res = {
+      writeHead() {},
+      setHeader() {},
+      write(chunk: string) { body += chunk; return true },
+      end() {},
+    }
+    const req = {
+      method: 'GET',
+      url: `/workspace/api/events?sessionId=session-under-test`,
+      on(name: string, handler: () => void) { if (name === 'close') closeHandler = handler },
+    }
+    const handled = await handlePanelRequest(built.ctx, settings, req as never, res as never)
+    assert.equal(handled, true)
+    publishWorkbenchChange({ kind: 'panel', root })
+    assert.match(body, /data: \{"kind":"panel"\}/u)
+    assert.match(body, /retry: 3000/u)
+    closeHandler?.()
   })
 })
 
 describe('releasing a branch from the main checkout', () => {
   /**
-   * Repository whose main checkout sits on a feature branch.
+   * Repository whose main checkout sits on a workspace branch.
    * @param root - project root.
-   * @returns the repository path and the feature branch name.
+   * @returns the repository path and the workspace branch name.
    */
   async function repoOnFeatureBranch(root: string): Promise<{ repo: string, branch: string }> {
     const repo = await initRepo(join(root, 'taichu-studio'))
     await run('git', ['branch', '-M', 'main'], { cwd: repo })
-    await run('git', ['checkout', '-qb', 'feature/finetune-v2-master'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'workspace/finetune-v2-master'], { cwd: repo })
     await writeFile(join(repo, 'work.txt'), 'x', 'utf8')
     await run('git', ['add', '.'], { cwd: repo })
-    await run('git', ['commit', '-qm', 'feature work'], { cwd: repo })
-    return { repo, branch: 'feature/finetune-v2-master' }
+    await run('git', ['commit', '-qm', 'workspace work'], { cwd: repo })
+    return { repo, branch: 'workspace/finetune-v2-master' }
   }
 
   test('refuses the branch while the main checkout holds it', { timeout: 60_000 }, async () => {
@@ -1170,7 +1470,7 @@ describe('releasing a branch from the main checkout', () => {
     const { branch } = await repoOnFeatureBranch(root)
     const built = install(root, {})
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-reuse',
+      workspace: 'feat-reuse',
       repos: [{ name: 'taichu-studio', branch }],
     }, root)
     assert.equal(created.ok, false)
@@ -1182,7 +1482,7 @@ describe('releasing a branch from the main checkout', () => {
     const { repo, branch } = await repoOnFeatureBranch(root)
     const built = install(root, {})
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-reuse',
+      workspace: 'feat-reuse',
       repos: [{ name: 'taichu-studio', branch, release: true }],
     }, root)
     assert.equal(created.ok, true, JSON.stringify(created.repos))
@@ -1203,25 +1503,386 @@ describe('releasing a branch from the main checkout', () => {
     await writeFile(join(repo, 'dirty.txt'), 'x', 'utf8')
     const built = install(root, {})
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-reuse',
+      workspace: 'feat-reuse',
       repos: [{ name: 'taichu-studio', branch, release: true }],
     }, root)
     assert.equal(created.ok, false)
     assert.match(created.repos[0].error, /未提交改动/u)
   })
 
-  test('release never steals a branch from another feature worktree', { timeout: 60_000 }, async () => {
+  test('release never steals a branch from another workspace worktree', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     const repo = await initRepo(join(root, 'taichu-studio'))
     await run('git', ['branch', '-M', 'main'], { cwd: repo })
-    await run('git', ['worktree', 'add', '-b', 'feature/shared', join(root, 'taichu-studio-shared'), 'HEAD'], { cwd: repo })
+    await run('git', ['worktree', 'add', '-b', 'workspace/shared', join(root, 'taichu-studio-shared'), 'HEAD'], { cwd: repo })
     const built = install(root, {})
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-two',
-      repos: [{ name: 'taichu-studio', branch: 'feature/shared', release: true }],
+      workspace: 'feat-two',
+      repos: [{ name: 'taichu-studio', branch: 'workspace/shared', release: true }],
     }, root)
     assert.equal(created.ok, false)
     assert.match(created.repos[0].error, /另一个工作树/u)
+  })
+})
+
+describe('legacy cache field', () => {
+  test('still reads entries that stored the field as feature', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-a'))
+    const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-legacy-'))
+    temporary.push(cache)
+    process.env.DSH_WORKBENCH_HOME = cache
+    try {
+      await writeFile(bindingsFile(), JSON.stringify({
+        version: 1,
+        sessions: {
+          s1: {
+            projectRoot: root,
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            entries: [{ path: workspaceDir, feature: 'feat-a', slot: '', branch: '', lastUsedAt: '' }],
+          },
+        },
+      }, null, 2), 'utf8')
+      assert.deepEqual((await listRemembered('s1', root)).map(entry => entry.workspace), ['feat-a'])
+    } finally {
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
+    }
+  })
+})
+
+describe('docs-only Workspace', () => {
+  test('creates without repositories and accepts them later', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const created = await call(built, 'workspace_create', { workspace: 'feat-investigate' }, root)
+    assert.equal(created.ok, true, JSON.stringify(created).slice(0, 300))
+    assert.deepEqual(created.repos, [])
+    assert.equal(await stat(join(root, 'feat-investigate', 'WORKSPACE.md')).then(() => true), true)
+    assert.equal(await stat(join(root, 'feat-investigate', 'docs', 'prd.md')).then(() => true), true)
+
+    const listed = await call(built, 'workspace_list', {}, root)
+    const workspace = listed.workspaces.find((row: { name: string }) => row.name === 'feat-investigate')
+    assert.deepEqual(workspace.repos, [])
+
+    // Development starts later: the same Workspace gains its first worktree.
+    const added = await call(built, 'workspace_create', {
+      workspace: 'feat-investigate',
+      repos: [{ name: 'taichu-info' }],
+    }, root)
+    assert.equal(added.ok, true, JSON.stringify(added).slice(0, 300))
+    assert.equal(added.repos.length, 1)
+    assert.ok(['created', 'attached', 'exists'].includes(added.repos[0].status), added.repos[0].status)
+    assert.equal(await stat(join(root, 'feat-investigate', 'taichu-info', '.git')).then(() => true), true)
+  })
+})
+
+describe('reference repositories and integration branch', () => {
+  test('attaches a detached reference, computes release state, and never creates a branch', { timeout: 90_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'dev'], { cwd: repo })
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    // A local "remote" so fetch/status have real origin branches.
+    await run('git', ['remote', 'add', 'origin', repo], { cwd: repo })
+    await run('git', ['push', '-q', 'origin', 'main', 'dev'], { cwd: repo })
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-refs', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = join(root, 'feat-refs')
+    const featureBranch = 'feat/refs'
+    // Give the feature branch real work so it is genuinely ahead of dev.
+    await writeFile(join(workspaceDir, 'taichu-info', 'feature.txt'), 'x', 'utf8')
+    await run('git', ['add', '.'], { cwd: join(workspaceDir, 'taichu-info') })
+    await run('git', ['commit', '-qm', 'feature work'], { cwd: join(workspaceDir, 'taichu-info') })
+    const branchesBefore = (await run('git', ['branch', '--format=%(refname:short)'], { cwd: repo })).stdout.trim().split('\n').sort()
+
+    const added = await call(built, 'workspace_configure', {
+      action: 'add-reference',
+      workspace: 'feat-refs',
+      name: 'taichu-info-docs',
+      source: repo,
+      branch: 'dev',
+    }, root)
+    assert.equal(added.ok, true, JSON.stringify(added).slice(0, 400))
+    assert.equal(added.reference.status, 'added')
+    assert.equal(added.reference.ref, 'origin/dev')
+    const referenceDir = join(workspaceDir, 'refs', 'taichu-info-docs')
+    assert.equal(await stat(referenceDir).then(() => true), true)
+    const headBranch = (await run('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: referenceDir }).catch(() => ({ stdout: '' }))).stdout.trim()
+    assert.equal(headBranch, '', 'reference worktree must be detached')
+    // No local branch was created by adding the reference.
+    const branchesAfter = (await run('git', ['branch', '--format=%(refname:short)'], { cwd: repo })).stdout.trim().split('\n').sort()
+    assert.deepEqual(branchesAfter, branchesBefore)
+
+    // dev does not contain the feature yet.
+    const listed = await call(built, 'workspace_list', { workspace: 'feat-refs' }, root)
+    const workspaceRow = listed.workspaces.find((row: { name: string }) => row.name === 'feat-refs')
+    assert.equal(workspaceRow.references.length, 1)
+    assert.equal(workspaceRow.references[0].slot, 'taichu-info-docs')
+
+    const pending = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: 'dev',
+    }, root)
+    assert.equal(pending.release.state, 'pending', JSON.stringify(pending))
+
+    // Merge the feature into dev and push, then the status becomes merged.
+    await run('git', ['checkout', '-q', 'dev'], { cwd: repo })
+    await run('git', ['merge', '-q', '--no-ff', featureBranch, '-m', 'merge feature'], { cwd: repo })
+    await run('git', ['push', '-q', 'origin', 'dev'], { cwd: repo })
+    const merged = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: 'dev',
+    }, root)
+    assert.equal(merged.release.state, 'merged')
+
+    const same = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: featureBranch,
+    }, root)
+    assert.equal(same.release.state, 'same')
+
+    const missing = await call(built, 'workspace_configure', {
+      action: 'set-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+      branch: 'does-not-exist',
+    }, root)
+    assert.equal(missing.release.state, 'missing')
+
+    const direct = await call(built, 'workspace_configure', {
+      action: 'clear-integration',
+      workspace: 'feat-refs',
+      slot: 'taichu-info',
+    }, root)
+    assert.equal(direct.release.state, 'direct')
+
+    const removed = await call(built, 'workspace_configure', {
+      action: 'remove-reference',
+      workspace: 'feat-refs',
+      slot: 'taichu-info-docs',
+    }, root)
+    assert.equal(removed.ok, true)
+    await assert.rejects(stat(referenceDir))
+  })
+})
+
+describe('creating with references and an integration branch', () => {
+  test('records both from the create call', { timeout: 90_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'dev'], { cwd: repo })
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    await run('git', ['remote', 'add', 'origin', repo], { cwd: repo })
+    await run('git', ['push', '-q', 'origin', 'main', 'dev'], { cwd: repo })
+    const built = install(root, {})
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-create-refs',
+      repos: [{ name: 'taichu-info', integrationBranch: 'dev' }],
+      refs: [{ name: 'taichu-info-ref', source: repo, branch: 'dev' }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created).slice(0, 500))
+    assert.equal(created.references.length, 1)
+    assert.equal(created.references[0].slot, 'taichu-info-ref')
+    assert.equal(created.references[0].ref, 'origin/dev')
+    // Real feature work makes it genuinely ahead of dev.
+    const worktree = join(root, 'feat-create-refs', 'taichu-info')
+    await writeFile(join(worktree, 'feature.txt'), 'x', 'utf8')
+    await run('git', ['add', '.'], { cwd: worktree })
+    await run('git', ['commit', '-qm', 'feature work'], { cwd: worktree })
+    const listed = await call(built, 'workspace_list', { workspace: 'feat-create-refs' }, root)
+    const workspace = listed.workspaces.find((row: { name: string }) => row.name === 'feat-create-refs')
+    assert.equal(workspace.references.length, 1)
+    assert.equal(workspace.repos[0].integrationBranch, 'dev')
+    assert.equal(workspace.repos[0].release.state, 'pending')
+  })
+})
+
+describe('pull request retry behaviour', () => {
+  const repository = { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' }
+  const pull = {
+    number: 7,
+    title: 'fix',
+    state: 'open',
+    head: { ref: 'feat/x' },
+    base: { ref: 'master' },
+    html_url: 'https://gitee.com/acme/taichu-info/pulls/7',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+
+  test('retries once after a gateway error', { timeout: 20_000 }, async () => {
+    let calls = 0
+    const result = await listBranchPulls({
+      repository: { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' },
+      branch: 'feat/x',
+      token: 't',
+      fetchImpl: async () => {
+        calls += 1
+        if (calls === 1) return { ok: false, status: 502, json: async () => ({}) }
+        return { ok: true, status: 200, json: async () => [pull] }
+      },
+    })
+    assert.equal(calls, 2)
+    assert.equal(result.pulls.length, 1)
+    assert.equal(result.pulls[0]?.number, 7)
+    assert.equal(result.pulls[0]?.base, 'master')
+  })
+
+  test('reports rate limiting with a readable message', { timeout: 20_000 }, async () => {
+    const result = await listBranchPulls({
+      repository: { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' },
+      branch: 'feat/x',
+      token: 't',
+      fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({}) }),
+    })
+    assert.match(result.error ?? '', /限流/u)
+    assert.equal(result.pulls.length, 0)
+  })
+})
+
+describe('branch history and working-tree changes', () => {
+  test('lists commits and the staged, unstaged, and untracked groups', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await writeFile(join(repo, 'base.txt'), 'base\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'base commit'], { cwd: repo })
+    const settings = normalizeConfig({})
+
+    await writeFile(join(repo, 'staged.txt'), 'staged\n', 'utf8')
+    await run('git', ['add', 'staged.txt'], { cwd: repo })
+    await writeFile(join(repo, 'base.txt'), 'changed\n', 'utf8')
+    await writeFile(join(repo, 'untracked.txt'), 'hello\nworld\n', 'utf8')
+
+    const page = await listHistory(repo, settings, {})
+    assert.equal(page.branch, 'main')
+    assert.ok(page.commits.length >= 1)
+    assert.equal(page.commits[0]?.subject, 'base commit')
+    assert.ok(page.commits[0]?.author !== '')
+    const byGroup = (group: string): string[] => page.changes.filter(file => file.group === group).map(file => file.path).sort()
+    assert.deepEqual(byGroup('staged'), ['staged.txt'])
+    assert.deepEqual(byGroup('unstaged'), ['base.txt'])
+    assert.deepEqual(byGroup('untracked'), ['untracked.txt'])
+
+    const files = await commitFiles(repo, settings, page.commits[0]!.sha)
+    assert.deepEqual(files.map(file => file.path), ['base.txt'])
+    const filePatch = await commitPatch(repo, settings, page.commits[0]!.sha, undefined, 'base.txt')
+    assert.match(filePatch.patch, /\+base/u)
+    // The patch starts at the file diff, without a commit/author header.
+    assert.match(filePatch.patch, /^diff --git/u)
+    assert.doesNotMatch(filePatch.patch, /^commit /mu)
+    assert.doesNotMatch(filePatch.patch, /^Author: /mu)
+
+    const staged = await worktreePatch(repo, settings, 'staged', 'staged.txt')
+    assert.match(staged.patch, /\+staged/u)
+    const unstaged = await worktreePatch(repo, settings, 'unstaged', 'base.txt')
+    assert.match(unstaged.patch, /-base/u)
+    const untracked = await worktreePatch(repo, settings, 'untracked', 'untracked.txt')
+    assert.match(untracked.patch, /new file mode/u)
+    assert.match(untracked.patch, /\+hello/u)
+  })
+})
+
+describe('local PR diff', () => {
+  test('lists files between the PR target and source branches from local refs', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await writeFile(join(repo, 'app.ts'), 'export const a = 1\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'base'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'feat/pr'], { cwd: repo })
+    await writeFile(join(repo, 'app.ts'), 'export const a = 2\n', 'utf8')
+    await writeFile(join(repo, 'new.txt'), 'hello\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'feature'], { cwd: repo })
+    const settings = normalizeConfig({})
+
+    const summary = await listPrFiles(repo, settings, repo, 'taichu-info', 'main', 'feat/pr')
+    assert.equal(summary.baseRef, 'main')
+    assert.equal(summary.headRef, 'feat/pr')
+    assert.deepEqual(summary.files.map(file => file.path), ['app.ts', 'new.txt'])
+    assert.deepEqual(summary.files.map(file => [file.added, file.deleted]), [[1, 1], [1, 0]])
+
+    const patch = await prFilePatch(repo, settings, summary.baseRef, summary.headRef, 'app.ts')
+    assert.match(patch.patch, /-export const a = 1/u)
+    assert.match(patch.patch, /\+export const a = 2/u)
+
+    // A missing explicit target is an error rather than a silent wrong baseline.
+    await assert.rejects(
+      listPrFiles(repo, settings, repo, 'taichu-info', 'does-not-exist', 'feat/pr'),
+      /本地没有目标分支/u,
+    )
+    await assert.rejects(
+      listPrFiles(repo, settings, repo, 'taichu-info', 'main', 'missing-branch'),
+      /本地没有源分支/u,
+    )
+    // Without any PR metadata the configured integration branch supplies the base.
+    const fallback = await listPrFiles(repo, settings, repo, 'taichu-info', '', 'feat/pr')
+    assert.equal(fallback.baseRef, 'main')
+
+    // A merged PR loses its three-dot range; the merge commit restores the files.
+    await run('git', ['checkout', '-q', 'main'], { cwd: repo })
+    await run('git', ['merge', '-q', '--no-ff', 'feat/pr', '-m', 'Merge PR #7'], { cwd: repo })
+    const merged = await listPrFiles(repo, settings, repo, 'taichu-info', 'main', 'feat/pr', undefined, { state: 'merged', number: 7 })
+    assert.deepEqual(merged.files.map(file => file.path), ['app.ts', 'new.txt'])
+    assert.match(merged.note ?? '', /已合入/u)
+  })
+})
+
+describe('pull query scope', () => {
+  test('session scope only queries the bound Workspace', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repoA = await initRepo(join(root, 'taichu-info'))
+    const repoB = await initRepo(join(root, 'taichu-web'))
+    await run('git', ['remote', 'add', 'origin', 'git@gitee.com:acme/taichu-info.git'], { cwd: repoA })
+    await run('git', ['remote', 'add', 'origin', 'git@gitee.com:acme/taichu-web.git'], { cwd: repoB })
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-b', repos: [{ name: 'taichu-web' }] }, root)
+    await storeToken(built.ctx, 'gitee.com', 'gitee_test', ['gitee.com'], ['github.com'])
+
+    let calls = 0
+    const fetchImpl = async () => {
+      calls += 1
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [{ number: 1, title: 'pr', state: 'open', head: { ref: 'feat/a' }, html_url: '', updated_at: '' }]
+        },
+      }
+    }
+    const scoped = await collectPulls(built.ctx, normalizeConfig({}), {
+      root,
+      refresh: true,
+      fetchImpl: fetchImpl as never,
+      scope: 'session',
+      onlyFeature: 'feat-a',
+    })
+    assert.deepEqual(scoped.workspaces.map(workspace => workspace.workspace), ['feat-a'])
+    assert.equal(calls, 1)
+
+    const project = await collectPulls(built.ctx, normalizeConfig({}), {
+      root,
+      refresh: true,
+      fetchImpl: fetchImpl as never,
+      scope: 'project',
+    })
+    assert.deepEqual(project.workspaces.map(workspace => workspace.workspace).sort(), ['feat-a', 'feat-b'])
+    assert.equal(calls, 3)
   })
 })
 
@@ -1230,13 +1891,13 @@ describe('bindings cache migration', () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
 
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-migrate-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
-      const featureDir = await canonicalPath(join(root, 'feat-a'))
+      const workspaceDir = await canonicalPath(join(root, 'feat-a'))
       const legacy = {
         version: 1,
         sessions: {
@@ -1244,15 +1905,15 @@ describe('bindings cache migration', () => {
             projectRoot: root,
             updatedAt: '2026-01-01T00:00:00.000Z',
             entries: [
-              { path: join(featureDir, 'taichu-info'), feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a', lastUsedAt: '2026-01-02T00:00:00.000Z' },
-              { path: featureDir, feature: 'feat-a', slot: '', branch: '', lastUsedAt: '2026-01-01T00:00:00.000Z' },
-              { path: join(root, 'feat-gone'), feature: 'feat-gone', slot: '', branch: '', lastUsedAt: '2025-01-01T00:00:00.000Z' },
+              { path: join(workspaceDir, 'taichu-info'), workspace: 'feat-a', slot: 'taichu-info', branch: 'feat/a', lastUsedAt: '2026-01-02T00:00:00.000Z' },
+              { path: workspaceDir, workspace: 'feat-a', slot: '', branch: '', lastUsedAt: '2026-01-01T00:00:00.000Z' },
+              { path: join(root, 'feat-gone'), workspace: 'feat-gone', slot: '', branch: '', lastUsedAt: '2025-01-01T00:00:00.000Z' },
             ],
           },
           'session-stale': {
             projectRoot: '/tmp/does-not-exist-feature-workbench',
             updatedAt: '2026-01-01T00:00:00.000Z',
-            entries: [{ path: '/tmp/does-not-exist-feature-workbench/feat-x', feature: 'feat-x', slot: '', branch: '', lastUsedAt: '' }],
+            entries: [{ path: '/tmp/does-not-exist-feature-workbench/feat-x', workspace: 'feat-x', slot: '', branch: '', lastUsedAt: '' }],
           },
         },
       }
@@ -1263,10 +1924,10 @@ describe('bindings cache migration', () => {
       assert.ok(stats.dropped >= 2)
 
       const entries = await listRemembered('session-live', root)
-      assert.deepEqual(entries.map(entry => [entry.feature, entry.slot, entry.path]), [['feat-a', '', featureDir]])
+      assert.deepEqual(entries.map(entry => [entry.workspace, entry.slot, entry.path]), [['feat-a', '', workspaceDir]])
       assert.deepEqual(await listRemembered('session-stale', root), [])
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })
@@ -1339,7 +2000,7 @@ describe('github pull requests', () => {
     await run('git', ['remote', 'add', 'origin', 'git@github.com:acme/taichu-web.git'], { cwd: repo })
     await run('git', ['branch', '-M', 'main'], { cwd: repo })
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-gh', repos: [{ name: 'taichu-web' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-gh', repos: [{ name: 'taichu-web' }] }, root)
     await storeToken(built.ctx, 'github.com', 'ghp_test', ['gitee.com'], ['github.com'])
 
     const fetchImpl = async () => ({
@@ -1362,7 +2023,7 @@ describe('github pull requests', () => {
       refresh: true,
       fetchImpl: fetchImpl as never,
     })
-    const row = pulls.features.flatMap(feature => feature.repos).find(entry => entry.repo === 'taichu-web')
+    const row = pulls.workspaces.flatMap(workspace => workspace.repos).find(entry => entry.repo === 'taichu-web')
     assert.ok(row !== undefined)
     assert.equal(row.host, 'github.com')
     assert.deepEqual(row.pulls.map(pull => pull.number), [9])
@@ -1449,28 +2110,28 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
-      await call(built, 'workspace_create', { feature: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
+      await call(built, 'workspace_create', { workspace: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
       const worktree = join(root, 'feat-a', 'taichu-info')
-      await rememberWorktree('s1', root, { path: worktree, feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
-      await rememberWorktree('s1', root, { path: worktree, feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
+      await rememberWorktree('s1', root, { path: worktree, workspace: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
+      await rememberWorktree('s1', root, { path: worktree, workspace: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
       const list = await listRemembered('s1', root)
       assert.equal(list.length, 1)
       assert.equal(list[0].valid, true)
-      // Binding is feature-level: the entry points at the Worktrees directory.
+      // Binding is workspace-level: the entry points at the Worktrees directory.
       assert.equal(list[0].path, await canonicalPath(join(root, 'feat-a')))
       assert.equal(list[0].slot, '')
 
       await rm(join(root, 'feat-a'), { recursive: true, force: true })
       assert.deepEqual(await listRemembered('s1', root), [])
 
-      await rememberWorktree('s1', root, { path: worktree, feature: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
+      await rememberWorktree('s1', root, { path: worktree, workspace: 'feat-a', slot: 'taichu-info', branch: 'feat/a' })
       await forgetWorktree('s1', await canonicalPath(join(root, 'feat-a')))
       assert.deepEqual(await listRemembered('s1', root), [])
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1479,26 +2140,26 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       for (let index = 0; index < MAX_REMEMBERED + 3; index += 1) {
         await call(built, 'workspace_create', {
-          feature: `feat-${index}`,
+          workspace: `feat-${index}`,
           repos: [{ name: 'taichu-info', branch: `feat/x${index}` }],
         }, root)
         await rememberWorktree('s1', root, {
           path: join(root, `feat-${index}`, 'taichu-info'),
-          feature: `feat-${index}`,
+          workspace: `feat-${index}`,
           slot: 'taichu-info',
           branch: `feat/x${index}`,
         })
       }
       const list = await listRemembered('s1', root)
       assert.equal(list.length, MAX_REMEMBERED)
-      assert.equal(list[0].feature, `feat-${MAX_REMEMBERED + 2}`)
+      assert.equal(list[0].workspace, `feat-${MAX_REMEMBERED + 2}`)
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1507,13 +2168,13 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
-      for (const feature of ['feat-a', 'feat-b']) {
+      for (const workspace of ['feat-a', 'feat-b']) {
         await call(built, 'workspace_create', {
-          feature,
-          repos: [{ name: 'taichu-info', branch: `feat/${feature.slice(5)}` }],
+          workspace,
+          repos: [{ name: 'taichu-info', branch: `feat/${workspace.slice(5)}` }],
         }, root)
       }
       const first = await canonicalPath(join(root, 'feat-a', 'taichu-info'))
@@ -1546,7 +2207,7 @@ describe('session bindings cache', () => {
       const afterForget = JSON.parse(forgotten.read()) as { value: { entries: Array<{ path: string }> } }
       assert.deepEqual(afterForget.value.entries.map(entry => entry.path), [secondFeature])
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1555,29 +2216,30 @@ describe('session bindings cache', () => {
     await initRepo(join(root, 'taichu-info'))
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
-      await call(built, 'workspace_create', { feature: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
+      await call(built, 'workspace_create', { workspace: 'feat-x', repos: [{ name: 'taichu-info' }] }, root)
       const worktree = await canonicalPath(join(root, 'feat-x', 'taichu-info'))
       built.addSession('session-other', worktree)
 
       await assert.rejects(
-        call(built, 'workspace_worktree_remove', { feature: 'feat-x', repo: 'taichu-info' }, root),
+        call(built, 'workspace_worktree_remove', { workspace: 'feat-x', repo: 'taichu-info' }, root),
         /还有 1 个会话/u,
       )
       assert.equal((await stat(worktree)).isDirectory(), true)
 
       const forced = await call(built, 'workspace_worktree_remove', {
-        feature: 'feat-x',
+        workspace: 'feat-x',
         repo: 'taichu-info',
         force: true,
       }, root)
       assert.equal(forced.removed, true)
       await assert.rejects(stat(worktree))
       assert.equal(built.sessionCwd('session-other'), await canonicalPath(root))
+
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 
@@ -1587,69 +2249,69 @@ describe('session bindings cache', () => {
     await run('git', ['worktree', 'add', '-b', 'feat/monitor', join(root, 'taichu-infra-monitor'), 'HEAD'], { cwd: repo })
     const cache = await mkdtemp(join(tmpdir(), 'feature-workbench-cache-'))
     temporary.push(cache)
-    process.env.DSH_FEATURE_WORKBENCH_HOME = cache
+    process.env.DSH_WORKBENCH_HOME = cache
     try {
       const built = install(root, {})
       const legacy = await canonicalPath(join(root, 'taichu-infra-monitor'))
-      await rememberWorktree('s1', root, { path: legacy, feature: 'feat-old', slot: 'taichu-infra', branch: 'feat/monitor' })
+      await rememberWorktree('s1', root, { path: legacy, workspace: 'feat-old', slot: 'taichu-infra', branch: 'feat/monitor' })
       await call(built, 'workspace_migrate', {
         dryRun: false,
-        feature: 'feat-monitor',
+        workspace: 'feat-monitor',
         paths: ['taichu-infra-monitor'],
       }, root)
       const list = await listRemembered('s1', root)
       assert.equal(list.length, 1)
       assert.equal(list[0].path, await canonicalPath(join(root, 'feat-monitor')))
-      assert.equal(list[0].feature, 'feat-monitor')
+      assert.equal(list[0].workspace, 'feat-monitor')
       assert.equal(list[0].slot, '')
     } finally {
-      process.env.DSH_FEATURE_WORKBENCH_HOME = SUITE_CACHE
+      process.env.DSH_WORKBENCH_HOME = SUITE_CACHE
     }
   })
 })
 
 describe('session workspace', () => {
-  test('binds the session to the feature its working directory is in', { timeout: 60_000 }, async () => {
+  test('binds the session to the workspace its working directory is in', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
-    await call(built, 'workspace_create', { feature: 'feat-demo', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-demo', repos: [{ name: 'taichu-info' }] }, root)
     built.setCwd(join(root, 'feat-demo', 'taichu-info'))
 
     const route = built.routes.find(candidate => candidate.path === '/workspace/api')
     assert.ok(route !== undefined)
     const res = fakeResponse()
     await route.handler(
-      { method: 'GET', url: '/workspace/api/features?sessionId=s1' } as IncomingMessage,
+      { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1' } as IncomingMessage,
       res.res,
     )
     const snapshot = JSON.parse(res.read()) as {
       ok: boolean
       value: {
-        boundFeature: string
+        boundWorkspace: string
         boundRepo: string
         sessionLabel?: string
         sessionTitles?: Record<string, string>
-        features: Array<{ name: string, sessions?: string[], repos: Array<{ name: string, sessions?: string[] }> }>
+        workspaces: Array<{ name: string, sessions?: string[], repos: Array<{ name: string, sessions?: string[] }> }>
       }
     }
     assert.equal(snapshot.ok, true)
-    assert.equal(snapshot.value.boundFeature, 'feat-demo')
+    assert.equal(snapshot.value.boundWorkspace, 'feat-demo')
     assert.equal(snapshot.value.boundRepo, 'taichu-info')
     assert.equal(snapshot.value.sessionLabel, '会话标题：dcu-mlu 监控')
     assert.equal(snapshot.value.sessionTitles?.['session-under-test'], '会话标题：dcu-mlu 监控')
-    assert.deepEqual(snapshot.value.features[0]?.sessions, ['session-under-test'])
-    assert.deepEqual(snapshot.value.features[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
+    assert.deepEqual(snapshot.value.workspaces[0]?.sessions, ['session-under-test'])
+    assert.deepEqual(snapshot.value.workspaces[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
 
     const scoped = await call(built, 'workspace_list', { scope: 'session' }, root)
-    assert.deepEqual(scoped.features.map((feature: { name: string }) => feature.name), ['feat-demo'])
+    assert.deepEqual(scoped.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-demo'])
 
     const doc = await call(built, 'workspace_docs_write', {
       kind: 'note',
       title: '会话内默认需求',
-      content: '不传 feature 也能写到本会话工作区。',
+      content: '不传 workspace 也能写到本会话工作区。',
     }, root)
-    assert.equal(doc.feature, 'feat-demo')
+    assert.equal(doc.workspace, 'feat-demo')
     assert.match(doc.relativePath, /^docs\/notes\//u)
   })
 
@@ -1660,7 +2322,7 @@ describe('session workspace', () => {
     const built = install(root, {})
 
     const created = await call(built, 'workspace_create', {
-      feature: 'feat-cloned',
+      workspace: 'feat-cloned',
       repos: [{ source: `file://${upstream}` }],
     }, root)
     assert.equal(created.ok, true)
@@ -1699,7 +2361,7 @@ describe('session workspace', () => {
       settings,
       {},
       fakeRequest('POST', '/workspace/settings-api/create?sessionId=s1', {
-        feature: 'feat-ui',
+        workspace: 'feat-ui',
         repos: [{ name: 'taichu-info', source: join(root, 'taichu-info') }, { name: 'taichu-info-api', source: join(root, 'taichu-info-api') }],
         enter: true,
       }),
@@ -1707,10 +2369,10 @@ describe('session workspace', () => {
     )
     const payload = JSON.parse(created.read()) as {
       ok: boolean
-      value: { feature: string; repos: Array<{ status: string; name: string }>; entered: string }
+      value: { workspace: string; repos: Array<{ status: string; name: string }>; entered: string }
     }
     assert.equal(payload.ok, true, created.read().slice(0, 200))
-    assert.equal(payload.value.feature, 'feat-ui')
+    assert.equal(payload.value.workspace, 'feat-ui')
     assert.deepEqual(payload.value.repos.map(repo => repo.status), ['created', 'created'])
     const firstWorktree = await canonicalPath(join(root, 'feat-ui', 'taichu-info'))
     assert.equal(payload.value.entered, firstWorktree)
@@ -1724,16 +2386,16 @@ describe('session workspace', () => {
       fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: join(root, 'feat-ui') }),
       bound.res,
     )
-    const boundPayload = JSON.parse(bound.read()) as { ok: boolean; value: { cwd: string; boundFeature: string; previousFeature: string } }
+    const boundPayload = JSON.parse(bound.read()) as { ok: boolean; value: { cwd: string; boundWorkspace: string; previousFeature: string } }
     assert.equal(boundPayload.ok, true, bound.read().slice(0, 200))
-    assert.equal(boundPayload.value.boundFeature, 'feat-ui')
+    assert.equal(boundPayload.value.boundWorkspace, 'feat-ui')
     assert.equal(boundPayload.value.previousFeature, 'feat-ui')
     assert.equal(built.cwd(), await canonicalPath(join(root, 'feat-ui')))
 
     // A Session has exactly one binding: binding another worktree replaces the
     // current cwd, it never accumulates a second binding.
     await call(built, 'workspace_create', {
-      feature: 'feat-other',
+      workspace: 'feat-other',
       repos: [{ name: 'taichu-info', branch: 'feat/other' }],
     }, root)
     const rebound = fakeResponse()
@@ -1744,9 +2406,9 @@ describe('session workspace', () => {
       fakeRequest('POST', '/workspace/settings-api/bind?sessionId=s1', { path: join(root, 'feat-other', 'taichu-info') }),
       rebound.res,
     )
-    const reboundPayload = JSON.parse(rebound.read()) as { ok: boolean; value: { boundFeature: string; previousFeature: string; previousRepo: string } }
+    const reboundPayload = JSON.parse(rebound.read()) as { ok: boolean; value: { boundWorkspace: string; previousFeature: string; previousRepo: string } }
     assert.equal(reboundPayload.ok, true, rebound.read().slice(0, 200))
-    assert.equal(reboundPayload.value.boundFeature, 'feat-other')
+    assert.equal(reboundPayload.value.boundWorkspace, 'feat-other')
     assert.equal(reboundPayload.value.previousFeature, 'feat-ui')
     assert.equal(reboundPayload.value.previousRepo, '')
     // Binding a specific worktree still normalizes to the Worktrees directory.
@@ -1767,25 +2429,25 @@ describe('session workspace', () => {
 
     const removal = fakeResponse()
     await handleSettingsRequest(built.ctx, settings, {},
-      fakeRequest('POST', '/workspace/settings-api/remove?sessionId=s1', { feature: 'feat-ui', repo: 'taichu-info-api' }),
+      fakeRequest('POST', '/workspace/settings-api/remove?sessionId=s1', { workspace: 'feat-ui', repo: 'taichu-info-api' }),
       removal.res)
     assert.equal(JSON.parse(removal.read()).ok, true, removal.read())
     await assert.rejects(stat(join(root, 'feat-ui', 'taichu-info-api')))
     assert.equal((await stat(join(root, 'feat-ui', 'taichu-info'))).isDirectory(), true)
   })
 
-  test('a plain folder of checkouts is not a feature, but its repositories are offered', { timeout: 60_000 }, async () => {
+  test('a plain folder of checkouts is not a workspace, but its repositories are offered', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const container = join(root, 'frontend-workspaces')
     await mkdir(container, { recursive: true })
     const web = await initRepo(join(container, 'taichu-web'))
-    await run('git', ['worktree', 'add', '-b', 'feature/v2', join(container, 'taichu-web-v2'), 'HEAD'], { cwd: web })
+    await run('git', ['worktree', 'add', '-b', 'workspace/v2', join(container, 'taichu-web-v2'), 'HEAD'], { cwd: web })
     const built = install(root, {})
 
     const listed = await call(built, 'workspace_list', {}, root)
-    assert.equal(listed.features.some((feature: { name: string }) => feature.name === 'frontend-workspaces'), false)
-    assert.deepEqual(listed.features, [])
+    assert.equal(listed.workspaces.some((workspace: { name: string }) => workspace.name === 'frontend-workspaces'), false)
+    assert.deepEqual(listed.workspaces, [])
 
     const repos = fakeResponse()
     await handleSettingsRequest(

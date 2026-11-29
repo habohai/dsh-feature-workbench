@@ -16,6 +16,7 @@ import { dirname, join, sep } from 'node:path'
 import type { AgentLiveLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
+import { readSessionProjections } from './session-state.js'
 
 /** How many worktrees one Session remembers (most recent first). */
 export const MAX_REMEMBERED = 10
@@ -24,9 +25,9 @@ export const MAX_REMEMBERED = 10
 export interface RememberedWorktree {
   /** Absolute, canonical worktree path. */
   path: string
-  /** Feature directory name the worktree lives under. */
-  feature: string
-  /** Worktree directory name inside the feature. */
+  /** Workspace directory name the worktree lives under. */
+  workspace: string
+  /** Worktree directory name inside the workspace. */
   slot: string
   /** Branch checked out when it was remembered. */
   branch: string
@@ -52,12 +53,12 @@ interface StoreFile {
 /**
  * Location of the cache file.
  *
- * `DSH_FEATURE_WORKBENCH_HOME` overrides it, which the tests use to stay out of
+ * `DSH_WORKBENCH_HOME` overrides it, which the tests use to stay out of
  * the real profile.
  * @returns absolute path of the JSON file.
  */
 export function bindingsFile(): string {
-  const override = process.env.DSH_FEATURE_WORKBENCH_HOME
+  const override = process.env.DSH_WORKBENCH_HOME
   const base = override !== undefined && override !== '' ? override : join(homedir(), '.dsh', 'dsh-feature-workbench')
   return join(base, 'sessions.json')
 }
@@ -89,7 +90,12 @@ async function readStore(): Promise<StoreFile> {
           .filter(entry => entry !== null && typeof entry === 'object' && typeof entry.path === 'string')
           .map(entry => ({
             path: entry.path,
-            feature: typeof entry.feature === 'string' ? entry.feature : '',
+            // Older caches stored the field as `feature`; keep them readable.
+            workspace: typeof entry.workspace === 'string'
+              ? entry.workspace
+              : typeof (entry as { feature?: unknown }).feature === 'string'
+                ? String((entry as { feature?: string }).feature)
+                : '',
             slot: typeof entry.slot === 'string' ? entry.slot : '',
             branch: typeof entry.branch === 'string' ? entry.branch : '',
             lastUsedAt: typeof entry.lastUsedAt === 'string' ? entry.lastUsedAt : '',
@@ -126,12 +132,12 @@ function writeStore(store: StoreFile): Promise<void> {
  * Remember one worktree for a Session, moving it to the front.
  * @param sessionId - owning Session.
  * @param projectRoot - canonical project root.
- * @param entry - path, feature, slot, and branch.
+ * @param entry - path, workspace, slot, and branch.
  */
 export async function rememberWorktree(
   sessionId: string,
   projectRoot: string,
-  entry: { path: string, feature: string, slot: string, branch: string },
+  entry: { path: string, workspace: string, slot: string, branch: string },
 ): Promise<void> {
   if (sessionId === '') return
   const store = await readStore()
@@ -140,7 +146,7 @@ export async function rememberWorktree(
   const entries = current.entries.filter(item => item.path !== canonical)
   entries.unshift({
     path: canonical,
-    feature: entry.feature,
+    workspace: entry.workspace,
     slot: entry.slot,
     branch: entry.branch,
     lastUsedAt: new Date().toISOString(),
@@ -185,23 +191,23 @@ export async function listRemembered(sessionId: string, root: string): Promise<R
   const seen = new Set<string>()
   let changed = false
   for (const entry of current.entries) {
-    const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(canonicalRoot, entry.feature))
+    const featureValid = entry.workspace !== '' && await isWorkspaceDirectory(join(canonicalRoot, entry.workspace))
     if (!featureValid) {
       changed = true
       continue
     }
-    // Binding is feature-level: an older entry that pointed at a repository
+    // Binding is workspace-level: an older entry that pointed at a repository
     // worktree collapses into its Worktrees directory.
-    const featureDir = await canonicalPath(join(canonicalRoot, entry.feature))
-    if (entry.path !== featureDir) {
+    const workspaceDir = await canonicalPath(join(canonicalRoot, entry.workspace))
+    if (entry.path !== workspaceDir) {
       changed = true
     }
-    if (seen.has(featureDir)) {
+    if (seen.has(workspaceDir)) {
       changed = true
       continue
     }
-    seen.add(featureDir)
-    kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
+    seen.add(workspaceDir)
+    kept.push({ path: workspaceDir, workspace: entry.workspace, slot: '', branch: '', lastUsedAt: entry.lastUsedAt, valid: true })
   }
   if (changed) {
     current.entries = kept
@@ -232,18 +238,18 @@ export async function migrateBindings(): Promise<{ sessions: number, entries: nu
     const kept: RememberedWorktree[] = []
     const seen = new Set<string>()
     for (const entry of record.entries) {
-      const featureValid = entry.feature !== '' && await isWorkspaceDirectory(join(root, entry.feature))
+      const featureValid = entry.workspace !== '' && await isWorkspaceDirectory(join(root, entry.workspace))
       if (!featureValid) {
         dropped += 1
         continue
       }
-      const featureDir = await canonicalPath(join(root, entry.feature))
-      if (seen.has(featureDir)) {
+      const workspaceDir = await canonicalPath(join(root, entry.workspace))
+      if (seen.has(workspaceDir)) {
         dropped += 1
         continue
       }
-      seen.add(featureDir)
-      kept.push({ path: featureDir, feature: entry.feature, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
+      seen.add(workspaceDir)
+      kept.push({ path: workspaceDir, workspace: entry.workspace, slot: '', branch: '', lastUsedAt: entry.lastUsedAt })
     }
     if (kept.length === 0) {
       delete store.sessions[sessionId]
@@ -260,13 +266,13 @@ export async function migrateBindings(): Promise<{ sessions: number, entries: nu
  * Rewrite remembered paths after a worktree moved.
  * @param from - old absolute path.
  * @param to - new absolute path.
- * @param patch - feature and slot of the destination, when they changed.
+ * @param patch - workspace and slot of the destination, when they changed.
  * @returns how many entries changed.
  */
 export async function rewriteRemembered(
   from: string,
   to: string,
-  patch: { feature?: string, slot?: string } = {},
+  patch: { workspace?: string, slot?: string } = {},
 ): Promise<number> {
   const store = await readStore()
   let changed = 0
@@ -274,7 +280,7 @@ export async function rewriteRemembered(
     for (const entry of record.entries) {
       if (entry.path !== from && !entry.path.startsWith(`${from}${sep}`)) continue
       entry.path = `${to}${entry.path.slice(from.length)}`
-      if (patch.feature !== undefined) entry.feature = patch.feature
+      if (patch.workspace !== undefined) entry.workspace = patch.workspace
       if (patch.slot !== undefined) entry.slot = patch.slot
       changed += 1
     }
@@ -284,7 +290,7 @@ export async function rewriteRemembered(
 }
 
 /**
- * Drop every remembered entry that lives under a path (or inside a feature).
+ * Drop every remembered entry that lives under a path (or inside a workspace).
  * @param match - predicate over the entry and its Session record.
  * @returns how many entries were removed.
  */
@@ -309,7 +315,7 @@ export async function dropRemembered(
  * Live Sessions whose working directory is inside a path.
  * @param ctx - plugin context.
  * @param root - canonical project root.
- * @param path - worktree or feature directory.
+ * @param path - worktree or workspace directory.
  * @returns one row per Session, excluding none.
  */
 export async function sessionsUsing(
@@ -334,6 +340,129 @@ export async function sessionsUsing(
     found.push({ sessionId: agent.session.id ?? '', cwd: canonicalCwd })
   }
   return found
+}
+
+/**
+ * Live Sessions that own a Workspace: their cwd is inside it, or it is in their
+ * remembered list. Ownership is exclusive, so callers use this to refuse or
+ * transfer.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param path - Workspace directory.
+ * @returns one row per owning Session, excluding none.
+ */
+export async function workspaceOwners(
+  ctx: WorkbenchContext,
+  root: string,
+  path: string,
+): Promise<Array<{ sessionId: string, cwd: string }>> {
+  // Occupancy means a live Session physically working inside the directory. The
+  // remembered cache is only a shortcut and the ledger owns assignment, so
+  // neither belongs here (they used to make an unbound Workspace look occupied).
+  return sessionsUsing(ctx, root, path)
+}
+
+/**
+ * Owner Session of every remembered Workspace under one project root.
+ *
+ * Only live Sessions count as owners ("当前"); a remembered entry of a closed
+ * Session does not block another Session from binding.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @returns Workspace directory → owning Session id.
+ */
+export async function workspaceOwnerMap(
+  ctx: WorkbenchContext,
+  root: string,
+): Promise<Record<string, string>> {
+  const live = new Set<string>()
+  for (const agent of ctx.agents?.list() ?? []) {
+    const id = agent.session.id ?? ''
+    if (id !== '') live.add(id)
+  }
+  const canonicalRoot = await canonicalPath(root)
+  const owners: Record<string, string> = {}
+  // A live Session sitting inside a Workspace owns it even when the cache has no
+  // entry for it yet (for example right after a restart or an external bind).
+  for (const agent of ctx.agents?.list() ?? []) {
+    const sessionId = agent.session.id ?? ''
+    if (sessionId === '') continue
+    let cwd = ''
+    try {
+      cwd = ctx.workingDirectory.get(agent.session)
+    } catch {
+      continue
+    }
+    if (cwd === '') continue
+    const canonicalCwd = await canonicalPath(cwd)
+    if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
+    const relative = canonicalCwd.slice(canonicalRoot.length + 1)
+    const name = relative.split(sep)[0] ?? ''
+    if (name === '') continue
+    const workspaceDir = join(canonicalRoot, name)
+    if (!(await isWorkspaceDirectory(workspaceDir))) continue
+    owners[workspaceDir] = sessionId
+  }
+  // Durable projections carry the latest cwd even for closed Sessions.
+  try {
+    const projections = await readSessionProjections()
+    const liveIds = new Set(
+      (ctx.agents?.list() ?? []).map(agent => agent.session.id ?? '').filter(id => id !== ''),
+    )
+    for (const [id, projection] of Object.entries(projections)) {
+      if (projection.cwd === undefined) continue
+      // Live Sessions are covered by their real cwd; a stale projection must not
+      // re-claim a Workspace after an explicit release.
+      if (liveIds.has(id)) continue
+      const canonicalCwd = await canonicalPath(projection.cwd)
+      if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
+      const name = canonicalCwd.slice(canonicalRoot.length + 1).split(sep)[0] ?? ''
+      if (name === '') continue
+      const workspaceDir = join(canonicalRoot, name)
+      if (!(await isWorkspaceDirectory(workspaceDir))) continue
+      owners[workspaceDir] ??= id
+    }
+  } catch {
+    // Projections are a fallback; live cwd and the cache still work.
+  }
+  // Persisted Sessions record where they were working; a closed Session whose
+  // cwd is inside a Workspace is still its owner for display purposes.
+  try {
+    const query = typeof ctx.get === 'function'
+      ? ctx.get('sessionQuery') as {
+        listSessions?: () => Promise<Array<{ header?: { id?: string, cwd?: string, origin?: string } }>>
+      } | undefined
+      : undefined
+    for (const record of await query?.listSessions?.() ?? []) {
+      const id = record.header?.id ?? ''
+      const cwd = record.header?.cwd ?? ''
+      if (id === '' || cwd === '' || record.header?.origin === 'subagent') continue
+      const canonicalCwd = await canonicalPath(cwd)
+      if (!canonicalCwd.startsWith(`${canonicalRoot}${sep}`)) continue
+      const name = canonicalCwd.slice(canonicalRoot.length + 1).split(sep)[0] ?? ''
+      if (name === '') continue
+      const workspaceDir = join(canonicalRoot, name)
+      if (!(await isWorkspaceDirectory(workspaceDir))) continue
+      owners[workspaceDir] ??= id
+    }
+  } catch {
+    // The query service is optional; live cwd and the cache still work.
+  }
+  const store = await readStore()
+  // Bindings are durable ownership: a closed Session keeps its Workspaces until
+  // it releases them, so the panel can always name the owner.
+  for (const [sessionId, record] of Object.entries(store.sessions)) {
+    for (const entry of record.entries) {
+      if (!entry.path.startsWith(canonicalRoot)) continue
+      try {
+        if (!(await isDirectory(entry.path))) continue
+      } catch {
+        continue
+      }
+      owners[entry.path] ??= sessionId
+    }
+  }
+  return owners
 }
 
 /**
@@ -362,4 +491,22 @@ export async function moveSessionsOut(
     moved.push(row.sessionId)
   }
   return moved
+}
+
+
+/**
+ * Every remembered Workspace per Session, for the one-time ledger import.
+ * @returns session id → project root and Workspace names.
+ */
+export async function rememberedBySession(): Promise<Record<string, { projectRoot: string, workspaces: string[] }>> {
+  const store = await readStore()
+  const rows: Record<string, { projectRoot: string, workspaces: string[] }> = {}
+  for (const [sessionId, record] of Object.entries(store.sessions)) {
+    const workspaces = [...new Set(record.entries
+      .map(entry => entry.workspace)
+      .filter(name => name !== '' && !name.includes('/')))]
+    if (workspaces.length === 0) continue
+    rows[sessionId] = { projectRoot: record.projectRoot, workspaces }
+  }
+  return rows
 }

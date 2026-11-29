@@ -26,6 +26,8 @@ const result = await build({
   logLevel: 'warning',
   // Browser baseline owned by the host: one React instance, its subpaths included.
   external: ['react', 'react-dom', 'react/jsx-runtime', 'react-dom/client'],
+  // The panel prints this so a stale browser bundle is visible at a glance.
+  define: { __DSH_WORKBENCH_CLIENT_VERSION__: JSON.stringify(pkg.version) },
 })
 
 const code = result.outputFiles[0].text

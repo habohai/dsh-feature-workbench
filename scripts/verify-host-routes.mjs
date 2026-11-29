@@ -35,6 +35,9 @@ const cordisEntry = pathToFileURL(join(
 const { Context, Service } = await import(cordisEntry)
 
 const project = await mkdtemp(join(tmpdir(), 'feature-workbench-verify-'))
+// Keep verification off the real plugin home: its ledger would otherwise learn
+// this throwaway project.
+process.env.DSH_WORKBENCH_HOME = join(project, 'workbench-home')
 await mkdir(join(project, 'feat-demo', 'docs'), { recursive: true })
 await writeFile(join(project, 'feat-demo', 'WORKSPACE.md'), '# feat-demo\n', 'utf8')
 await writeFile(join(project, 'feat-demo', 'docs', 'prd.md'), '# PRD\n正文内容\n', 'utf8')
@@ -184,7 +187,7 @@ const pluginModule = await import(new URL('../lib/index.js', import.meta.url).hr
 const fiber = root.plugin({ name: pluginModule.name, inject: pluginModule.inject, apply: pluginModule.apply }, { root: project })
 await fiber
 
-assert.equal(toolCount, 7, 'seven tools registered')
+assert.equal(toolCount, 8, 'eight tools registered')
 assert.equal(sections, 1, 'convention section added')
 assert.deepEqual(webServer.routes.map((route) => route.path), [
   '/workspace/api',
@@ -194,13 +197,13 @@ assert.deepEqual(webServer.routes.map((route) => route.path), [
 const routeOf = (path) => webServer.routes.find((route) => route.path === path)
 
 const response = { body: '', setHeader() {}, end(chunk) { this.body = String(chunk ?? '') } }
-await routeOf('/workspace/api').handler({ method: 'GET', url: '/workspace/api/features?sessionId=s1' }, response)
+await routeOf('/workspace/api').handler({ method: 'GET', url: '/workspace/api/workspaces?sessionId=s1' }, response)
 const snapshot = JSON.parse(response.body)
-assert.equal(snapshot.ok, true, `features route failed: ${response.body.slice(0, 200)}`)
-assert.equal(snapshot.value.features.length, 1)
-assert.ok(snapshot.value.features[0].docs.some(doc => doc.path === 'docs/prd.md'))
+assert.equal(snapshot.ok, true, `workspaces route failed: ${response.body.slice(0, 200)}`)
+assert.equal(snapshot.value.workspaces.length, 1)
+assert.ok(snapshot.value.workspaces[0].docs.some(doc => doc.path === 'docs/prd.md'))
 // A route fiber that forgets to inject `agents` silently reports no usage.
-assert.ok(snapshot.value.features[0].sessions?.includes('s1'), 'panel reports which Sessions use the feature')
+assert.ok(snapshot.value.workspaces[0].sessions?.includes('s1'), 'panel reports which Sessions use the workspace')
 assert.equal(snapshot.value.sessionLabel, '示例会话标题', 'panel reads the Session title through sessionQuery')
 assert.equal(snapshot.value.titleSource, 'sessionQuery')
 assert.ok(typeof snapshot.value.pluginVersion === 'string' && snapshot.value.pluginVersion !== '', 'panel reports the Host version')
@@ -209,7 +212,7 @@ assert.equal(snapshot.value.sessionTitles?.s1, '示例会话标题')
 response.body = ''
 await routeOf('/workspace/api').handler({
   method: 'GET',
-  url: '/workspace/api/doc?sessionId=s1&feature=feat-demo&path=docs%2Fprd.md',
+  url: '/workspace/api/doc?sessionId=s1&workspace=feat-demo&path=docs%2Fprd.md',
 }, response)
 const document = JSON.parse(response.body)
 assert.equal(document.ok, true, `doc route failed: ${response.body.slice(0, 200)}`)
@@ -262,4 +265,4 @@ assert.equal(token.value.configured, true)
 
 await root.fiber.dispose()
 await rm(project, { recursive: true, force: true })
-console.log('host routes OK: panel + settings registered; features, doc, settings, token served')
+console.log('host routes OK: panel + settings registered; workspaces, doc, settings, token served')

@@ -3,7 +3,7 @@
  *
  * `/workspace/api/settings` reads and writes the plugin's configuration
  * row, `/token` stores or removes the Gitee token through the credential seam,
- * and `/pulls` reports pull requests for the feature branches.
+ * and `/pulls` reports pull requests for the workspace branches.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -12,13 +12,16 @@ import type { WorkbenchSettings } from './config.js'
 import type { ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
-import { canonicalPath, isDirectory } from './git.js'
+import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
+import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
+import { listPrFiles, prFilePatch } from './pr-diff.js'
+import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'
 import { isInside } from './git.js'
-import { listLocalRepositories } from './panel-data.js'
-import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, unbindSession } from './workspaces.js'
-import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, sessionsUsing } from './bindings.js'
+import { invalidatePanel, listLocalRepositories } from './panel-data.js'
+import { adoptWorktree, createFeature, removeFeatureWorktrees, removeWorktree, scanProject, unbindSession } from './workspaces.js'
+import { forgetWorktree, listRemembered, moveSessionsOut, rememberWorktree, workspaceOwnerMap, workspaceOwners, sessionsUsing } from './bindings.js'
 import { currentBranch } from './git.js'
-import { optionalService, readJsonBody, resolveRouteRoot, writeJson } from './panel-routes.js'
+import { optionalService, readJsonBody, resolveRouteRoot, resolveSessionTitles, withTimeout, writeJson } from './panel-routes.js'
 import {
   readConfigSnapshot,
   removeToken,
@@ -26,6 +29,11 @@ import {
   writeConfigSnapshot,
 } from './settings-store.js'
 import { collectPulls } from './pulls.js'
+import { addReference, listReferenceBranches, refreshReference, removeReference } from './refs.js'
+import { refreshIntegrationStatus, releaseStatus } from './integration.js'
+import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
+import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
+import { readSessionProjections } from './session-state.js'
 
 /** Prefix of the routes that need the configuration editor and credentials. */
 export const SETTINGS_API_PATH = '/workspace/settings-api'
@@ -45,7 +53,7 @@ export interface SettingsRouteOptions {
  * @returns whether the request belonged to this module.
  */
 /**
- * Remember a worktree for a Session, deriving its feature, slot, and branch.
+ * Remember a worktree for a Session, deriving its workspace, slot, and branch.
  * @param ctx - plugin context.
  * @param sessionId - owning Session.
  * @param root - canonical project root.
@@ -55,11 +63,11 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
   if (sessionId === '') return
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
   if (bound === undefined) return
-  const featureDir = await canonicalPath(join(root, bound.feature))
+  const workspaceDir = await canonicalPath(join(root, bound.workspace))
   const branch = bound.repo === '' ? '' : await currentBranch(target, { timeoutMs: 10_000 }).catch(() => '')
   await rememberWorktree(sessionId, root, {
-    path: featureDir,
-    feature: bound.feature,
+    path: workspaceDir,
+    workspace: bound.workspace,
     slot: '',
     branch,
   })
@@ -68,12 +76,12 @@ async function rememberPath(ctx: WorkbenchContext, sessionId: string, root: stri
 /**
  * Resolve any path inside a Worktrees directory to that directory itself.
  *
- * Binding is feature-level: a Session belongs to one Worktrees directory, even
+ * Binding is workspace-level: a Session belongs to one Worktrees directory, even
  * when its working directory is a repository worktree inside it.
  * @param ctx - plugin context.
  * @param root - canonical project root.
  * @param raw - user-supplied path.
- * @returns the canonical feature directory.
+ * @returns the canonical workspace directory.
  */
 async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: string): Promise<string> {
   const target = await canonicalPath(raw)
@@ -81,7 +89,27 @@ async function resolveFeatureDir(ctx: WorkbenchContext, root: string, raw: strin
   if (!(await isDirectory(target))) throw new Error(`目录不存在：${target}`)
   const bound = await boundWorkspaceOf(ctx, root, { header: { cwd: target } })
   if (bound === undefined) throw new Error('目标不在任何 Workspace 目录内；请选择一个 Workspace')
-  return canonicalPath(join(root, bound.feature))
+  return canonicalPath(join(root, bound.workspace))
+}
+
+/**
+ * Record a binding in the plugin ledger after a cwd change.
+ * @param root - canonical project root.
+ * @param target - directory the Session now sits in.
+ * @param sessionId - owning Session.
+ * @param source - provenance label.
+ */
+async function rememberInLedger(
+  root: string,
+  target: string,
+  sessionId: string,
+  source: 'bind' | 'assign' | 'switch' | 'create' | 'adopt',
+): Promise<void> {
+  if (sessionId === '') return
+  const canonicalRoot = await canonicalPath(root)
+  const name = workspaceNameOf(await canonicalPath(target), canonicalRoot)
+  if (name === undefined) return
+  await bindInLedger(canonicalRoot, name, sessionId, { source })
 }
 
 /**
@@ -98,17 +126,32 @@ async function claimDirectory(
   ctx: WorkbenchContext,
   root: string,
   target: string,
-  sessionId: string,
+  sessionIds: readonly string[],
   takeover: boolean,
 ): Promise<void> {
-  const others = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== '' && row.sessionId !== sessionId)
+  // Ownership is exclusive and the ledger is authoritative; live Sessions whose
+  // cwd points here are reconciled rather than trusted on their own.
+  const canonicalRoot = await canonicalPath(root)
+  const name = workspaceNameOf(target, canonicalRoot)
+  const others: Array<{ sessionId: string, cwd: string }> = []
+  if (name !== undefined) {
+    const binding = (await bindingsOf(canonicalRoot))[name]
+    if (binding !== undefined && !sessionIds.includes(binding.owner)) others.push({ sessionId: binding.owner, cwd: '' })
+  }
+  for (const row of await sessionsUsing(ctx, root, target)) {
+    if (row.sessionId === '' || sessionIds.includes(row.sessionId)) continue
+    if (!others.some(other => other.sessionId === row.sessionId)) others.push(row)
+  }
   if (others.length === 0) return
   if (!takeover) {
+    const owners = others.map(row => row.sessionId).join('、')
     throw new Error(
-      `这个目录正被 ${others.length} 个会话使用：${others.map(row => row.sessionId).join('、')}；`
-      + '确认要接管请传 takeover: true，它们会先被解绑回项目根目录',
+      `这个 Workspace 正被 ${others.length} 个会话绑定（${owners}）；`
+      + '确认接管后原会话会先解绑回项目根目录，再绑定到本会话',
     )
   }
+  if (name !== undefined) await releaseInLedger(canonicalRoot, name)
+  for (const owner of others) if (owner.cwd !== '') await forgetWorktree(owner.sessionId, target)
   await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
 }
 
@@ -136,6 +179,16 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/forget`
     || pathname === `${SETTINGS_API_PATH}/occupancy`
     || pathname === `${SETTINGS_API_PATH}/adopt`
+    || pathname === `${SETTINGS_API_PATH}/sessions`
+    || pathname === `${SETTINGS_API_PATH}/assign`
+    || pathname === `${SETTINGS_API_PATH}/release`
+    || pathname === `${SETTINGS_API_PATH}/leave`
+    || pathname === `${SETTINGS_API_PATH}/branches`
+    || pathname === `${SETTINGS_API_PATH}/reference`
+    || pathname === `${SETTINGS_API_PATH}/integration`
+    || pathname === `${SETTINGS_API_PATH}/diff`
+    || pathname === `${SETTINGS_API_PATH}/history`
+    || pathname === `${SETTINGS_API_PATH}/history-diff`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -205,16 +258,19 @@ export async function handleSettingsRequest(
       // the project directory from.
       const scoped = { ...settings, root }
       const result = await createFeature(ctx, scoped, exec, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repos: (Array.isArray(body.repos) ? body.repos : []) as never,
+        refs: (Array.isArray(body.refs) ? body.refs : []) as never,
         fetch: body.fetch === true,
       })
       if (body.enter === true && agent !== undefined) {
         const row = result.repos.find(item => item.status !== 'failed')
-        if (row !== undefined) {
-          result.entered = await ctx.workingDirectory.set(agent, row.path, exec.signal)
-          await rememberPath(ctx, sessionId, root, await canonicalPath(row.path))
-        }
+        // A docs-only Workspace binds at its directory; with repositories the
+        // first usable worktree is the natural landing spot.
+        const target = row?.path ?? result.workspaceDir
+        result.entered = await ctx.workingDirectory.set(agent, target, exec.signal)
+        await rememberPath(ctx, sessionId, root, await canonicalPath(target))
+        await rememberInLedger(root, result.entered, agent.session.id ?? sessionId, 'create')
       }
       writeJson(res, { ok: true, value: result })
       return true
@@ -234,17 +290,18 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       const canonicalRoot = await canonicalPath(root)
       const target = await resolveFeatureDir(ctx, canonicalRoot, raw)
-      await claimDirectory(ctx, canonicalRoot, target, agent.session.id ?? sessionId, body.takeover === true)
+      await claimDirectory(ctx, canonicalRoot, target, [sessionId, agent.session.id ?? sessionId], body.takeover === true)
       const before = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       const bound = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
       await rememberPath(ctx, sessionId, canonicalRoot, await canonicalPath(cwd))
+      await rememberInLedger(canonicalRoot, cwd, agent.session.id ?? sessionId, 'bind')
       writeJson(res, {
         ok: true,
         value: {
           cwd,
-          boundFeature: bound?.feature ?? '',
-          previousFeature: before?.feature ?? '',
+          boundWorkspace: bound?.workspace ?? '',
+          previousFeature: before?.workspace ?? '',
           previousRepo: before?.repo ?? '',
         },
       })
@@ -263,7 +320,7 @@ export async function handleSettingsRequest(
         signal: AbortSignal.timeout(600_000),
         ...(agent === undefined ? {} : { agent }),
       }, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repo: typeof body.repo === 'string' ? body.repo : '',
       })
       if (result.removed && agent !== undefined) {
@@ -291,12 +348,136 @@ export async function handleSettingsRequest(
       }
       const mode = body.mode === 'all' ? 'all' as const : body.mode === 'worktrees' ? 'worktrees' as const : undefined
       const result = await removeFeatureWorktrees(ctx, { ...settings, root }, exec, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         ...(mode === undefined ? {} : { mode }),
         ...(body.force === true ? { force: true } : {}),
         ...(body.deleteBranch === true ? { deleteBranch: true } : {}),
       })
       writeJson(res, { ok: true, value: result })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/sessions`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      // Live Sessions with human titles, for the assign picker. Titles are not in
+      // the Session header, so they are read in one batch.
+      const root = await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? '')
+      const canonicalRoot = await canonicalPath(root)
+      const agents = optionalService(() => ctx.agents)
+      const liveRows = (agents?.list() ?? []).map(agent => {
+        let cwd = ''
+        try {
+          cwd = ctx.workingDirectory.get(agent.session)
+        } catch {
+          cwd = ''
+        }
+        return { id: agent.session.id ?? '', cwd }
+      }).filter(row => row.id !== '')
+      const bindings = await bindingsOf(canonicalRoot)
+      const meta = await sessionsOf(canonicalRoot)
+      const workspacesBySession: Record<string, string[]> = {}
+      for (const [name, binding] of Object.entries(bindings)) {
+        const absolute = join(canonicalRoot, name)
+        workspacesBySession[binding.owner] = [...(workspacesBySession[binding.owner] ?? []), absolute]
+      }
+      // A live cwd inside a Workspace is treated as its binding for display even
+      // before the next reconciliation writes it to the ledger.
+      for (const row of liveRows) {
+        if (row.cwd === '') continue
+        const name = workspaceNameOf(await canonicalPath(row.cwd), canonicalRoot)
+        if (name === undefined) continue
+        const absolute = join(canonicalRoot, name)
+        const owned = workspacesBySession[row.id] ?? []
+        if (!owned.includes(absolute)) workspacesBySession[row.id] = [...owned, absolute]
+      }
+      // Every Session that has been used (not blank), running first and then by
+      // recency, plus closed owners of a Workspace. DSH has no archive flag in
+      // local storage, so "blank" is what we filter out.
+      // Polling view: running Sessions and Workspace owners only, no projection
+      // scan. The full used-Session list is loaded only when a picker opens.
+      const includeAll = url.searchParams.get('all') === '1'
+      const projections = includeAll ? await withTimeout(readSessionProjections(), 800, {}) : {}
+      const ordered = Object.entries(projections)
+        .filter(([id]) => !liveRows.some(row => row.id === id))
+        .filter(([, projection]) => projection.blank !== true)
+        .sort((left, right) => (right[1].lastPromptAt ?? right[1].createdAt ?? 0) - (left[1].lastPromptAt ?? left[1].createdAt ?? 0))
+        .map(([id]) => id)
+      const ids = [...new Set([
+        ...liveRows.map(row => row.id),
+        ...ordered,
+        ...Object.keys(workspacesBySession),
+      ])].slice(0, includeAll ? 60 : 12)
+      const resolved = (await resolveSessionTitles(ctx, ids, { budgetMs: 0 })).titles
+      const sessions = ids.map(id => {
+        const row = liveRows.find(candidate => candidate.id === id)
+        const projection = projections[id]
+        const title = projection?.title ?? meta[id]?.title ?? resolved[id]
+        return {
+          id,
+          ...(title === undefined ? {} : { title }),
+          cwd: row?.cwd ?? projection?.cwd ?? meta[id]?.cwd ?? '',
+          live: row !== undefined,
+          workspaces: workspacesBySession[id] ?? [],
+        }
+      })
+      writeJson(res, { ok: true, value: { sessions } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/assign`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const raw = typeof body.path === 'string' ? body.path : ''
+      const wanted = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (raw === '' || wanted === '') throw new Error('path 与 sessionId 不能为空')
+      const root = await resolveRouteRoot(ctx, settings, typeof body.callerSessionId === 'string' ? body.callerSessionId : '')
+      const agent = optionalService(() => ctx.agents)?.get(wanted)
+      const dir = await resolveFeatureDir(ctx, root, raw)
+      const canonicalRoot = await canonicalPath(root)
+      const name = workspaceNameOf(dir, canonicalRoot)
+      if (name === undefined) throw new Error('目标不在任何 Workspace 目录内')
+      if (agent === undefined || agent.session.id === undefined) {
+        // The target Session is not running: record the assignment only. Its cwd
+        // is never changed from here — that would inject a working-directory
+        // notice into a Session the user is not looking at. A live previous owner
+        // is unbound first so exclusivity still holds.
+        await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
+        await bindInLedger(canonicalRoot, name, wanted, { source: 'assign', pending: true })
+        writeJson(res, { ok: true, value: { sessionId: wanted, cwd: '', pending: true } })
+        return true
+      }
+      const targetId = agent.session.id
+      await claimDirectory(ctx, root, dir, [targetId], body.takeover === true)
+      const cwd = await ctx.workingDirectory.set(agent, dir, AbortSignal.timeout(10_000))
+      await rememberPath(ctx, targetId, root, await canonicalPath(cwd))
+      await rememberInLedger(root, cwd, targetId, 'assign')
+      writeJson(res, { ok: true, value: { sessionId: targetId, cwd } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/release`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const raw = typeof body.path === 'string' ? body.path : ''
+      if (raw === '') throw new Error('path 不能为空')
+      const root = await resolveRouteRoot(ctx, settings, typeof body.callerSessionId === 'string' ? body.callerSessionId : '')
+      const dir = await resolveFeatureDir(ctx, root, raw)
+      // Release whoever owns it, then let the Sessions leave the directory.
+      const canonicalRoot = await canonicalPath(root)
+      const name = workspaceNameOf(dir, canonicalRoot)
+      const previousOwner = name === undefined ? undefined : (await bindingsOf(canonicalRoot))[name]?.owner
+      if (name !== undefined) await releaseInLedger(canonicalRoot, name)
+      if (previousOwner !== undefined) await forgetWorktree(previousOwner, dir)
+      const owners = await workspaceOwners(ctx, root, dir)
+      for (const owner of owners) if (owner.sessionId !== '') await forgetWorktree(owner.sessionId, dir)
+      await moveSessionsOut(ctx, root, dir, AbortSignal.timeout(10_000))
+      writeJson(res, { ok: true, value: { released: owners.map(owner => owner.sessionId) } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/adopt`) {
@@ -313,7 +494,7 @@ export async function handleSettingsRequest(
         signal: AbortSignal.timeout(600_000),
         ...(agent === undefined ? {} : { agent }),
       }, {
-        feature: typeof body.feature === 'string' ? body.feature : '',
+        workspace: typeof body.workspace === 'string' ? body.workspace : '',
         path: typeof body.path === 'string' ? body.path : '',
         ...(typeof body.slot === 'string' ? { repo: body.slot } : {}),
       })
@@ -330,7 +511,13 @@ export async function handleSettingsRequest(
       const raw = url.searchParams.get('path') ?? ''
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
-      const sessions = (await sessionsUsing(ctx, root, target)).filter(row => row.sessionId !== sessionId)
+      const sessions = (await workspaceOwners(ctx, root, target)).filter(row => row.sessionId !== sessionId)
+      // The ledger owner counts even when that Session is closed.
+      const name = workspaceNameOf(target, await canonicalPath(root))
+      const owner = name === undefined ? undefined : (await bindingsOf(await canonicalPath(root)))[name]?.owner
+      if (owner !== undefined && owner !== sessionId && !sessions.some(row => row.sessionId === owner)) {
+        sessions.push({ sessionId: owner, cwd: '' })
+      }
       writeJson(res, { ok: true, value: { sessions } })
       return true
     }
@@ -347,7 +534,7 @@ export async function handleSettingsRequest(
       writeJson(res, {
         ok: true,
         value: {
-          active: active === undefined ? undefined : { feature: active.feature, slot: active.repo, path: active.cwd },
+          active: active === undefined ? undefined : { workspace: active.workspace, slot: active.repo, path: active.cwd },
           entries,
         },
       })
@@ -367,17 +554,18 @@ export async function handleSettingsRequest(
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
-      await claimDirectory(ctx, root, target, agent.session.id ?? sessionId, body.takeover === true)
+      await claimDirectory(ctx, root, target, [sessionId, agent.session.id ?? sessionId], body.takeover === true)
       const previous = await boundWorkspaceOf(ctx, root, agent.session)
       const cwd = await ctx.workingDirectory.set(agent, target, AbortSignal.timeout(10_000))
       await rememberPath(ctx, sessionId, root, await canonicalPath(cwd))
+      await rememberInLedger(root, cwd, agent.session.id ?? sessionId, 'switch')
       const active = await boundWorkspaceOf(ctx, root, agent.session)
       writeJson(res, {
         ok: true,
         value: {
           cwd,
-          active: active === undefined ? undefined : { feature: active.feature, slot: active.repo, path: active.cwd },
-          previous: previous === undefined ? undefined : { feature: previous.feature, slot: previous.repo, path: previous.cwd },
+          active: active === undefined ? undefined : { workspace: active.workspace, slot: active.repo, path: active.cwd },
+          previous: previous === undefined ? undefined : { workspace: previous.workspace, slot: previous.repo, path: previous.cwd },
           entries: await listRemembered(sessionId, root),
         },
       })
@@ -398,6 +586,184 @@ export async function handleSettingsRequest(
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
       return true
     }
+    if (pathname === `${SETTINGS_API_PATH}/branches`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const target = url.searchParams.get('path') ?? ''
+      if (target === '') throw new Error('path 不能为空')
+      const canonicalTarget = await canonicalPath(target)
+      if (!(await isDirectory(canonicalTarget))) throw new Error(`目录不存在：${canonicalTarget}`)
+      const repository = await repositoryRoot(canonicalTarget, { timeoutMs: settings.gitTimeoutMs })
+      if (repository === undefined) throw new Error(`${canonicalTarget} 不是 Git 仓库`)
+      const branches = await listReferenceBranches(repository, { timeoutMs: settings.gitTimeoutMs })
+      writeJson(res, { ok: true, value: branches })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/reference`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = typeof body.workspace === 'string' ? body.workspace : ''
+      const action = typeof body.action === 'string' ? body.action : 'add'
+      if (workspace === '') throw new Error('workspace 不能为空')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, typeof body.sessionId === 'string' ? body.sessionId : ''))
+      const exec = { signal: AbortSignal.timeout(120_000) }
+      const reference = action === 'remove'
+        ? await removeReference(root, settings, exec, workspace, String(body.slot ?? '')).then(() => undefined)
+        : action === 'refresh'
+          ? await refreshReference(root, settings, exec, workspace, String(body.slot ?? ''))
+          : await addReference(root, settings, exec, workspace, {
+            ...(typeof body.name === 'string' ? { name: body.name } : {}),
+            ...(typeof body.source === 'string' ? { source: body.source } : {}),
+            ...(typeof body.slot === 'string' ? { slot: body.slot } : {}),
+            branch: String(body.branch ?? ''),
+          })
+      invalidatePanel(root)
+      writeJson(res, { ok: true, value: { action, ...(reference === undefined ? {} : { reference }) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/history`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const workspace = requireWorkspaceName(url.searchParams.get('workspace') ?? '')
+      const slot = requireRepositoryName(url.searchParams.get('slot') ?? '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? ''))
+      const worktree = join(workspacePath(root, workspace), slot)
+      if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
+      const skip = Number(url.searchParams.get('skip') ?? '0')
+      const limit = Number(url.searchParams.get('limit') ?? '20')
+      const page = await listHistory(worktree, settings, {
+        skip: Number.isFinite(skip) ? skip : 0,
+        limit: Number.isFinite(limit) ? limit : 20,
+        signal: AbortSignal.timeout(60_000),
+      })
+      writeJson(res, { ok: true, value: page })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/history-diff`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const workspace = requireWorkspaceName(url.searchParams.get('workspace') ?? '')
+      const slot = requireRepositoryName(url.searchParams.get('slot') ?? '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? ''))
+      const worktree = join(workspacePath(root, workspace), slot)
+      if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
+      const kind = url.searchParams.get('kind') ?? 'commit'
+      const signal = AbortSignal.timeout(60_000)
+      if (kind === 'commit') {
+        const rev = url.searchParams.get('rev') ?? ''
+        if (rev === '') throw new Error('rev 不能为空')
+        const file = url.searchParams.get('file') ?? ''
+        if (file === '') {
+          writeJson(res, { ok: true, value: { files: await commitFiles(worktree, settings, rev, signal) } })
+          return true
+        }
+        writeJson(res, { ok: true, value: await commitPatch(worktree, settings, rev, signal, file) })
+        return true
+      }
+      const group = kind === 'staged' || kind === 'unstaged' || kind === 'untracked' ? kind : undefined
+      if (group === undefined) throw new Error(`不支持的 kind：${kind}`)
+      const file = url.searchParams.get('file') ?? ''
+      if (file === '') throw new Error('file 不能为空')
+      writeJson(res, { ok: true, value: await worktreePatch(worktree, settings, group, file, signal) })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/diff`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const workspace = requireWorkspaceName(url.searchParams.get('workspace') ?? '')
+      const slot = requireRepositoryName(url.searchParams.get('slot') ?? '')
+      const base = url.searchParams.get('base') ?? ''
+      const head = url.searchParams.get('head') ?? ''
+      const file = url.searchParams.get('file')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, url.searchParams.get('sessionId') ?? ''))
+      const workspaceDir = workspacePath(root, workspace)
+      const worktree = join(workspaceDir, slot)
+      if (!(await isDirectory(worktree))) throw new Error(`仓库不存在：${worktree}`)
+      const signal = AbortSignal.timeout(60_000)
+      if (file !== null && file !== '') {
+        const summary = await listPrFiles(worktree, settings, workspaceDir, slot, base, head, signal)
+        const patch = await prFilePatch(worktree, settings, summary.baseRef, summary.headRef, file, signal)
+        writeJson(res, { ok: true, value: patch })
+        return true
+      }
+      const state = url.searchParams.get('state') ?? ''
+      const number = Number(url.searchParams.get('number') ?? '')
+      const summary = await listPrFiles(worktree, settings, workspaceDir, slot, base, head, signal, {
+        ...(state === '' ? {} : { state }),
+        ...(Number.isFinite(number) && number > 0 ? { number } : {}),
+      })
+      writeJson(res, { ok: true, value: summary })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/integration`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = typeof body.workspace === 'string' ? body.workspace : ''
+      const action = typeof body.action === 'string' ? body.action : 'set'
+      if (workspace === '') throw new Error('workspace 不能为空')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, typeof body.sessionId === 'string' ? body.sessionId : ''))
+      const workspaceDir = join(root, workspace)
+      if (!(await isDirectory(workspaceDir))) throw new Error(`Workspace 不存在：${workspaceDir}`)
+      const branch = typeof body.branch === 'string' && body.branch.trim() !== '' ? body.branch.trim() : undefined
+      const slot = typeof body.slot === 'string' ? body.slot.trim() : ''
+      if (action === 'refresh') {
+        if (slot === '') throw new Error('refresh 需要 slot')
+        const release = await refreshIntegrationStatus(root, settings, { signal: AbortSignal.timeout(120_000) }, workspace, slot)
+        invalidatePanel(root)
+        writeJson(res, { ok: true, value: { action, release } })
+        return true
+      }
+      if (action === 'apply-all') {
+        if (branch === undefined) throw new Error('apply-all 需要 branch')
+        const scan = await scanProject(root, settings, { includeLegacy: false })
+        const target = scan.workspaces.find(candidate => candidate.name === workspace)
+        await setIntegrationBranchAll(workspaceDir, (target?.repos ?? []).map(repo => repo.name), branch)
+      } else {
+        if (slot === '') throw new Error('slot 不能为空')
+        if (action === 'clear') await setIntegrationBranch(workspaceDir, slot, undefined)
+        else {
+          if (branch === undefined) throw new Error('set 需要 branch')
+          await setIntegrationBranch(workspaceDir, slot, branch)
+        }
+      }
+      const target = join(workspaceDir, slot)
+      const release = slot === '' ? undefined : await releaseStatus(target, { timeoutMs: settings.gitTimeoutMs }, branch)
+      invalidatePanel(root)
+      writeJson(res, { ok: true, value: { action, ...(release === undefined ? {} : { release }) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/leave`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = url.searchParams.get('sessionId')
+        ?? (typeof body.sessionId === 'string' ? body.sessionId : '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
+      if (agent === undefined) throw new Error('当前会话不在本进程内，无法退出目录')
+      // Leave the Workspace directory but keep its ownership: the ledger binding
+      // and the remembered shortcut are untouched.
+      const previous = await boundWorkspaceOf(ctx, root, agent.session)
+      const cwd = await ctx.workingDirectory.set(agent, root, AbortSignal.timeout(10_000))
+      writeJson(res, { ok: true, value: { cwd, previousWorkspace: previous?.workspace ?? '' } })
+      return true
+    }
     if (pathname === `${SETTINGS_API_PATH}/unbind`) {
       if (method !== 'POST') {
         writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
@@ -409,7 +775,15 @@ export async function handleSettingsRequest(
       const root = await resolveRouteRoot(ctx, settings, sessionId)
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法解绑')
-      const cwd = await unbindSession(ctx, await canonicalPath(root), agent, AbortSignal.timeout(10_000))
+      const canonicalRoot = await canonicalPath(root)
+      const previous = await boundWorkspaceOf(ctx, canonicalRoot, agent.session)
+      if (previous !== undefined) {
+        const bindings = await bindingsOf(canonicalRoot)
+        if (bindings[previous.workspace]?.owner === (agent.session.id ?? sessionId)) {
+          await releaseInLedger(canonicalRoot, previous.workspace)
+        }
+      }
+      const cwd = await unbindSession(ctx, canonicalRoot, agent, AbortSignal.timeout(10_000))
       writeJson(res, { ok: true, value: { cwd } })
       return true
     }
@@ -420,9 +794,24 @@ export async function handleSettingsRequest(
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
     const refresh = url.searchParams.get('refresh') === '1'
+    // The session tab only needs the bound Workspace; asking for the whole
+    // project made every open wait on unrelated repositories.
+    const scope = url.searchParams.get('scope') === 'session' ? 'session' : 'project'
+    let onlyFeature: string | undefined
+    if (scope === 'session' && sessionId !== '') {
+      const session = optionalService(() => ctx.sessions)?.get(sessionId)
+      const bound = await boundWorkspaceOf(ctx, await canonicalPath(root), session)
+      onlyFeature = bound?.workspace
+    }
     writeJson(res, {
       ok: true,
-      value: await collectPulls(ctx, settings, { root, refresh, fetchImpl: options.fetchImpl }),
+      value: await collectPulls(ctx, settings, {
+        root,
+        refresh,
+        fetchImpl: options.fetchImpl,
+        scope,
+        ...(onlyFeature === undefined ? {} : { onlyFeature }),
+      }),
     })
   } catch (error) {
     writeJson(res, { ok: false, error: error instanceof Error ? error.message : String(error) })

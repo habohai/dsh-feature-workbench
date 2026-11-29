@@ -1,5 +1,5 @@
 /**
- * The panel-data route: features and document text.
+ * The panel-data route: workspaces and document text.
  *
  * Settings and pull requests need more services (configuration editor and
  * credentials), so they live on their own prefix and their own plugin row; a

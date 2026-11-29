@@ -1,5 +1,5 @@
 /**
- * Feature documents: scaffolding, writes, and the generated `WORKSPACE.md` index.
+ * Workspace documents: scaffolding, writes, and the generated `WORKSPACE.md` index.
  *
  * Every review or QA note belongs to exactly one PR directory and one author
  * file, so the next person debugging a bug can jump from the PR to the finding
@@ -10,6 +10,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import { canonicalPath, checkoutState, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
+import { describeReferences } from './refs.js'
 import { authorLabel, docRelativePath } from './layout.js'
 import type { DocKind } from './layout.js'
 
@@ -21,9 +22,28 @@ export const LEGACY_FEATURE_INDEX = 'FEATURE.md'
 
 /**
  * Whether a directory carries the Workspace marker (new or legacy name).
- * @param directory - feature directory.
+ * @param directory - workspace directory.
  * @returns true when either index file exists.
  */
+/**
+ * Resolve the project root above a directory that may itself be a Workspace.
+ *
+ * A Session can be opened directly in `<project>/<workspace>` (or inside one of
+ * its worktrees); the project root is the Workspace's parent, not the Workspace.
+ * @param directory - absolute directory to inspect.
+ * @returns the project root.
+ */
+export async function projectRootOf(directory: string): Promise<string> {
+  let probe = await canonicalPath(directory)
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (await isWorkspaceDirectory(probe)) return dirname(probe)
+    const parent = dirname(probe)
+    if (parent === probe) break
+    probe = parent
+  }
+  return canonicalPath(directory)
+}
+
 export async function isWorkspaceDirectory(directory: string): Promise<boolean> {
   return await pathExists(join(directory, WORKSPACE_INDEX)) || await pathExists(join(directory, LEGACY_FEATURE_INDEX))
 }
@@ -35,7 +55,7 @@ export interface DescribeOptions {
   timeoutMs?: number
 }
 
-/** One repository worktree inside a feature directory. */
+/** One repository worktree inside a workspace directory. */
 export interface FeatureRepo {
   /** Worktree slot/directory name. */
   name: string
@@ -64,10 +84,10 @@ export interface WrittenDoc {
   appended: boolean
 }
 
-/** Convention document placed in every feature's docs directory. */
+/** Convention document placed in every workspace's docs directory. */
 const DOCS_GUIDE = `# 文档目录规范
 
-本目录记录一个需求（feature）的全部文字材料。目录结构由 dsh-feature-workbench 维护，
+本目录记录一个需求（workspace）的全部文字材料。目录结构由 dsh-feature-workbench 维护，
 用 \`workspace_docs_write\` 写入可以自动落到正确位置并刷新 \`../WORKSPACE.md\` 索引。
 
 | 目录 / 文件 | 内容 | 写入方式 |
@@ -87,12 +107,12 @@ const DOCS_GUIDE = `# 文档目录规范
 `
 
 /**
- * Render the PRD scaffold for a feature.
- * @param feature - feature name.
+ * Render the PRD scaffold for a workspace.
+ * @param workspace - workspace name.
  * @returns Markdown template.
  */
-function prdTemplate(feature: string): string {
-  return `# ${feature} 需求说明（PRD）
+function prdTemplate(workspace: string): string {
+  return `# ${workspace} 需求说明（PRD）
 
 > 需求来源与原始链接（Gitee issue / PRD 文档）写在下面，验收标准必须可验证。
 
@@ -112,25 +132,31 @@ function prdTemplate(feature: string): string {
 }
 
 /**
- * Render the generated feature index.
- * @param feature - feature name.
+ * Render the generated workspace index.
+ * @param workspace - workspace name.
  * @param repos - repository table rows.
- * @param docs - document paths relative to the feature directory.
+ * @param docs - document paths relative to the workspace directory.
  * @param docsDir - configured docs directory name.
  * @returns Markdown document.
  */
-function featureIndex(feature: string, repos: FeatureRepo[], docs: string[], docsDir: string): string {
+function workspaceIndex(
+  workspace: string,
+  repos: FeatureRepo[],
+  docs: string[],
+  docsDir: string,
+  references: Array<{ slot: string, branch: string, ref: string, present?: boolean }> = [],
+): string {
   const repoRows = repos.length === 0
     ? '| — | — | — | — |'
     : repos.map(repo => `| \`${repo.name}\` | \`${repo.repository ?? repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
   const docLines = docs.length === 0
     ? '- （尚未写入文档）'
     : docs.map(path => `- [\`${path}\`](${path.split(sep).join('/')})`).join('\n')
-  return `# ${feature}
+  return `# ${workspace}
 
 <!-- 本文件由 dsh-feature-workbench 生成：写入文档或创建/移除工作树时会刷新，手改会被覆盖。 -->
 
-> 一个需求一个目录：\`${feature}/<worktree-slot>\` 是各仓库的工作树；同一真实仓库可以有多个 slot，分支与仓库名保持不变；
+> 一个需求一个目录：\`${workspace}/<worktree-slot>\` 是各仓库的工作树；同一真实仓库可以有多个 slot，分支与仓库名保持不变；
 > 文档统一放在 \`${docsDir}/\`，评审与提问、Bug 详情都能从这里查到。
 
 ## 仓库工作树
@@ -138,7 +164,13 @@ function featureIndex(feature: string, repos: FeatureRepo[], docs: string[], doc
 | Worktree | 真实仓库 | 分支 | 目录 |
 | --- | --- | --- | --- |
 ${repoRows}
+${references.length === 0 ? '' : `
+## 参考仓库（只读）
 
+| Slot | 分支 | 说明 |
+| --- | --- | --- |
+${references.map(reference => `| \`${reference.slot}\` | \`${reference.branch}\` | 只读参考，固定在 \`${reference.ref}\`；不建分支、不参与 PR |`).join('\n')}
+`}
 ## 文档
 
 ${docLines}
@@ -166,34 +198,34 @@ async function writeIfMissing(target: string, content: string): Promise<boolean>
 }
 
 /**
- * Scaffold the docs tree of a feature without touching existing files.
- * @param featureDir - feature directory.
+ * Scaffold the docs tree of a workspace without touching existing files.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
- * @param feature - feature name.
+ * @param workspace - workspace name.
  * @returns relative document paths.
  */
 export async function ensureDocsTree(
-  featureDir: string,
+  workspaceDir: string,
   settings: WorkbenchSettings,
-  feature: string,
+  workspace: string,
 ): Promise<string[]> {
-  const docsDir = join(featureDir, settings.docsDir)
+  const docsDir = join(workspaceDir, settings.docsDir)
   await mkdir(join(docsDir, 'pr'), { recursive: true })
   await mkdir(join(docsDir, 'bugs'), { recursive: true })
   await mkdir(join(docsDir, 'notes'), { recursive: true })
   await writeIfMissing(join(docsDir, 'README.md'), DOCS_GUIDE)
-  await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(feature))
-  return listDocs(featureDir, settings)
+  await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(workspace))
+  return listDocs(workspaceDir, settings)
 }
 
 /**
- * List every Markdown document inside a feature, sorted by path.
- * @param featureDir - feature directory.
+ * List every Markdown document inside a workspace, sorted by path.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
- * @returns paths relative to the feature directory, using the platform separator.
+ * @returns paths relative to the workspace directory, using the platform separator.
  */
-export async function listDocs(featureDir: string, settings: WorkbenchSettings): Promise<string[]> {
-  const docsDir = join(featureDir, settings.docsDir)
+export async function listDocs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
+  const docsDir = join(workspaceDir, settings.docsDir)
   const found: string[] = []
   const walk = async (directory: string): Promise<void> => {
     let entries
@@ -205,7 +237,7 @@ export async function listDocs(featureDir: string, settings: WorkbenchSettings):
     for (const entry of entries) {
       const target = join(directory, entry.name)
       if (entry.isDirectory()) await walk(target)
-      else if (entry.isFile() && entry.name.endsWith('.md')) found.push(relative(featureDir, target))
+      else if (entry.isFile() && entry.name.endsWith('.md')) found.push(relative(workspaceDir, target))
     }
   }
   await walk(docsDir)
@@ -214,18 +246,18 @@ export async function listDocs(featureDir: string, settings: WorkbenchSettings):
 
 /**
  * Append or replace one document.
- * @param featureDir - feature directory.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
  * @param request - kind, title, body, author, PR, and write mode.
  * @returns the written path and whether it was created or appended.
  */
 export async function writeDoc(
-  featureDir: string,
+  workspaceDir: string,
   settings: WorkbenchSettings,
   request: WriteDocRequest,
 ): Promise<WrittenDoc> {
   const relativePath = docRelativePath(settings, request.kind, request)
-  const target = join(featureDir, relativePath)
+  const target = join(workspaceDir, relativePath)
   const exists = await pathExists(target)
   const stamp = new Date().toISOString()
   const author = authorLabel(request.author)
@@ -245,26 +277,29 @@ export async function writeDoc(
 }
 
 /**
- * Describe the worktrees currently sitting in a feature directory.
- * @param featureDir - feature directory.
+ * Describe the worktrees currently sitting in a workspace directory.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
  * @param options - cancellation, timeout, and whether to include dirty state.
  * @returns repository rows sorted by name.
  */
-export async function describeFeatureRepos(
-  featureDir: string,
+export async function describeWorkspaceRepos(
+  workspaceDir: string,
   settings: WorkbenchSettings,
   options: DescribeOptions = {},
 ): Promise<FeatureRepo[]> {
   const { includeStatus = false, signal, timeoutMs } = options
   let entries
   try {
-    entries = await readdir(featureDir, { withFileTypes: true })
+    entries = await readdir(workspaceDir, { withFileTypes: true })
   } catch {
     return []
   }
   const directories = entries
-    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== settings.docsDir)
+    .filter(entry => entry.isDirectory()
+      && !entry.name.startsWith('.')
+      && entry.name !== settings.docsDir
+      && entry.name !== 'refs')
     .map(entry => entry.name)
   // Describe the worktrees concurrently: each one costs a couple of Git calls.
   const limit = 6
@@ -273,7 +308,7 @@ export async function describeFeatureRepos(
   const rows: FeatureRepo[] = []
   for (const group of groups) {
     const described = await Promise.all(group.map(async (name): Promise<FeatureRepo | undefined> => {
-      const directory = join(featureDir, name)
+      const directory = join(workspaceDir, name)
       const top = await repositoryRoot(directory, { signal, timeoutMs })
       if (top === undefined) return undefined
       if (top !== await canonicalPath(directory)) return undefined
@@ -296,25 +331,26 @@ export async function describeFeatureRepos(
 
 /**
  * Regenerate `WORKSPACE.md` from the directory's current contents.
- * @param featureDir - feature directory.
+ * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
- * @param feature - feature name.
+ * @param workspace - workspace name.
  * @param options - cancellation and timeout.
  * @returns the index path and the documents it links.
  */
-export async function syncFeatureIndex(
-  featureDir: string,
+export async function syncWorkspaceIndex(
+  workspaceDir: string,
   settings: WorkbenchSettings,
-  feature: string,
+  workspace: string,
   options: DescribeOptions = {},
 ): Promise<{ path: string; docs: string[] }> {
-  const repos = await describeFeatureRepos(featureDir, settings, options)
-  const docs = await listDocs(featureDir, settings)
-  const target = join(featureDir, WORKSPACE_INDEX)
-  await writeFile(target, featureIndex(feature, repos, docs, settings.docsDir), 'utf8')
+  const repos = await describeWorkspaceRepos(workspaceDir, settings, options)
+  const docs = await listDocs(workspaceDir, settings)
+  const references = await describeReferences(workspaceDir, { signal: options.signal, timeoutMs: options.timeoutMs ?? 15_000 })
+  const target = join(workspaceDir, WORKSPACE_INDEX)
+  await writeFile(target, workspaceIndex(workspace, repos, docs, settings.docsDir, references), 'utf8')
   // The old marker is replaced, so one directory has exactly one index.
-  if (target !== join(featureDir, LEGACY_FEATURE_INDEX)) {
-    await rm(join(featureDir, LEGACY_FEATURE_INDEX), { force: true })
+  if (target !== join(workspaceDir, LEGACY_FEATURE_INDEX)) {
+    await rm(join(workspaceDir, LEGACY_FEATURE_INDEX), { force: true })
   }
   return { path: target, docs }
 }

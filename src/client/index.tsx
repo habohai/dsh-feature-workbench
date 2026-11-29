@@ -1,5 +1,5 @@
 /**
- * Client half: one right-sidebar tab that shows the feature workspaces of the
+ * Client half: one right-sidebar tab that shows the workspace workspaces of the
  * Session currently on screen.
  *
  * Registration follows the Host's two-stage tab contract: a tab type (which also
@@ -7,7 +7,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { AdminBody, PanelBody } from './panel.js'
+import { AdminBody, HISTORY_TAB_ID, HistoryBody, PanelBody, REVIEW_TAB_ID, ReviewBody } from './panel.js'
 import { WORKBENCH_LOGO_DATA_URL } from './logo.js'
 import { SettingsCard } from './settings.js'
 import type { ClientContext } from './types.js'
@@ -66,9 +66,9 @@ function WorkbenchIcon(props: { size?: number }): ReactNode {
 /** Tab chip content: glyph plus the tab name. */
 function TabTitle(props: { label?: string }): ReactNode {
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, lineHeight: 1 }}>
       <WorkbenchIcon size={16} />
-      <span>{props.label ?? 'Workspace'}</span>
+      <span style={{ lineHeight: '16px', whiteSpace: 'nowrap' }}>{props.label ?? '工作台'}</span>
     </span>
   )
 }
@@ -92,6 +92,8 @@ export function registerPanel(ctx: ClientContext): () => void {
     guideTitle: string
     description: string
     order: number
+    /** Whether the tab also appears in the sidebar guide; review opens on demand. */
+    guide?: boolean
     body: ReactNode
   }): void => {
     try {
@@ -100,13 +102,15 @@ export function registerPanel(ctx: ClientContext): () => void {
         kind: spec.kind,
         priority: 'extension',
         title: () => spec.title,
-        guide: [{
-          id: spec.id,
-          order: spec.order,
-          title: () => spec.guideTitle,
-          description: () => spec.description,
-          icon: WorkbenchIcon,
-        }],
+        ...(spec.guide === false ? {} : {
+          guide: [{
+            id: spec.id,
+            order: spec.order,
+            title: () => spec.guideTitle,
+            description: () => spec.description,
+            icon: WorkbenchIcon,
+          }],
+        }),
       }))
     } catch (error) {
       console.warn(`[dsh-feature-workbench] 页签类型注册失败：${error instanceof Error ? error.message : String(error)}`)
@@ -130,23 +134,49 @@ export function registerPanel(ctx: ClientContext): () => void {
   }
 
   registerTab({
-    id: TAB_ID,
-    kind: TAB_KIND,
-    title: 'Workspace',
-    guideTitle: 'Workspace',
-    description: '本会话的 Workspace：一组仓库工作树、分支与 PR 文档',
-    order: 45,
-    body: <PanelBody ctx={ctx} />,
+    id: HISTORY_TAB_ID,
+    kind: HISTORY_TAB_ID,
+    title: '提交与改动',
+    guideTitle: '提交与改动',
+    description: '分支最近的提交与未提交改动',
+    order: 48,
+    guide: false,
+    body: <HistoryBody ctx={ctx} />,
   })
+
+  registerTab({
+    id: REVIEW_TAB_ID,
+    kind: REVIEW_TAB_ID,
+    title: '变更审查',
+    guideTitle: '变更审查',
+    description: 'PR 本地改动与文件对比',
+    order: 47,
+    guide: false,
+    body: <ReviewBody ctx={ctx} />,
+  })
+
   registerTab({
     id: ADMIN_TAB_ID,
     kind: ADMIN_TAB_KIND,
-    title: 'Workspace 管理',
-    guideTitle: 'Workspace 管理',
-    description: '其它需求的 Workspace、遗留工作树与清理',
+    title: '管理',
+    guideTitle: '工作台管理',
+    description: '项目里其它 Workspace、遗留工作树与清理',
     order: 46,
     body: <AdminBody ctx={ctx} />,
   })
+  // The Session-scoped view lives in the conversation's view ring (next to
+  // 轨迹 / 统计); only the management page stays in the right sidebar.
+  const SessionView = (props: { sessionId?: string }): ReactNode => <PanelBody ctx={ctx} sessionId={props.sessionId} />
+  try {
+    disposers.push(ctx.slots.inject('conversation.view', () => ctx.slots.register({
+      name: 'conversation.view',
+      id: TAB_ID,
+      order: 20,
+      label: () => '工作台',
+    }, SessionView)))
+  } catch {
+    console.warn('[dsh-feature-workbench] conversation.view 槽位注册失败（工作台页签降级为无）')
+  }
   return () => {
     for (const dispose of disposers.reverse()) dispose()
   }
@@ -165,7 +195,7 @@ export function registerSettingsSection(ctx: ClientContext): () => void {
           name: 'settings.section',
           id: 'dsh-feature-workbench',
           order: 210,
-          label: () => 'Workspace',
+          label: () => '工作台',
         },
         SettingsCard,
       ))

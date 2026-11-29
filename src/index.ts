@@ -1,12 +1,13 @@
 /**
- * Feature workbench: one directory per requirement, one worktree per repository.
+ * Workspace workbench: one directory per requirement, one worktree per repository.
  *
  * The bundle is Host-only and imports no DSH package, so a locally linked
  * install resolves with plain Node resolution from its own directory.
  */
 
 import { normalizeConfig } from './config.js'
-import { migrateBindings } from './bindings.js'
+import { migrateBindings, rememberedBySession } from './bindings.js'
+import { importLegacyBindings, pruneLedger } from './ledger.js'
 import type { WorkbenchContext } from './dsh.js'
 import { registerWorkbenchRoutes } from './routes.js'
 import { registerSettingsRoutes } from './settings-routes.js'
@@ -19,15 +20,21 @@ export const name = 'feature-workbench'
 export const inject = ['tools', 'workingDirectory', 'systemPrompt'] as const
 
 /** Deployment-wide convention paragraph added to every agent's system prompt. */
-const PROMPT_SECTION = `Feature Workspace: give each requirement one workspace directory under the session project, \
-<feature>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
-such as <repository>-<feature> or a new folder per branch. Create one with workspace_create, find an \
-existing Workspace directory or a legacy git worktree with workspace_list, and fold a scattered checkout into a feature \
+const PROMPT_SECTION = `Workspace: give each requirement one workspace directory under the session project, \
+<workspace>/<repository>, holding that repository's own Git worktree and branch. Do not create sibling checkouts \
+such as <repository>-<workspace> or a new folder per branch. Create one with workspace_create, find an \
+existing Workspace directory or a legacy git worktree with workspace_list, and fold a scattered checkout into a workspace \
 with workspace_adopt.
-Feature documents live in <feature>/docs: prd.md and design.md at the top, per-PR review findings in \
+Workspace documents live in <workspace>/docs: prd.md and design.md at the top, per-PR review findings in \
 pr/<pr>/review-<agent>.md, QA records in pr/<pr>/qa-<agent>.md, and bug details in bugs/<date>-<title>.md. \
 Write them with workspace_docs_write, giving each reviewer agent its own author label, so later bug work can read \
-the questions that were raised on the PR.`
+the questions that were raised on the PR.
+
+One Session may own several Workspaces, but exactly one is active: the Workspace its working directory is inside. \
+Treat that one as the current requirement — write its documents there and change code in its repositories. \
+Switching (bind a Workspace, enter a worktree, or workspace_create with enter) changes the active Workspace and the \
+default docs destination. When the session is not inside any Workspace, pass workspace explicitly to \
+workspace_docs_write.`
 
 /**
  * Register the tools and the convention paragraph.
@@ -49,9 +56,29 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   }
   const registerPanel = (scoped: WorkbenchContext): void => registerWorkbenchRoutes(scoped, settings)
   const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
-  // Normalize the remembered-worktrees cache once per start: drop vanished
-  // projects, collapse repository-level entries into their Workspace.
-  void migrateBindings().catch(() => undefined)
+  // Normalize the remembered cache, then seed the plugin ledger from it and
+  // drop Workspaces that no longer exist. Each step is independent so one
+  // failure cannot skip the others.
+  void (async () => {
+    try {
+      await migrateBindings()
+    } catch {
+      // A corrupt cache should not stop the ledger import below.
+    }
+    try {
+      const remembered = await rememberedBySession()
+      for (const [sessionId, record] of Object.entries(remembered)) {
+        await importLegacyBindings(record.projectRoot, { [sessionId]: record.workspaces })
+      }
+    } catch {
+      // Importing is best effort; live cwd is reconciled on panel reads.
+    }
+    try {
+      await pruneLedger()
+    } catch {
+      // Pruning is best effort.
+    }
+  })()
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
     ctx.inject(['webServer', 'sessions', 'workingDirectory', 'agents'], registerPanel)

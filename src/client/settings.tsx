@@ -1,5 +1,5 @@
 /**
- * Settings page of the feature workbench.
+ * Settings page of the workspace workbench.
  *
  * Two independent concerns share this card: the plugin's own configuration
  * (written to the profile patch through the configuration editor) and the Gitee
@@ -73,7 +73,7 @@ function TokenHostRow(props: {
 /** The settings card registered into the `settings.section` slot. */
 export function SettingsCard(): ReactNode {
   return (
-    <ErrorBoundary label="Workspace 设置">
+    <ErrorBoundary label="工作台设置">
       <SettingsCardInner />
     </ErrorBoundary>
   )
@@ -269,7 +269,7 @@ function SettingsCardInner(): ReactNode {
       </div>
 
       {message === undefined ? null : (
-        <div style={{ color: message.tone === 'error' ? TOKEN.warning : TOKEN.muted, fontSize: 11.5, lineHeight: 1.6 }}>
+        <div style={{ color: message.tone === 'error' ? TOKEN.danger : TOKEN.muted, fontSize: 11.5, lineHeight: 1.6 }}>
           {message.text}
         </div>
       )}

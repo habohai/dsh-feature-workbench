@@ -50,17 +50,24 @@ test('the panel renders and opens the create form', async () => {
   window.HTMLElement.prototype.scrollIntoView = () => {}
   window.requestAnimationFrame ??= (callback) => setTimeout(callback, 0)
 
-  const features = {
+  const workspaces = {
     root: '/tmp/project',
-    features: [{
+    workspaces: [{
       name: 'feat-demo',
       dir: '/tmp/project/feat-demo',
-      repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
+      repos: [{
+        name: 'taichu-info',
+        path: '/tmp/project/feat-demo/taichu-info',
+        branch: 'feat/demo',
+        dirty: false,
+        integrationBranch: 'dev',
+        release: { state: 'pending', branch: 'dev', ahead: 1, behind: 2 },
+      }],
       docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
     }],
     legacy: [],
     warnings: [],
-    boundFeature: 'feat-demo',
+    boundWorkspace: 'feat-demo',
     boundRepo: 'taichu-info',
     sessionLabel: 'dcu-mlu 监控',
     scannedAt: new Date().toISOString(),
@@ -78,21 +85,38 @@ test('the panel renders and opens the create form', async () => {
         dirty: false,
         currentBranch: 'main',
         defaultBranch: 'main',
-        branches: ['main', 'feat/some-long-feature', 'origin/main'],
+        branches: ['main', 'feat/some-long-workspace', 'origin/main'],
       }])
     }
-    if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, features: [], notes: [], scannedAt: '' })
+    if (String(url).includes('/pulls')) return envelope({
+      tokenConfigured: true,
+      workspaces: [{
+        workspace: 'feat-demo',
+        repos: [{
+          repo: 'taichu-info',
+          host: 'gitee.com',
+          ownerRepo: 'acme/taichu-info',
+          branch: 'feat/demo',
+          pulls: [
+            { number: 7, title: '进行中的改动', state: 'open', branch: 'feat/demo', url: 'https://gitee.com/acme/taichu-info/pulls/7', updatedAt: '' },
+            { number: 8, title: '已经合入的改动', state: 'merged', branch: 'feat/demo', url: 'https://gitee.com/acme/taichu-info/pulls/8', updatedAt: '' },
+          ],
+        }],
+      }],
+      notes: [],
+      scannedAt: '',
+    })
     if (String(url).includes('/bindings')) {
       return envelope({
-        active: { feature: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
+        active: { workspace: 'feat-demo', slot: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info' },
         entries: [
-          { path: '/tmp/project/feat-demo/taichu-info', feature: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
-          { path: '/tmp/project/feat-demo/taichu-api', feature: 'feat-demo', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
+          { path: '/tmp/project/feat-demo/taichu-info', workspace: 'feat-demo', slot: 'taichu-info', branch: 'feat/demo', lastUsedAt: '' },
+          { path: '/tmp/project/feat-demo/taichu-api', workspace: 'feat-demo', slot: 'taichu-api', branch: 'feat/other', lastUsedAt: '' },
         ],
       })
     }
     if (String(url).includes('/doc')) return envelope({ path: 'docs/prd.md', text: '# PRD\n正文内容', bytes: 12, truncated: false })
-    return envelope(features)
+    return envelope(workspaces)
   }
 
   let loaded
@@ -118,7 +142,7 @@ test('the panel renders and opens the create form', async () => {
     },
   }
   module.apply(ctx)
-  const Body = registered.get('sidebar.right.pane.tab:dsh-feature-workbench')
+  const Body = registered.get('conversation.view:dsh-feature-workbench')
   assert.ok(Body !== undefined, 'panel body registered')
 
   const { createRoot } = await import('react-dom/client')
@@ -133,13 +157,16 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /会话/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
     // Humans read the title; the raw id stays in the tooltip only.
     assert.match(container.textContent, /dcu-mlu 监控/u)
+    // Ownership is always rendered, even when nobody owns the Workspace.
+    assert.match(container.textContent, /未绑定/u)
+    assert.match(container.textContent, /集成发布：dev/u)
     assert.doesNotMatch(container.textContent, /session-x/u)
     // Two remembered worktrees of the same requirement collapse into one row.
-    assert.match(container.textContent, /已绑定 · 1/u)
+    assert.match(container.textContent, /最近使用 · 1/u)
     // The Workspace directory itself must be visible on the card.
     assert.match(container.textContent, /\/tmp\/project\/feat-demo/u)
     assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
-    assert.doesNotMatch(container.textContent, /已绑定 · 2/u)
+    assert.doesNotMatch(container.textContent, /最近使用 · 2/u)
 
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.
@@ -155,15 +182,38 @@ test('the panel renders and opens the create form', async () => {
     backButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 50))
 
-    const addButton = [...container.querySelectorAll('button')].find(button => button.textContent === '添加仓库')
+    const addButton = [...container.querySelectorAll('button')].find(button => button.textContent === '＋ 添加开发仓库')
     assert.ok(addButton !== undefined)
     addButton.click()
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    assert.match(container.textContent, /添加仓库 · feat-demo/u)
+    assert.match(container.textContent, /添加开发仓库 · feat-demo/u)
     assert.equal(container.querySelector('input[placeholder="feat-dcu-mlu"]').readOnly, true)
     assert.equal([...container.querySelectorAll('input[type="checkbox"]')].at(-1).checked, false)
     ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    // 添加参考仓库 is its own page with the same repo picker and an existing-branch choice.
+    const refButton = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('添加参考仓库'))
+    assert.ok(refButton !== undefined)
+    refButton.click()
+    await new Promise(resolveNext => setTimeout(resolveNext, 80))
+    assert.match(container.textContent, /添加参考仓库 · feat-demo/u)
+    assert.match(container.textContent, /2\. 选择分支/u)
+    assert.match(container.textContent, /taichu-info/u)
+    ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
+    await new Promise(resolveNext => setTimeout(resolveNext, 40))
+    // Only in-progress PRs show; merged ones fold behind a toggle.
+    assert.match(container.textContent, /进行中的改动/u)
+    assert.doesNotMatch(container.textContent, /已经合入的改动/u)
+    assert.match(container.textContent, /已合并\/已关闭 1 个/u)
+    const prLink = [...container.querySelectorAll('a')].find(link => link.textContent?.includes('#7'))
+    assert.ok(prLink !== undefined)
+    prLink.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 30))
+    assert.match(container.textContent, /在 DSH 浏览器打开/u)
+    assert.match(container.textContent, /在系统浏览器打开/u)
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 20))
+
     const removeButton = [...container.querySelectorAll('button')].find(button => button.textContent === '移除')
     assert.ok(removeButton !== undefined)
     removeButton.click()
@@ -206,16 +256,16 @@ test('the panel renders and opens the create form', async () => {
     search.value = 'some-long'
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
-    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
     assert.ok(option !== undefined, 'existing branch listed')
     option.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 40))
     assert.equal(search.isConnected, false, 'picker closed after choosing')
-    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
     assert.ok(reassigned !== undefined, 'chosen branch shown on the trigger')
 
     // Choosing the branch the main checkout holds offers the release option.
-    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-feature'))
+    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
     reopened.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolveNext => setTimeout(resolveNext, 60))
     const mainOption = [...container.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('main'))
@@ -245,10 +295,10 @@ test('a crashing panel reports the error instead of rendering blank', async () =
   globalThis.getComputedStyle = window.getComputedStyle.bind(window)
   globalThis.fetch = async () => envelope({
     root: '/tmp/project',
-    features: [],
+    workspaces: [],
     legacy: [],
     warnings: [],
-    boundFeature: 'feat-demo',
+    boundWorkspace: 'feat-demo',
     boundRepo: 'taichu-info',
     sessionLabel: 'dcu-mlu 监控',
     scannedAt: '',
@@ -280,7 +330,7 @@ test('a crashing panel reports the error instead of rendering blank', async () =
     },
   }
   module.apply(ctx)
-  const Body = registered.get('sidebar.right.pane.tab:dsh-feature-workbench')
+  const Body = registered.get('conversation.view:dsh-feature-workbench')
 
   const { createRoot } = await import('react-dom/client')
   const container = document.getElementById('root')

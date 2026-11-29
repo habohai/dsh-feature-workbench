@@ -1,13 +1,13 @@
 /**
- * Migrate legacy worktrees into the feature layout.
+ * Migrate legacy worktrees into the workspace layout.
  *
  * Legacy worktrees are registered by a main checkout in the project root but sit
- * directly in that root (`<repo>-<feature>`). Migration moves each one into
- * `<feature>/<repo>` with `git worktree move`, which carries the branch and any
+ * directly in that root (`<repo>-<workspace>`). Migration moves each one into
+ * `<workspace>/<repo>` with `git worktree move`, which carries the branch and any
  * uncommitted changes, then re-points the working directory of every live
  * Session whose cwd was inside the moved directory.
  *
- * The first call is a dry run: it returns the plan, inferred feature names, and
+ * The first call is a dry run: it returns the plan, inferred workspace names, and
  * the Sessions that would be re-pointed. Passing `dryRun: false` executes it.
  * `paths` narrows the set to the named legacy worktrees; everything else under
  * the root is left alone.
@@ -18,17 +18,17 @@ import { join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { AgentsServiceLike, WorkbenchContext, ToolRunContext } from './dsh.js'
 import { canonicalPath, git, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
-import { featurePath, requireFeatureName } from './layout.js'
-import { ensureDocsTree, syncFeatureIndex } from './docs.js'
+import { workspacePath, requireWorkspaceName } from './layout.js'
+import { ensureDocsTree, syncWorkspaceIndex } from './docs.js'
 import { rewriteRemembered } from './bindings.js'
 import { scanProject } from './workspaces.js'
 import { invalidatePanel } from './panel-data.js'
 import { invalidatePulls } from './pulls.js'
 
-/** Feature names implied by a branch kind. */
+/** Workspace names implied by a branch kind. */
 const BRANCH_KIND: Readonly<Record<string, string>> = {
   feat: 'feat',
-  feature: 'feat',
+  workspace: 'feat',
   fix: 'fix',
   bug: 'fix',
   hotfix: 'fix',
@@ -38,7 +38,7 @@ const BRANCH_KIND: Readonly<Record<string, string>> = {
 
 /** One manual grouping supplied by the caller. */
 export interface MigrationGroup {
-  feature: string
+  workspace: string
   paths: readonly string[]
 }
 
@@ -48,18 +48,18 @@ export interface MigrateArgs {
   groups?: MigrationGroup[]
   /** Restrict the migration to these legacy worktrees (directory name or absolute path). */
   paths?: string[]
-  /** Put every migrated worktree into this feature, keeping each branch as it is. */
-  feature?: string
+  /** Put every migrated worktree into this workspace, keeping each branch as it is. */
+  workspace?: string
 }
 
 /** One planned or executed migration. */
 export interface MigrateRow {
   repo: string
-  feature: string
+  workspace: string
   from: string
   to: string
   branch: string
-  /** Where the feature name came from, so a dry run can be reviewed. */
+  /** Where the workspace name came from, so a dry run can be reviewed. */
   inferred: 'branch' | 'directory' | 'group' | 'argument' | 'unknown'
   /** Live Sessions whose cwd would move with the worktree. */
   sessions: string[]
@@ -79,7 +79,7 @@ export interface MigrateResult {
 }
 
 /**
- * Sanitize a candidate feature name into a directory segment.
+ * Sanitize a candidate workspace name into a directory segment.
  * @param value - raw name.
  * @returns a safe segment, or undefined when nothing usable remains.
  */
@@ -92,7 +92,7 @@ function sanitizeFeature(value: string): string | undefined {
 }
 
 /**
- * Infer a feature name for one legacy worktree.
+ * Infer a workspace name for one legacy worktree.
  *
  * The branch is the canonical intent (`feat/dcu-mlu` → `feat-dcu-mlu`). When the
  * branch has no recognized kind, the directory suffix after the repository name
@@ -101,22 +101,22 @@ function sanitizeFeature(value: string): string | undefined {
  * @param branch - checked-out branch.
  * @param repo - owning repository name.
  * @param directoryName - legacy directory name.
- * @returns the feature name and its source.
+ * @returns the workspace name and its source.
  */
-export function inferFeature(branch: string, repo: string, directoryName: string): { feature?: string; inferred: MigrateRow['inferred'] } {
+export function inferFeature(branch: string, repo: string, directoryName: string): { workspace?: string; inferred: MigrateRow['inferred'] } {
   const match = /^([A-Za-z]+)[/_](.+)$/u.exec(branch)
   if (match !== null) {
     const kind = BRANCH_KIND[match[1].toLowerCase()]
     if (kind !== undefined) {
-      const feature = sanitizeFeature(`${kind}-${match[2]}`)
-      if (feature !== undefined) return { feature, inferred: 'branch' }
+      const workspace = sanitizeFeature(`${kind}-${match[2]}`)
+      if (workspace !== undefined) return { workspace, inferred: 'branch' }
     }
   }
   for (const separator of ['-', '_']) {
     const prefix = `${repo}${separator}`
     if (directoryName.startsWith(prefix) && directoryName.length > prefix.length) {
-      const feature = sanitizeFeature(`feat-${directoryName.slice(prefix.length)}`)
-      if (feature !== undefined) return { feature, inferred: 'directory' }
+      const workspace = sanitizeFeature(`feat-${directoryName.slice(prefix.length)}`)
+      if (workspace !== undefined) return { workspace, inferred: 'directory' }
     }
   }
   return { inferred: 'unknown' }
@@ -153,7 +153,7 @@ async function affectedSessions(
 
 /**
  * Move one legacy worktree and re-point affected Sessions.
- * @param request - feature context plus one plan row.
+ * @param request - workspace context plus one plan row.
  * @returns the executed row.
  */
 async function moveOne(request: {
@@ -161,16 +161,16 @@ async function moveOne(request: {
   settings: WorkbenchSettings
   exec: ToolRunContext
   agents: AgentsServiceLike
-  feature: string
+  workspace: string
   from: string
   repo: string
   branch: string
   inferred: MigrateRow['inferred']
 }): Promise<MigrateRow> {
-  const { ctx, settings, exec, agents, feature, from, repo, branch, inferred } = request
+  const { ctx, settings, exec, agents, workspace, from, repo, branch, inferred } = request
   const root = (await resolveRootOf(ctx, settings, exec))
-  const to = join(featurePath(root, feature), repo)
-  const row: MigrateRow = { repo, feature, from, to, branch, inferred, sessions: [], skip: false }
+  const to = join(workspacePath(root, workspace), repo)
+  const row: MigrateRow = { repo, workspace, from, to, branch, inferred, sessions: [], skip: false }
   const affected = await affectedSessions(ctx, agents, from)
   row.sessions = affected.map(item => `${safeSessionId(item.agent)} ${item.cwd}`)
   if (await pathExists(to)) {
@@ -183,14 +183,14 @@ async function moveOne(request: {
   }
   const registration = entries.find(entry => entry.path === from)
   if (registration?.locked === true) return { ...row, skip: true, reason: '工作树已锁定' }
-  await mkdir(join(featurePath(root, feature)), { recursive: true })
+  await mkdir(join(workspacePath(root, workspace)), { recursive: true })
   const moved = await git(['-C', main.path, 'worktree', 'move', from, to], {
     signal: exec.signal,
     timeoutMs: settings.gitTimeoutMs,
     allowFailure: true,
   })
   if (!moved.ok) return { ...row, error: moved.detail }
-  await rewriteRemembered(from, to, { feature, slot: repo })
+  await rewriteRemembered(from, to, { workspace, slot: repo })
   for (const item of affected) {
     const suffix = relative(from, item.cwd)
     const next = suffix === '' ? to : join(to, suffix)
@@ -246,8 +246,8 @@ export async function migrateLegacyWorktrees(
   const scan = await scanProject(root, settings, { signal: exec.signal })
   const manual = new Map<string, string>()
   for (const group of args.groups ?? []) {
-    const feature = requireFeatureName(group.feature)
-    for (const path of group.paths) manual.set(path, feature)
+    const workspace = requireWorkspaceName(group.workspace)
+    for (const path of group.paths) manual.set(path, workspace)
   }
   const dryRun = args.dryRun !== false
   const rows: MigrateRow[] = []
@@ -256,7 +256,7 @@ export async function migrateLegacyWorktrees(
   // `paths` restricts the migration set: an omitted path keeps every legacy
   // worktree, an empty list selects none. Both the directory name and the
   // canonical absolute path are accepted.
-  const forced = args.feature === undefined || args.feature.trim() === '' ? undefined : requireFeatureName(args.feature)
+  const forced = args.workspace === undefined || args.workspace.trim() === '' ? undefined : requireWorkspaceName(args.workspace)
   const wanted = args.paths === undefined ? undefined : new Set(args.paths.map(entry => entry.trim()).filter(entry => entry !== ''))
   const matched = new Set<string>()
   for (const item of scan.legacy) {
@@ -269,17 +269,17 @@ export async function migrateLegacyWorktrees(
       matched.add(hit)
     }
     const grouped = manual.get(item.path) ?? manual.get(from) ?? manual.get(directoryName)
-    let feature = forced ?? grouped
+    let workspace = forced ?? grouped
     let inferred: MigrateRow['inferred'] = forced === undefined ? 'group' : 'argument'
-    if (feature === undefined) {
+    if (workspace === undefined) {
       const guess = inferFeature(item.branch, item.repo, directoryName)
-      feature = guess.feature
+      workspace = guess.workspace
       inferred = guess.inferred
     }
-    if (feature === undefined) {
+    if (workspace === undefined) {
       rows.push({
         repo: item.repo,
-        feature: '',
+        workspace: '',
         from,
         to: '',
         branch: item.branch,
@@ -290,10 +290,10 @@ export async function migrateLegacyWorktrees(
       })
       continue
     }
-    const target = join(featurePath(root, feature), item.repo)
+    const target = join(workspacePath(root, workspace), item.repo)
     const planned: MigrateRow = {
       repo: item.repo,
-      feature,
+      workspace,
       from,
       to: target,
       branch: item.branch,
@@ -311,14 +311,14 @@ export async function migrateLegacyWorktrees(
       rows.push(planned)
       continue
     }
-    const executed = await moveOne({ ctx, settings, exec, agents, feature, from, repo: item.repo, branch: item.branch, inferred })
+    const executed = await moveOne({ ctx, settings, exec, agents, workspace, from, repo: item.repo, branch: item.branch, inferred })
     rows.push(executed)
-    if (executed.error === undefined && !executed.skip) featureDirs.add(join(root, feature))
+    if (executed.error === undefined && !executed.skip) featureDirs.add(join(root, workspace))
   }
   if (!dryRun) {
     for (const directory of featureDirs) {
       await ensureDocsTree(directory, settings, directory.slice(root.length + 1))
-      await syncFeatureIndex(directory, settings, directory.slice(root.length + 1), {
+      await syncWorkspaceIndex(directory, settings, directory.slice(root.length + 1), {
         signal: exec.signal,
         timeoutMs: settings.gitTimeoutMs,
       })
@@ -331,7 +331,7 @@ export async function migrateLegacyWorktrees(
       if (matched.has(entry)) continue
       rows.push({
         repo: '',
-        feature: '',
+        workspace: '',
         from: entry,
         to: '',
         branch: '',

@@ -1,5 +1,5 @@
 /**
- * Host routes serving the Web panel: `/workspace/api/{features,doc}`.
+ * Host routes serving the Web panel: `/workspace/api/{workspaces,doc}`.
  *
  * A panel is a browser view of Git state, so it asks the Host. Responses use one
  * envelope shape (`{ ok, value, error }`); HTTP is always 200 and the client
@@ -10,11 +10,40 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
 import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
+import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
+import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
+import { readSessionProjections } from './session-state.js'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+/**
+ * Resolve a promise or fall back after a deadline.
+ *
+ * Panel reads must stay responsive even when one optional source (a DSH
+ * projection scan, a title lookup) stalls; callers get the fallback instead.
+ * @param promise - work to bound.
+ * @param ms - deadline in milliseconds.
+ * @param fallback - value returned on timeout or failure.
+ * @returns the work's value or the fallback.
+ */
+export async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms)
+      }),
+    ])
+  } catch {
+    return fallback
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 /** Version of the installed Host half, read once from package.json. */
 let cachedVersion: string | undefined
@@ -36,6 +65,8 @@ async function pluginVersion(): Promise<string> {
   return cachedVersion
 }
 import { boundWorkspaceOf } from './bound.js'
+import { workspaceNameOf } from './ledger.js'
+import { bindingsOf, bindInLedger, forgetInLedger, settleInLedger } from './ledger.js'
 
 /** Prefix of every route this bundle serves. */
 export const PANEL_API_PATH = '/workspace/api'
@@ -125,7 +156,9 @@ export async function resolveRouteRoot(
       const session = sessions?.get(sessionId)
       const opened = session?.header?.cwd ?? session?.cwd
       if (typeof opened === 'string' && opened !== '' && (await isDirectory(opened))) {
-        return canonicalPath(opened)
+        // A Session opened directly in a Workspace (or a worktree inside one)
+        // belongs to the Workspace's parent project, not to that directory.
+        return projectRootOf(opened)
       }
     } catch {
       // fall through to the explanatory error below
@@ -151,23 +184,76 @@ export async function resolveRouteRoot(
  * @param ids - Session ids to read.
  * @returns id → title for the sessions that have one.
  */
-async function resolveSessionTitles(
+export async function resolveSessionTitles(
   ctx: WorkbenchContext,
   ids: readonly string[],
-): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'overviewCache' | 'none' }> {
+  options: { budgetMs?: number } = {},
+): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'sessionTitle' | 'overviewCache' | 'none' }> {
   const wanted = [...new Set(ids.filter(id => id !== ''))]
   if (wanted.length === 0) return { titles: {}, source: 'none' }
-  const fromQuery = await readTitlesFromQuery(ctx, wanted)
-  if (Object.keys(fromQuery).length > 0) return { titles: fromQuery, source: 'sessionQuery' }
-  // The seam is absent in some profiles; the projection cache still knows titles.
-  try {
-    const all = await titlesFromOverviewCache()
-    const picked: Record<string, string> = {}
-    for (const id of wanted) if (all[id] !== undefined) picked[id] = all[id]
-    return Object.keys(picked).length === 0 ? { titles: {}, source: 'none' } : { titles: picked, source: 'overviewCache' }
-  } catch {
-    return { titles: {}, source: 'none' }
+  const titles: Record<string, string> = {}
+  let source: 'sessionQuery' | 'sessionTitle' | 'overviewCache' | 'none' = 'none'
+  const merge = (next: Record<string, string>): void => {
+    for (const [id, title] of Object.entries(next)) if (titles[id] === undefined) titles[id] = title
   }
+  // The query service answers in one batch when it supports titles at all.
+  merge(await withTimeout(readTitlesFromQuery(ctx, wanted), 1_500, {}))
+  if (Object.keys(titles).length > 0) source = 'sessionQuery'
+  const missing = (): string[] => wanted.filter(id => titles[id] === undefined)
+  // DSH's per-Session projections carry every accepted title, live or closed.
+  if (missing().length > 0) {
+    try {
+      const projections = await withTimeout(readSessionProjections(), 1_000, {})
+      for (const id of missing()) {
+        const title = projections[id]?.title
+        if (title !== undefined) {
+          titles[id] = title
+          if (source === 'none') source = 'sessionTitle'
+        }
+      }
+    } catch {
+      // Projections are optional.
+    }
+  }
+  // The context projection cache covers older Sessions with the same titles.
+  if (missing().length > 0) {
+    try {
+      merge(await withTimeout(titlesFromOverviewCache(), 1_000, {}))
+      if (source === 'none' && Object.keys(titles).length > 0) source = 'overviewCache'
+    } catch {
+      // The cache is optional.
+    }
+  }
+  // The session-title seam folds a live Session's log.
+  const seam = typeof ctx.get === 'function' ? ctx.get('sessionTitle') as SessionTitleServiceLike | undefined : undefined
+  if (seam !== undefined && missing().length > 0) {
+    for (const id of missing()) {
+      const live = typeof ctx.sessions?.get === 'function' ? ctx.sessions.get(id) : undefined
+      try {
+        const title = seam.get(live ?? { header: { id } })?.title
+        if (typeof title === 'string' && title.trim() !== '') {
+          titles[id] = title.trim()
+          source = 'sessionTitle'
+        }
+      } catch {
+        // Ignore one Session's failure; others may still resolve.
+      }
+    }
+  }
+  // Last resort for a handful of ids: read the newest session/title event.
+  const maxLogs = options.budgetMs === undefined ? 8 : Math.max(0, Math.floor(options.budgetMs))
+  for (const id of missing().slice(0, maxLogs)) {
+    try {
+      const title = await withTimeout(titleFromSessionLog(id), 400, undefined)
+      if (title !== undefined) {
+        titles[id] = title
+        if (source === 'none') source = 'sessionTitle'
+      }
+    } catch {
+      // Ignore a corrupt log.
+    }
+  }
+  return { titles, source }
 }
 
 /**
@@ -241,7 +327,9 @@ export async function handlePanelRequest(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const pathname = url.pathname.replace(/\/+$/u, '')
-  const owned = pathname === `${PANEL_API_PATH}/features` || pathname === `${PANEL_API_PATH}/doc`
+  const owned = pathname === `${PANEL_API_PATH}/workspaces`
+    || pathname === `${PANEL_API_PATH}/doc`
+    || pathname === `${PANEL_API_PATH}/events`
   if (!owned) return false
   if (req.method !== 'GET') {
     writeJson(res, { ok: false, error: `不支持的方法 ${req.method ?? '?'}（仅 GET）` })
@@ -250,7 +338,44 @@ export async function handlePanelRequest(
   try {
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
-    if (pathname === `${PANEL_API_PATH}/features`) {
+    if (pathname === `${PANEL_API_PATH}/events`) {
+      // Server-Sent Events: the browser refreshes when something changes instead
+      // of polling a timer.
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      res.write('retry: 3000\n\n')
+      let closed = false
+      const write = (payload: string): void => {
+        if (closed) return
+        try {
+          res.write(payload)
+        } catch {
+          closed = true
+        }
+      }
+      const unsubscribe = onWorkbenchChange((change) => {
+        write(`data: ${JSON.stringify({ kind: change.kind })}\n\n`)
+      })
+      const heartbeat = setInterval(() => write(': ping\n\n'), 25_000)
+      const cleanup = (): void => {
+        closed = true
+        clearInterval(heartbeat)
+        unsubscribe()
+        try {
+          res.end()
+        } catch {
+          // The peer already closed.
+        }
+      }
+      req.on('close', cleanup)
+      req.on('error', cleanup)
+      return true
+    }
+    if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
       const snapshot = await scanPanel(root, settings, refresh, undefined, { includeLegacy: url.searchParams.get('legacy') !== '0' })
       const sessions = optionalService(() => ctx.sessions)
@@ -297,7 +422,7 @@ export async function handlePanelRequest(
           titleSource = 'sessionLog'
         }
       }
-      // Which Sessions are working inside each feature and worktree. Read once,
+      // Which Sessions are working inside each workspace and worktree. Read once,
       // then test each path against the list.
       const live = optionalService(() => ctx.agents)?.list() ?? []
       const sessionCwds: Array<{ id: string, cwd: string }> = []
@@ -318,38 +443,92 @@ export async function handlePanelRequest(
           .map(row => row.id)
           .filter(id => id !== '')
       }
-      const features = await Promise.all(snapshot.features.map(async (feature) => {
-        const sessions = await sessionsIn(feature.dir)
-        const repos = await Promise.all(feature.repos.map(async (repo) => {
+      // The ledger is the authority; live cwd only fills bindings it lacks.
+      let bindings = await bindingsOf(root)
+      // A pending assignment is NOT applied automatically: moving another
+      // Session's cwd in the background injects a working-directory notice the
+      // user never asked for. The owner sees the card and switches explicitly.
+      for (const row of sessionCwds) {
+        const name = workspaceNameOf(row.cwd, await canonicalPath(root))
+        if (name !== undefined && bindings[name] === undefined) {
+          await bindInLedger(root, name, row.id, { source: 'cwd' })
+          bindings[name] = { owner: row.id, boundAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'cwd' }
+        }
+      }
+      for (const name of Object.keys(bindings)) {
+        if (!snapshot.workspaces.some(workspace => workspace.name === name)) {
+          await forgetInLedger(root, name)
+          delete bindings[name]
+        }
+      }
+      // DSH's projections remember which Session last worked in a directory,
+      // including Sessions that are closed now. Seed missing bindings from them so
+      // a restart does not erase who owns a Workspace.
+      const projections = await withTimeout(readSessionProjections(), 1_000, {})
+      const liveIdSet = new Set(sessionCwds.map(row => row.id))
+      for (const [id, projection] of Object.entries(projections)) {
+        if (projection.cwd === undefined) continue
+        // A live Session's projection can lag its real cwd (for example right
+        // after an explicit unbind); live cwd reconciliation already covers it.
+        if (liveIdSet.has(id)) continue
+        const name = workspaceNameOf(await canonicalPath(projection.cwd), await canonicalPath(root))
+        if (name === undefined || bindings[name] !== undefined) continue
+        if (!snapshot.workspaces.some(workspace => workspace.name === name)) continue
+        await bindInLedger(root, name, id, { source: 'cwd', ...(projection.title === undefined ? {} : { title: projection.title }) })
+        bindings[name] = {
+          owner: id,
+          ...(projection.title === undefined ? {} : { ownerTitle: projection.title }),
+          boundAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          source: 'cwd',
+        }
+      }
+      const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
+        const sessions = await sessionsIn(workspace.dir)
+        const repos = await Promise.all(workspace.repos.map(async (repo) => {
           const inside = await sessionsIn(repo.path)
           return inside.length === 0 ? repo : { ...repo, sessions: inside }
         }))
-        return { ...feature, repos, ...(sessions.length === 0 ? {} : { sessions }) }
+        const binding = bindings[workspace.name]
+        return {
+          ...workspace,
+          repos,
+          ...(sessions.length === 0 ? {} : { sessions }),
+          ...(binding === undefined ? {} : { owner: binding.owner }),
+        }
       }))
-      const liveIds = [...new Set(features.flatMap(feature => [
-        ...(feature.sessions ?? []),
-        ...feature.repos.flatMap(repo => repo.sessions ?? []),
-      ]))]
+      const liveIds = [...new Set([
+        ...(sessionId === undefined ? [] : [sessionId]),
+        ...workspaces.flatMap(workspace => [
+          ...(workspace.sessions ?? []),
+          ...(workspace.owner === undefined ? [] : [workspace.owner]),
+          ...workspace.repos.flatMap(repo => repo.sessions ?? []),
+        ]),
+      ])]
       const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
+      for (const [name, binding] of Object.entries(bindings)) {
+        if (binding.ownerTitle === undefined || sessionTitles[binding.owner] !== undefined) continue
+        if (snapshot.workspaces.some(workspace => workspace.name === name)) sessionTitles[binding.owner] = binding.ownerTitle
+      }
       writeJson(res, {
         ok: true,
         value: {
           ...snapshot,
-          features,
+          workspaces,
           ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
           titleSource,
           titleDebug: await probeTitleSeams(ctx),
           pluginVersion: await pluginVersion(),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
-          boundFeature: bound?.feature ?? '',
+          boundWorkspace: bound?.workspace ?? '',
           boundRepo: bound?.repo ?? '',
         },
       })
       return true
     }
-    const feature = url.searchParams.get('feature') ?? ''
+    const workspace = url.searchParams.get('workspace') ?? ''
     const path = url.searchParams.get('path') ?? ''
-    writeJson(res, { ok: true, value: await readPanelDocument(root, settings, feature, path) })
+    writeJson(res, { ok: true, value: await readPanelDocument(root, settings, workspace, path) })
   } catch (error) {
     writeJson(res, { ok: false, error: error instanceof Error ? error.message : String(error) })
   }

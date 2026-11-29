@@ -1,8 +1,8 @@
 /**
  * Session ↔ workspace binding.
  *
- * A Session owns the feature workspace its working directory points into: inside
- * `<project>/<feature>[/<repository>]` it belongs to that feature. Nothing extra
+ * A Session owns the workspace workspace its working directory points into: inside
+ * `<project>/<workspace>[/<repository>]` it belongs to that workspace. Nothing extra
  * is stored — the working directory is already event-sourced by the Harness,
  * and this derivation is all the panel and the tools need.
  */
@@ -11,14 +11,14 @@ import { join, relative, sep } from 'node:path'
 import type { AgentLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
-import { requireFeatureName } from './layout.js'
+import { requireWorkspaceName } from './layout.js'
 import type { SessionRecordLike } from './dsh.js'
 
 /** One bound workspace. */
 export interface BoundWorkspace {
-  /** Feature directory name. */
-  feature: string
-  /** Repository directory inside the feature, or an empty string at the feature level. */
+  /** Workspace directory name. */
+  workspace: string
+  /** Repository directory inside the workspace, or an empty string at the workspace level. */
   repo: string
   /** Canonical working directory that produced the binding. */
   cwd: string
@@ -45,7 +45,7 @@ function cwdOf(ctx: WorkbenchContext, session: { header?: { cwd?: string } }): s
  * @param ctx - plugin context carrying the working-directory service.
  * @param root - canonical project root.
  * @param session - Session record (live Session or the registry's record).
- * @returns the binding, or undefined when the Session is outside a feature.
+ * @returns the binding, or undefined when the Session is outside a workspace.
  */
 export async function boundWorkspaceOf(
   ctx: WorkbenchContext,
@@ -59,29 +59,29 @@ export async function boundWorkspaceOf(
   if (!(await isDirectory(cwd))) return undefined
   if (cwd !== root && !cwd.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return undefined
   const parts = relative(root, cwd).split(sep).filter(part => part !== '')
-  const feature = parts[0]
-  if (feature === undefined) return undefined
+  const workspace = parts[0]
+  if (workspace === undefined) return undefined
   try {
-    requireFeatureName(feature)
+    requireWorkspaceName(workspace)
   } catch {
     return undefined
   }
-  if (!(await isWorkspaceDirectory(join(root, feature)))) return undefined
-  return { feature, repo: parts[1] ?? '', cwd }
+  if (!(await isWorkspaceDirectory(join(root, workspace)))) return undefined
+  return { workspace, repo: parts[1] ?? '', cwd }
 }
 
 /**
- * Derive the calling agent's bound feature name.
+ * Derive the calling agent's bound workspace name.
  * @param ctx - plugin context.
  * @param root - canonical project root.
  * @param agent - calling agent.
- * @returns the feature name, or undefined when unbound.
+ * @returns the workspace name, or undefined when unbound.
  */
-export async function boundFeatureOf(
+export async function boundWorkspaceName(
   ctx: WorkbenchContext,
   root: string,
   agent: AgentLike | undefined,
 ): Promise<string | undefined> {
   const bound = await boundWorkspaceOf(ctx, root, agent?.session)
-  return bound?.feature
+  return bound?.workspace
 }
