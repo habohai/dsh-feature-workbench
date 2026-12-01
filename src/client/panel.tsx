@@ -1219,30 +1219,6 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap',
         padding: '6px 12px', borderBottom: `1px solid ${TOKEN.border}`, flex: 'none',
       }}>
-        {selection?.kind === 'commit' && (
-          <button
-            type="button"
-            onClick={() => {
-              setSelection(undefined)
-              setCommitFiles([])
-              setCommitFile(undefined)
-              setPatch(undefined)
-            }}
-            style={{
-              appearance: 'none',
-              border: `1px solid ${ACCENT}`,
-              background: 'rgba(47,85,232,0.12)',
-              color: ACCENT,
-              borderRadius: 6,
-              padding: '3px 8px',
-              cursor: 'pointer',
-              fontSize: 11.5,
-              fontWeight: 600,
-            }}
-          >
-            ← 提交列表
-          </button>
-        )}
         <span style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>
           {page === undefined ? '' : `${page.branch}${page.head === '' ? '' : ` @ ${page.head}`}`}
         </span>
@@ -1279,6 +1255,30 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         >
           打开整个文件
         </button>
+        {selection?.kind === 'commit' && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelection(undefined)
+              setCommitFiles([])
+              setCommitFile(undefined)
+              setPatch(undefined)
+            }}
+            style={{
+              appearance: 'none',
+              border: `1px solid ${ACCENT}`,
+              background: 'rgba(47,85,232,0.12)',
+              color: ACCENT,
+              borderRadius: 6,
+              padding: '3px 8px',
+              cursor: 'pointer',
+              fontSize: 11.5,
+              fontWeight: 600,
+            }}
+          >
+            ← 提交列表
+          </button>
+        )}
       </div>
       {error !== undefined && (
         <div style={{ color: TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '4px 12px 0' }}>{error}</div>
