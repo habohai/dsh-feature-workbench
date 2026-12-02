@@ -9,7 +9,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { SessionQueryServiceLike, SessionRecordLike, ToolRunContext, WorkbenchContext, WorkspaceEntityLike, WorkspaceRegistryLike } from './dsh.js'
+import type {
+  AgentDefaultModelLike,
+  ModelSelectionStateLike,
+  SessionQueryServiceLike,
+  SessionRecordLike,
+  ToolRunContext,
+  WorkbenchContext,
+  WorkspaceEntityLike,
+  WorkspaceRegistryLike,
+} from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
@@ -277,6 +286,104 @@ async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, pr
     // A title is cosmetic; the migration itself already succeeded.
   }
   return title
+}
+
+/**
+ * Route a newly created Agent should run on.
+ *
+ * A Session created programmatically carries no model selection, and an Agent
+ * without a provider and model fails its first turn ("has no provider/model").
+ * The source Session's recorded choice is the closest thing to "keep working
+ * the way you were"; the Host default covers a Session that recorded none.
+ * @param ctx - plugin context.
+ * @param source - Session whose choice should carry over, when known.
+ * @returns a route, or undefined when neither source names one.
+ */
+async function resolveAgentRoute(
+  ctx: WorkbenchContext,
+  source?: SessionRecordLike,
+): Promise<{ provider: string, model: string, reasoningEffort?: string } | undefined> {
+  if (source !== undefined) {
+    const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+      | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+      | undefined
+    if (typeof projections?.snapshot === 'function') {
+      try {
+        const state = projections.snapshot(source).values?.modelSelection as ModelSelectionStateLike | undefined
+        const chosen = state?.pending ?? state?.lastUsed
+        const provider = typeof chosen?.provider === 'string' ? chosen.provider : ''
+        const model = typeof chosen?.model === 'string' ? chosen.model : ''
+        if (provider !== '' && model !== '') {
+          return {
+            provider,
+            model,
+            ...(chosen?.reasoningEffort === undefined ? {} : { reasoningEffort: String(chosen.reasoningEffort) }),
+          }
+        }
+      } catch {
+        // An unreadable projection falls through to the Host default.
+      }
+    }
+  }
+  const fallback = optionalService(() => ctx.get?.('agentDefaultModel')) as AgentDefaultModelLike | undefined
+  try {
+    const selection = fallback?.currentSelection?.()
+    if (selection !== undefined && selection.provider !== '' && selection.model !== '') {
+      return {
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: String(selection.reasoningEffort) }),
+      }
+    }
+  } catch {
+    // Without a default the Session stays unselected; the panel can repair it.
+  }
+  return undefined
+}
+
+/**
+ * Record a route for a Session that has none, so its first turn can run.
+ *
+ * A migration made by an older version left the replacement with no selection;
+ * the Session is only writable while it is live, which is exactly when the user
+ * opens it, so the repair happens on the panel load that follows.
+ * @param ctx - plugin context.
+ * @param sessionId - Session to repair.
+ * @param route - route to record.
+ * @returns whether a selection was recorded.
+ */
+async function repairSessionRoute(
+  ctx: WorkbenchContext,
+  sessionId: string,
+  route: { provider: string, model: string, reasoningEffort?: string } | undefined,
+): Promise<boolean> {
+  if (route === undefined || sessionId === '') return false
+  const session = optionalService(() => ctx.sessions)?.get(sessionId)
+  if (session === undefined) return false
+  const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+    | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+    | undefined
+  if (typeof projections?.snapshot === 'function') {
+    try {
+      const state = projections.snapshot(session).values?.modelSelection as ModelSelectionStateLike | undefined
+      const chosen = state?.pending ?? state?.lastUsed
+      if (typeof chosen?.provider === 'string' && typeof chosen?.model === 'string' && chosen.provider !== '') return false
+    } catch {
+      // An unreadable projection is treated as "no selection".
+    }
+  }
+  const target = session as unknown as { append?: (type: string, data: unknown) => void }
+  if (target.append === undefined) return false
+  try {
+    target.append('model/selection', {
+      provider: route.provider,
+      model: route.model,
+      ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+    })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -925,7 +1032,14 @@ export async function handleSettingsRequest(
           workspace,
         })
       }
-      writeJson(res, { ok: true, value: { bindings: rows, superseded } })
+      // A Session migrated by an older version has no model selection, so its
+      // first turn fails. It is writable only while live, which is exactly when
+      // the user has opened it and the panel loads.
+      const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
+      const route = await resolveAgentRoute(ctx, callerSession)
+      const repaired: string[] = []
+      for (const row of pending) if (await repairSessionRoute(ctx, row.owner, route)) repaired.push(row.owner)
+      writeJson(res, { ok: true, value: { bindings: rows, superseded, repaired } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/cleanup-projects`) {
@@ -983,9 +1097,13 @@ export async function handleSettingsRequest(
       if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
       const turns = Math.min(10, Math.max(1, Number(body.turns ?? 3) || 3))
       const digest = await buildMigrationDigest(source, turns)
+      // The Agent needs a route before its first turn; a programmatic create
+      // records none, so the old Session's choice rides along.
+      const route = await resolveAgentRoute(ctx, source)
       const created = await agents.create({
         sessionId: `session-${randomUUID()}`,
         meta: { cwd: target, parentSession: owner },
+        ...(route === undefined ? {} : { agentOptions: route }),
       })
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
@@ -1048,9 +1166,12 @@ export async function handleSettingsRequest(
       }
       // The new Session's header directory is the Workspace, so DSH groups it
       // under that project and its file page starts there.
+      const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
+      const route = await resolveAgentRoute(ctx, callerSession)
       const created = await agents.create({
         sessionId: `session-${randomUUID()}`,
         meta: { cwd: target },
+        ...(route === undefined ? {} : { agentOptions: route }),
       })
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
@@ -1058,7 +1179,6 @@ export async function handleSettingsRequest(
       // Keep the caller's sandbox and approval choices: the Host default is
       // stricter, and a Workspace Session that cannot write where the old one
       // could is a regression the user did not ask for.
-      const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
       if (callerSession !== undefined) await inheritSessionPolicy(ctx, callerSession, id)
       await rememberInLedger(root, target, id, 'create')
       writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others } })

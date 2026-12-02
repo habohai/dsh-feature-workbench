@@ -59,15 +59,40 @@ export interface WorkspaceRegistryLike {
   create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
 }
 
+/** Model route an Agent runs on when its Session has recorded no selection. */
+export interface AgentModelRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
 /** Live agent registry, used to re-point working directories during migration. */
 export interface AgentsServiceLike {
   list(): readonly AgentLiveLike[]
   get(id: string): AgentLiveLike | undefined
-  /** Create an idle Session whose header directory is `meta.cwd`. */
+  /**
+   * Create an idle Session whose header directory is `meta.cwd`.
+   *
+   * `agentOptions` is the route the Agent falls back to until the Session
+   * records a selection; omitting it leaves the Agent without a provider and
+   * model, and its first turn fails.
+   */
   create?(options: {
     sessionId: string
     meta?: { cwd?: string, parentSession?: string }
+    agentOptions?: { provider?: string, model?: string, reasoningEffort?: string }
   }): Promise<{ agent?: { id?: string } } | undefined>
+}
+
+/** Host-wide default route, used when the source Session recorded none. */
+export interface AgentDefaultModelLike {
+  currentSelection?(): { provider: string, model: string, reasoningEffort?: unknown }
+}
+
+/** One Session's recorded model choice, as the projection exposes it. */
+export interface ModelSelectionStateLike {
+  lastUsed?: { provider?: string, model?: string, reasoningEffort?: unknown } | null
+  pending?: { provider?: string, model?: string, reasoningEffort?: unknown } | null
 }
 
 /** The agent whose Session owns the work. */

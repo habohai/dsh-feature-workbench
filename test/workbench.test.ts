@@ -102,6 +102,8 @@ interface Harness {
   appended: (id: string) => Array<{ type: string, data: unknown }>
   /** Store-only Session: listed by the query service, never live. */
   addPersistedSession: (id: string, cwd: string, parentSession?: string) => void
+  /** Session whose model-selection projection is empty. */
+  addUnselectedSession: (id: string) => void
 }
 
 /**
@@ -166,6 +168,10 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
   const parents = new Map<string, string>()
   const persisted = new Map<string, { cwd: string, parentSession: string }>()
+  /** Sessions created without a model selection, like an older migration left them. */
+  const noModelSelection = new Set<string>()
+  /** Selections recorded through `session.append('model/selection')`. */
+  const selected = new Map<string, { lastUsed: { provider: string, model: string }, pending: null }>()
   type FakeProject = {
     id: string
     path: string
@@ -222,13 +228,20 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
       }
       if (name === 'sessionProjections') {
         return {
-          snapshot: () => ({
-            values: {
-              turnBoundary: { openTurnStartSeq: null },
-              sandboxMode: 'danger-full-access',
-              approvalState: { policy: 'never' },
-            },
-          }),
+          snapshot: (session: unknown) => {
+            const id = (session as { id?: string } | undefined)?.id ?? ''
+            return {
+              values: {
+                turnBoundary: { openTurnStartSeq: null },
+                sandboxMode: 'danger-full-access',
+                approvalState: { policy: 'never' },
+                // An appended selection folds into the projection, as the Host does.
+                modelSelection: selected.get(id) ?? (noModelSelection.has(id)
+                  ? { lastUsed: null, pending: null }
+                  : { lastUsed: { provider: 'deepseek', model: 'deepseek-chat' }, pending: null }),
+              },
+            }
+          },
         }
       }
       if (name === 'sessionTitle') return { get: () => '备用标题' }
@@ -263,6 +276,12 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
           const rows = appended.get(id) ?? []
           rows.push({ type, data })
           appended.set(id, rows)
+          if (type === 'model/selection') {
+            const next = data as { provider?: string, model?: string }
+            if (typeof next.provider === 'string' && typeof next.model === 'string') {
+              selected.set(id, { lastUsed: { provider: next.provider, model: next.model }, pending: null })
+            }
+          }
         },
       })),
     },
@@ -324,6 +343,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     projects: () => [...projects.values()].map(row => ({ ...row, sessionIds: [...row.sessionIds] })),
     appended: (id: string) => [...(appended.get(id) ?? [])],
     addPersistedSession: (id: string, cwd: string, parentSession = '') => { persisted.set(id, { cwd, parentSession }) },
+    addUnselectedSession: (id: string) => { noModelSelection.add(id) },
   }
 }
 
@@ -1935,6 +1955,33 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.workspace, 'feat-stored')
   })
 
+  test('records a model selection for an owner a migration left unselected', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-route', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-route'))
+    built.addSession('session-unselected', workspaceDir, caller)
+    built.addUnselectedSession('session-unselected')
+    await bindInLedger(root, 'feat-route', 'session-unselected', { source: 'create' })
+
+    const report = await legacyReport(built, root, caller) as {
+      ok: boolean
+      value: { repaired?: string[] }
+    }
+    assert.deepEqual(report.value.repaired, ['session-unselected'])
+    const events = built.appended('session-unselected')
+    assert.deepEqual(events.map(row => row.type), ['model/selection'])
+    assert.deepEqual(events[0]?.data, { provider: 'deepseek', model: 'deepseek-chat' })
+
+    // A second load is a no-op: the recorded selection stands.
+    const again = await legacyReport(built, root, caller) as { value: { repaired?: string[] } }
+    assert.deepEqual(again.value.repaired, [])
+    assert.equal(built.appended('session-unselected').length, 1)
+  })
+
   test('migrating records the new title and supersedes the old Session', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
@@ -1948,10 +1995,12 @@ describe('migration bookkeeping', () => {
     built.addSession(owner, root)
 
     const service = (built.ctx as unknown as { agents?: Record<string, unknown> }).agents as
-      | { create?: (options: { sessionId: string, meta?: { cwd?: string } }) => Promise<unknown> }
+      | { create?: (options: { sessionId: string, meta?: { cwd?: string }, agentOptions?: { provider?: string, model?: string } }) => Promise<unknown> }
       | undefined
     assert.ok(service !== undefined)
+    const created: Array<{ sessionId: string, cwd: string, agentOptions?: { provider?: string, model?: string } }> = []
     service.create = async options => {
+      created.push({ sessionId: options.sessionId, cwd: options.meta?.cwd ?? root, agentOptions: options.agentOptions })
       built.addSession(options.sessionId, options.meta?.cwd ?? root, owner)
       return { agent: { id: options.sessionId } }
     }
@@ -1982,6 +2031,8 @@ describe('migration bookkeeping', () => {
     assert.deepEqual(events.map(row => row.type).filter(type => type !== 'session/title' && type !== 'user/message'), ['sandbox/mode', 'approval/policy'])
     assert.deepEqual(events.find(row => row.type === 'sandbox/mode')?.data, { mode: 'danger-full-access' })
     assert.deepEqual(events.find(row => row.type === 'approval/policy')?.data, { policy: 'never' })
+    // Without a route the Agent's first turn fails with "has no provider/model".
+    assert.deepEqual(created[0]?.agentOptions, { provider: 'deepseek', model: 'deepseek-chat' })
   })
 })
 
