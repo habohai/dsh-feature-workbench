@@ -1064,6 +1064,18 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
 
   const cacheKey = target === undefined ? '' : `${target.workspace}/${target.slot}`
 
+  // Opening another repository while a commit is selected would otherwise ask
+  // the new worktree for the old commit id — a "bad object" no retry can fix.
+  const shownTarget = useRef(cacheKey)
+  if (shownTarget.current !== cacheKey) {
+    shownTarget.current = cacheKey
+    setSelection(undefined)
+    setCommitFiles([])
+    setCommitFile(undefined)
+    setPatch(undefined)
+    setPatchError(undefined)
+  }
+
   useEffect(() => {
     if (target === undefined) {
       setPage(undefined)

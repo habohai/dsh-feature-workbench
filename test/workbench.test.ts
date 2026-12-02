@@ -1877,6 +1877,25 @@ describe('reference repositories and integration branch', () => {
   })
 })
 
+describe('commit reads', () => {
+  test('explains a commit this clone does not have', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await assert.rejects(
+      commitPatch(repo, normalizeConfig({}), 'f791f83689bfd9193864dbc655edf21f6b89a0b1', undefined, 'README.md'),
+      /本地没有这个提交/u,
+    )
+  })
+
+  test('reads a commit that is present', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    const head = (await run('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout.trim()
+    const patch = await commitPatch(repo, normalizeConfig({}), head, undefined, 'README.md')
+    assert.match(patch.patch, /README/u)
+  })
+})
+
 describe('contract repositories', () => {
   test('marks a contract repository and keeps it out of the release flow', { timeout: 90_000 }, async () => {
     const root = await tempProject()

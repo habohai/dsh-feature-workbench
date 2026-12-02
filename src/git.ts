@@ -129,6 +129,48 @@ export async function git(args: readonly string[], options: GitOptions = {}): Pr
 }
 
 /**
+ * Whether a Git failure means the commit is not in this clone.
+ *
+ * A stale panel selection or an unfetched branch produces exactly these; both are
+ * worth one fetch-and-retry instead of a raw "bad object" error.
+ * @param detail - stderr from the failed command.
+ * @returns whether the object is missing locally.
+ */
+export function isMissingObject(detail: string): boolean {
+  return /bad object|unknown revision|bad revision|not a valid object name|could not get object info/iu.test(detail)
+}
+
+/**
+ * Run one read command, fetching once when it fails because a commit is missing.
+ * @param directory - repository worktree to read from.
+ * @param args - Git arguments after `-C <directory>`.
+ * @param options - signal and timeout for both attempts.
+ * @returns the successful result.
+ * @throws the original failure when a fetch does not make the object appear.
+ */
+export async function gitWithFetchRetry(
+  directory: string,
+  args: readonly string[],
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<GitResult> {
+  const first = await git(['-C', directory, ...args], { ...options, allowFailure: true })
+  if (first.ok) return first
+  if (!isMissingObject(first.detail)) throw new Error(`git ${args.join(' ')} failed: ${first.detail}`)
+  // The commit may simply not be fetched yet: pull every remote-tracking ref once.
+  await git(['-C', directory, 'fetch', '--all', '--prune'], {
+    ...options,
+    timeoutMs: Math.max(options.timeoutMs ?? 0, 60_000),
+    allowFailure: true,
+  })
+  const second = await git(['-C', directory, ...args], { ...options, allowFailure: true })
+  if (second.ok) return second
+  if (isMissingObject(second.detail)) {
+    throw new Error(`本地没有这个提交（${args.join(' ')}）：可能来自别的仓库/分支，或还没 fetch；点「刷新」重新拉取后再试`)
+  }
+  throw new Error(`git ${args.join(' ')} failed: ${second.detail}`)
+}
+
+/**
  * Parse `git worktree list --porcelain` output.
  * @param stdout - command output.
  * @returns one record per registered worktree.

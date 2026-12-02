@@ -8,7 +8,7 @@
  */
 
 import type { WorkbenchSettings } from './config.js'
-import { git } from './git.js'
+import { git, gitWithFetchRetry } from './git.js'
 import { integrationBranchOf } from './workspace-manifest.js'
 
 /** One file in the changed-file list. */
@@ -199,7 +199,7 @@ export async function listPrFiles(
   if (baseRef === '') {
     throw new Error(`本地没有目标分支 ${base === '' ? '' : `origin/${base}`}，先 fetch 或设置集成发布分支`)
   }
-  const result = await git(['-C', dir, 'diff', '--numstat', '--no-renames', '-z', `${baseRef}...${headRef}`], {
+  const result = await gitWithFetchRetry(dir, ['diff', '--numstat', '--no-renames', '-z', `${baseRef}...${headRef}`], {
     signal,
     timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
   })
@@ -281,7 +281,7 @@ export async function prFilePatch(
   signal?: AbortSignal,
 ): Promise<DiffPatch> {
   if (baseRef === '') throw new Error('本地没有可比对的目标分支')
-  const result = await git(['-C', dir, 'diff', '--no-color', '--unified=3', `${baseRef}...${headRef}`, '--', path], {
+  const result = await gitWithFetchRetry(dir, ['diff', '--no-color', '--unified=3', `${baseRef}...${headRef}`, '--', path], {
     signal,
     timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
   })
