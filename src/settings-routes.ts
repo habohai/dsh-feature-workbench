@@ -25,7 +25,6 @@ import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
 import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
-import { projectRootOf } from './docs.js'
 import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
 import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'
@@ -256,39 +255,6 @@ async function createWorkspaceSession(
   if (id === '') throw new Error('会话已创建但没有返回 id')
   await ensureProject(ctx, directory, id)
   return { id, via: 'manual' }
-}
-
-/**
- * Project root for a management request that may carry no Session.
- *
- * The management tab is not tied to the conversation on screen, so it can ask
- * with an empty or unknown Session id. Any live Session still names a directory,
- * and the project root above it is the same project.
- * @param ctx - plugin context.
- * @param settings - plugin settings, which may pin a root outright.
- * @param sessionId - caller Session, possibly absent.
- * @returns the canonical project root.
- */
-async function resolveManagementRoot(
-  ctx: WorkbenchContext,
-  settings: WorkbenchSettings,
-  sessionId: string,
-): Promise<string> {
-  try {
-    return await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
-  } catch (error) {
-    const agents = optionalService(() => ctx.agents)?.list() ?? []
-    for (const agent of agents) {
-      let cwd = ''
-      try {
-        cwd = ctx.workingDirectory.get(agent.session)
-      } catch {
-        continue
-      }
-      if (cwd !== '') return await canonicalPath(await projectRootOf(cwd))
-    }
-    throw error
-  }
 }
 
 /**
@@ -1054,7 +1020,7 @@ export async function handleSettingsRequest(
         return true
       }
       const caller = url.searchParams.get('sessionId') ?? ''
-      const root = await resolveManagementRoot(ctx, settings, caller)
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
       const rows: Array<{
         workspace: string
         owner: string

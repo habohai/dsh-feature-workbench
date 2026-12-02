@@ -163,6 +163,18 @@ export async function resolveRouteRoot(
     } catch {
       // fall through to the explanatory error below
     }
+  } else {
+    // The management tab is not tied to one conversation, so it asks with no
+    // Session at all. Any live Session still names the project it works in.
+    for (const agent of optionalService(() => ctx.agents)?.list() ?? []) {
+      let cwd = ''
+      try {
+        cwd = ctx.workingDirectory.get(agent.session)
+      } catch {
+        continue
+      }
+      if (cwd !== '') return projectRootOf(cwd)
+    }
   }
   throw new Error('无法确定 Session 项目目录：打开一个会话后重试，或在插件配置里设置 root')
 }

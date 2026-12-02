@@ -1994,6 +1994,18 @@ describe('migration bookkeeping', () => {
     const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { bindings: unknown[] } }
     assert.equal(body.ok, true, body.error ?? '')
     assert.equal(Array.isArray(body.value?.bindings), true)
+
+    // The same request backs the management tab's Workspace list.
+    const list = fakeResponse()
+    await handlePanelRequest(
+      built.ctx,
+      normalizeConfig({}),
+      fakeRequest('GET', '/workspace/api/workspaces'),
+      list.res,
+    )
+    const listing = JSON.parse(list.read()) as { ok: boolean, error?: string, value?: { root: string } }
+    assert.equal(listing.ok, true, listing.error ?? '')
+    assert.equal(listing.value?.root, await canonicalPath(root))
   })
 
   test('hands ownership to the Session that is actually working in the directory', { timeout: 60_000 }, async () => {
