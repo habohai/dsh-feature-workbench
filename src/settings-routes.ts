@@ -12,6 +12,7 @@ import type { WorkbenchSettings } from './config.js'
 import type { ToolRunContext, WorkbenchContext } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
+import { randomUUID } from 'node:crypto'
 import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
 import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
@@ -230,6 +231,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/diff`
     || pathname === `${SETTINGS_API_PATH}/history`
     || pathname === `${SETTINGS_API_PATH}/history-diff`
+    || pathname === `${SETTINGS_API_PATH}/new-session`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -627,6 +629,29 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       await forgetWorktree(sessionId, await resolveFeatureDir(ctx, root, raw))
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/new-session`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const target = join(root, workspace)
+      if (!(await isDirectory(target))) throw new Error(`Workspace 不存在：${target}`)
+      const agents = optionalService(() => ctx.agents)
+      if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
+      // The new Session is created with the Workspace as its header directory, so
+      // DSH groups it under that project and its file page starts there.
+      const created = await agents.create({
+        sessionId: `session-${randomUUID()}`,
+        meta: { cwd: target },
+      })
+      const id = created?.agent?.id ?? ''
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/branches`) {

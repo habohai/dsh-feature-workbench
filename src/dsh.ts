@@ -42,6 +42,11 @@ export interface AgentLiveLike {
 export interface AgentsServiceLike {
   list(): readonly AgentLiveLike[]
   get(id: string): AgentLiveLike | undefined
+  /** Create an idle Session whose header directory is `meta.cwd`. */
+  create?(options: {
+    sessionId: string
+    meta?: { cwd?: string }
+  }): Promise<{ agent?: { id?: string } } | undefined>
 }
 
 /** The agent whose Session owns the work. */

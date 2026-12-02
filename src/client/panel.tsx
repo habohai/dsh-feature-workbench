@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, assignWorkspace, createSessionInWorkspace, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
 import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -1889,6 +1889,8 @@ function FeatureCard(props: {
   onRefreshRelease?: (repo: PanelRepo) => void
   onOpenHistory?: (workspace: PanelWorkspace, repo: PanelRepo) => void
   onEnterRepo?: (workspace: PanelWorkspace, repo: PanelRepo) => void
+  /** Create a new Session whose directory is this Workspace. */
+  onNewSession?: () => void
   onOpenPull?: (workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
@@ -1898,7 +1900,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -3727,6 +3729,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId, doBind])
 
+  const newSession = useCallback(async (workspace: PanelWorkspace): Promise<void> => {
+    setError(undefined)
+    try {
+      const result = await createSessionInWorkspace(workspace.name, sessionId)
+      flash(`已创建会话（工作目录 ${result.cwd}）：在左侧列表打开它开始对话`)
+      await loadSessions(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, flash, loadSessions])
+
   const enterRepo = useCallback((workspace: PanelWorkspace, repo: PanelRepo): void => {
     void bind(repo.path, workspace.name)
   }, [bind])
@@ -4156,6 +4169,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenHistory={openHistory}
                 onEnterRepo={enterRepo}
+                onNewSession={() => void newSession(workspace)}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
@@ -4200,6 +4214,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenHistory={openHistory}
                 onEnterRepo={enterRepo}
+                onNewSession={() => void newSession(workspace)}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}

@@ -346,6 +346,20 @@ export function integrationAction(input: {
   return callSettings('POST', 'integration', input)
 }
 
+/**
+ * Create a Session whose working directory is a Workspace.
+ * @param workspace - Workspace directory name.
+ * @param sessionId - caller Session, used to resolve the project root.
+ * @returns the created Session id and its directory.
+ */
+export function createSessionInWorkspace(workspace: string, sessionId?: string): Promise<{ sessionId: string, cwd: string }> {
+  return callSettings<{ sessionId: string, cwd: string }>(
+    'POST',
+    `new-session?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    { workspace },
+  )
+}
+
 /** One file of a local PR range diff. */
 export interface PrDiffFile {
   path: string

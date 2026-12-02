@@ -1709,6 +1709,42 @@ describe('creating with references and an integration branch', () => {
   })
 })
 
+describe('new Session in a Workspace', () => {
+  test('creates a Session whose directory is the Workspace', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-newsession', repos: [{ name: 'taichu-info' }] }, root)
+
+    const created: Array<{ sessionId: string, cwd: string }> = []
+    const service = (built.ctx as unknown as { agents?: Record<string, unknown> }).agents as
+      | { create?: (options: { sessionId: string, meta?: { cwd?: string } }) => Promise<unknown> }
+      | undefined
+    if (service !== undefined) {
+      service.create = async (options) => {
+        created.push({ sessionId: options.sessionId, cwd: options.meta?.cwd ?? '' })
+        return { agent: { id: options.sessionId } }
+      }
+    }
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/new-session?sessionId=${caller}`, { workspace: 'feat-newsession' }),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, value?: { sessionId: string, cwd: string } }
+    assert.equal(body.ok, true, res.read())
+    assert.equal(body.value?.cwd, await canonicalPath(join(root, 'feat-newsession')))
+    assert.match(body.value?.sessionId ?? '', /^session-/u)
+    assert.deepEqual(created.map(row => row.cwd), [await canonicalPath(join(root, 'feat-newsession'))])
+  })
+})
+
 describe('working-directory switching guard', () => {
   test('refuses a switch while a turn is open, and allows it with force', { timeout: 60_000 }, async () => {
     const root = await tempProject()
