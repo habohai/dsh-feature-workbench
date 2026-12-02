@@ -19,8 +19,8 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, createSessionInWorkspace, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -1891,6 +1891,8 @@ function FeatureCard(props: {
   onEnterRepo?: (workspace: PanelWorkspace, repo: PanelRepo) => void
   /** Create a new Session whose directory is this Workspace. */
   onNewSession?: () => void
+  /** Migration offer when the bound Session still lives in the project root. */
+  migrate?: { ownerTitle: string, onMigrate: () => void }
   onOpenPull?: (workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
@@ -1900,7 +1902,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -2230,6 +2232,26 @@ function FeatureCard(props: {
                 />
               ))}
             </>
+          )}
+          {migrate !== undefined && (
+            <div style={{
+              border: `1px solid ${ACCENT}`,
+              background: 'rgba(47,85,232,0.08)',
+              borderRadius: 6,
+              padding: '6px 8px',
+              marginTop: 4,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'wrap',
+            }}>
+              <span style={{ fontSize: 11, color: TOKEN.text, flex: '1 1 160px', lineHeight: 1.6 }}>
+                这个 Workspace 绑定在「{migrate.ownerTitle || '未命名会话'}」，但那个会话的工作目录还是项目根。
+              </span>
+              <button type="button" style={ghostButton()} onClick={() => migrate.onMigrate()}>
+                迁移到新会话
+              </button>
+            </div>
           )}
           {(workspace.references?.length ?? 0) > 0 && (
             <>
@@ -3372,6 +3394,9 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [loading, setLoading] = useState(cachedSnapshot === undefined)
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
+  const [legacyBindings, setLegacyBindings] = useState<LegacyBinding[]>([])
+  const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string }>()
+  const [migrated, setMigrated] = useState<{ previous: string, previousTitle: string }>()
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
@@ -3489,13 +3514,24 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [cacheKey, sessionId, mode])
 
+  const loadLegacy = useCallback(async (): Promise<void> => {
+    try {
+      const rows = await fetchLegacyBindings(sessionId)
+      // A running Session gets no migration offer: its history is mid-turn.
+      setLegacyBindings(rows.filter(row => row.needsMigration && !row.running))
+    } catch {
+      setLegacyBindings([])
+    }
+  }, [sessionId])
+
   useEffect(() => {
     setView(undefined)
     void load(false)
     void loadPulls(false)
     void loadBindings()
     void loadSessions()
-  }, [load, loadPulls, loadBindings, loadSessions])
+    void loadLegacy()
+  }, [load, loadPulls, loadBindings, loadSessions, loadLegacy])
 
   // Ownership changes in another Session: keep the usage hints reasonably fresh
   // while the tab is visible, and refresh immediately when it becomes visible.
@@ -3890,6 +3926,51 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     )
   }
 
+  if (migrating !== undefined) {
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>迁移到新会话 · {migrating.workspace}</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setMigrating(undefined)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
+            当前绑定在「{migrating.ownerTitle || '未命名会话'}」的会话创建工作目录还是项目根。
+            迁移会新建一个以这个 Workspace 为工作目录的会话，并把**最近 3 轮对话摘要**作为第一条消息带过去；
+            原会话不会被删除，你确认新会话没问题后再归档它。
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              style={primaryButton()}
+              onClick={() => {
+                const current = migrating
+                setMigrating(undefined)
+                void (async () => {
+                  setError(undefined)
+                  try {
+                    const result = await migrateSession(current.workspace, sessionId, 3)
+                    setMigrated({ previous: result.previous, previousTitle: current.ownerTitle })
+                    flash(`已迁移：新会话工作目录 ${result.cwd}（复制了 ${result.turns} 轮摘要），在左侧列表打开它`)
+                    await load(true)
+                    await loadSessions()
+                    await loadBindings()
+                    await loadLegacy()
+                  } catch (reason) {
+                    setError(reason instanceof Error ? reason.message : String(reason))
+                  }
+                })()
+              }}
+            >
+              开始迁移
+            </button>
+            <button type="button" style={buttonStyle()} onClick={() => setMigrating(undefined)}>取消</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (claiming !== undefined) {
     return (
       <div style={PANEL}>
@@ -4115,6 +4196,45 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           {error}
         </div>
       )}
+      {migrated !== undefined && (
+        <div style={{
+          margin: '8px 12px 0',
+          padding: '6px 8px',
+          border: `1px solid ${ACCENT}`,
+          background: 'rgba(47,85,232,0.08)',
+          borderRadius: 6,
+          color: TOKEN.text,
+          fontSize: 11.5,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}>
+          <span style={{ flex: '1 1 180px', lineHeight: 1.6 }}>
+            已迁移出「{migrated.previousTitle || '未命名会话'}」；确认新会话没问题后可以归档旧会话（可在会话列表恢复）。
+          </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            onClick={() => {
+              const previous = migrated.previous
+              setMigrated(undefined)
+              void (async () => {
+                try {
+                  await archiveSession(previous)
+                  flash('旧会话已归档：可在会话列表的归档里恢复')
+                  await loadSessions()
+                } catch (reason) {
+                  setError(reason instanceof Error ? reason.message : String(reason))
+                }
+              })()
+            }}
+          >
+            归档旧会话
+          </button>
+          <button type="button" style={ghostButton()} onClick={() => setMigrated(undefined)}>稍后</button>
+        </div>
+      )}
       {notice !== undefined && (
         <div style={{
           margin: '8px 12px 0',
@@ -4187,6 +4307,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onOpenHistory={openHistory}
                 onEnterRepo={enterRepo}
                 onNewSession={() => void newSession(workspace)}
+                migrate={(() => {
+                  const row = legacyBindings.find(candidate => candidate.workspace === workspace.name)
+                  if (row === undefined) return undefined
+                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle }) }
+                })()}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
@@ -4232,6 +4357,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onOpenHistory={openHistory}
                 onEnterRepo={enterRepo}
                 onNewSession={() => void newSession(workspace)}
+                migrate={(() => {
+                  const row = legacyBindings.find(candidate => candidate.workspace === workspace.name)
+                  if (row === undefined) return undefined
+                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle }) }
+                })()}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}

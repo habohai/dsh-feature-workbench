@@ -1709,6 +1709,47 @@ describe('creating with references and an integration branch', () => {
   })
 })
 
+describe('legacy binding migration', () => {
+  test('offers migration only for idle Sessions whose header is the project root', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-legacy'
+    built.addSession(owner, root)
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-legacy', repos: [{ name: 'taichu-info' }] }, root)
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/bind?sessionId=${owner}`, {
+        path: join(root, 'feat-legacy', 'taichu-info'),
+      }),
+      fakeResponse().res,
+    )
+
+    // The Host keeps the creation directory in the header; a legacy binding is a
+    // Session whose header still names the project root after the bind.
+    built.addSession(owner, root)
+    const settings = normalizeConfig({})
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('GET', `/workspace/settings-api/legacy-bindings?sessionId=${caller}`),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, value: Array<{ workspace: string, owner: string, needsMigration: boolean }> }
+    assert.equal(body.ok, true)
+    const row = body.value.find(entry => entry.workspace === 'feat-legacy')
+    assert.ok(row !== undefined)
+    assert.equal(row.owner, owner)
+    assert.equal(row.needsMigration, true)
+  })
+})
+
 describe('new Session in a Workspace', () => {
   test('creates a Session whose directory is the Workspace', { timeout: 60_000 }, async () => {
     const root = await tempProject()

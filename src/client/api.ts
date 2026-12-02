@@ -364,6 +364,31 @@ export function createSessionInWorkspace(
   )
 }
 
+/** A bound Workspace whose Session header is still the project root. */
+export interface LegacyBinding {
+  workspace: string
+  owner: string
+  ownerTitle: string
+  headerCwd: string
+  running: boolean
+  needsMigration: boolean
+}
+
+/** Read the bindings that predate Workspace-created Sessions. */
+export function fetchLegacyBindings(sessionId?: string): Promise<LegacyBinding[]> {
+  return callSettings<LegacyBinding[]>('GET', `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+}
+
+/** Move a bound Session into a Workspace-created Session that keeps a short digest. */
+export function migrateSession(workspace: string, sessionId?: string, turns = 3): Promise<{ sessionId: string, cwd: string, previous: string, turns: number }> {
+  return callSettings('POST', `migrate-session?sessionId=${encodeURIComponent(sessionId ?? '')}`, { workspace, turns })
+}
+
+/** Archive the Session left behind by a migration. */
+export function archiveSession(target: string): Promise<{ sessionId: string }> {
+  return callSettings('POST', 'archive-session', { sessionId: target })
+}
+
 /** One file of a local PR range diff. */
 export interface PrDiffFile {
   path: string

@@ -38,6 +38,11 @@ export interface AgentLiveLike {
   readonly session: SessionLike
 }
 
+/** Workspace registry surface used to archive a migrated Session. */
+export interface WorkspaceRegistryLike {
+  archiveSession?(sessionId: string): Promise<unknown>
+}
+
 /** Live agent registry, used to re-point working directories during migration. */
 export interface AgentsServiceLike {
   list(): readonly AgentLiveLike[]
@@ -45,7 +50,7 @@ export interface AgentsServiceLike {
   /** Create an idle Session whose header directory is `meta.cwd`. */
   create?(options: {
     sessionId: string
-    meta?: { cwd?: string }
+    meta?: { cwd?: string, parentSession?: string }
   }): Promise<{ agent?: { id?: string } } | undefined>
 }
 
@@ -94,6 +99,8 @@ export interface SystemPromptServiceLike {
 export interface SessionRecordLike {
   readonly header?: { readonly cwd?: string }
   readonly cwd?: string
+  /** Model-visible history, used to summarize the previous Session on migration. */
+  deriveMessages?(): readonly { role?: string, content?: unknown }[]
 }
 
 /** One Session record as the session-query service lists it. */
@@ -128,6 +135,11 @@ export interface SessionTitleServiceLike {
 /** Session registry used to resolve the project directory of a browser panel. */
 export interface SessionsServiceLike {
   get(id: string): SessionRecordLike | undefined
+}
+
+/** Workspace registry surface used to archive a migrated Session. */
+export interface WorkspaceRegistryLike {
+  archiveSession?(sessionId: string): Promise<unknown>
 }
 
 /** One prefix route the Host web server accepts. */

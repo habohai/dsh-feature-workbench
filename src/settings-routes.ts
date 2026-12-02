@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { ToolRunContext, WorkbenchContext } from './dsh.js'
+import type { SessionRecordLike, ToolRunContext, WorkbenchContext, WorkspaceRegistryLike } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
@@ -152,6 +152,81 @@ function turnRunning(ctx: WorkbenchContext, sessionId: string): boolean {
   }
 }
 
+/** Text of one derived message content array, trimmed to a bounded length. */
+function messageText(content: unknown, maxChars = 600): string {
+  if (typeof content === 'string') return content.slice(0, maxChars)
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const block of content) {
+    if (block === null || typeof block !== 'object') continue
+    const text = (block as { text?: unknown }).text
+    if (typeof text === 'string' && text.trim() !== '') parts.push(text.trim())
+  }
+  return parts.join('\n').slice(0, maxChars)
+}
+
+/**
+ * Summarize the last few user/assistant exchanges of the Session being replaced.
+ * @param ctx - plugin context.
+ * @param sessionId - Session being migrated away from.
+ * @param source - its live record.
+ * @param turns - how many recent user messages to keep.
+ * @returns the digest text and how many exchanges it covers.
+ */
+async function buildMigrationDigest(
+  source: SessionRecordLike,
+  turns: number,
+): Promise<{ text: string, turns: number }> {
+  let messages: readonly { role?: string, content?: unknown }[] = []
+  try {
+    messages = source.deriveMessages?.() ?? []
+  } catch {
+    messages = []
+  }
+  const blocks: string[] = []
+  let counted = 0
+  for (let index = messages.length - 1; index >= 0 && counted < turns; index -= 1) {
+    const message = messages[index]
+    if (message === undefined) continue
+    const role = message.role ?? ''
+    if (role !== 'user' && role !== 'assistant') continue
+    const text = messageText(message.content)
+    if (text === '') continue
+    blocks.unshift(`${role === 'user' ? '用户' : '助手'}：${text}`)
+    if (role === 'user') counted += 1
+  }
+  const header = `【从旧会话迁移的上下文摘要】以下是最近 ${counted} 轮对话，仅作背景参考，后续请以当前工作目录为准。`
+  return {
+    text: counted === 0 ? `${header}\n（原会话没有可迁移的对话内容。）` : `${header}\n${blocks.join('\n')}`,
+    turns: counted,
+  }
+}
+
+/**
+ * Append the migration digest to the new Session as its first user message.
+ * @param ctx - plugin context.
+ * @param sessionId - new Session id.
+ * @param digest - text produced by {@link buildMigrationDigest}.
+ */
+async function appendMigrationDigest(
+  ctx: WorkbenchContext,
+  sessionId: string,
+  digest: { text: string },
+): Promise<void> {
+  const session = optionalService(() => ctx.sessions)?.get(sessionId) as
+    | { append?: (type: string, data: unknown, options?: { surfaceOp?: 'append' }) => void }
+    | undefined
+  try {
+    session?.append?.('user/message', {
+      role: 'user',
+      content: [{ type: 'text', text: digest.text }],
+      source: { kind: 'user' },
+    }, { surfaceOp: 'append' })
+  } catch {
+    // A digest is best-effort: the migration itself already succeeded.
+  }
+}
+
 /**
  * Refuse a working-directory change while the Session is mid-turn.
  * @param ctx - plugin context.
@@ -232,6 +307,9 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/history`
     || pathname === `${SETTINGS_API_PATH}/history-diff`
     || pathname === `${SETTINGS_API_PATH}/new-session`
+    || pathname === `${SETTINGS_API_PATH}/legacy-bindings`
+    || pathname === `${SETTINGS_API_PATH}/migrate-session`
+    || pathname === `${SETTINGS_API_PATH}/archive-session`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -629,6 +707,88 @@ export async function handleSettingsRequest(
       if (raw === '') throw new Error('path 不能为空')
       await forgetWorktree(sessionId, await resolveFeatureDir(ctx, root, raw))
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/legacy-bindings`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const rows: Array<{
+        workspace: string
+        owner: string
+        ownerTitle: string
+        headerCwd: string
+        running: boolean
+        needsMigration: boolean
+      }> = []
+      const bindings = await bindingsOf(root)
+      const metas = await sessionsOf(root)
+      for (const [workspace, binding] of Object.entries(bindings)) {
+        const owner = binding.owner
+        if (owner === undefined || owner === '') continue
+        const session = optionalService(() => ctx.sessions)?.get(owner)
+        const headerCwd = session?.header?.cwd ?? ''
+        // Only a live Session can be migrated: its history is read from memory.
+        if (session === undefined || headerCwd === '') continue
+        rows.push({
+          workspace,
+          owner,
+          ownerTitle: metas[owner]?.title ?? '',
+          headerCwd,
+          running: turnRunning(ctx, owner),
+          needsMigration: headerCwd !== join(root, workspace),
+        })
+      }
+      writeJson(res, { ok: true, value: rows })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/migrate-session`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const target = join(root, workspace)
+      if (!(await isDirectory(target))) throw new Error(`Workspace 不存在：${target}`)
+      const owner = (await bindingsOf(root))[workspace]?.owner
+      if (owner === undefined || owner === '') throw new Error('这个 Workspace 当前没有绑定会话，直接新建会话即可')
+      if (turnRunning(ctx, owner)) throw new Error('原会话正在执行任务，等这一轮结束再迁移')
+      const source = optionalService(() => ctx.sessions)?.get(owner)
+      if (source === undefined) throw new Error('原会话不在本进程内，无法读取它的历史')
+      const agents = optionalService(() => ctx.agents)
+      if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
+      const turns = Math.min(10, Math.max(1, Number(body.turns ?? 3) || 3))
+      const digest = await buildMigrationDigest(source, turns)
+      const created = await agents.create({
+        sessionId: `session-${randomUUID()}`,
+        meta: { cwd: target, parentSession: owner },
+      })
+      const id = created?.agent?.id ?? ''
+      if (id === '') throw new Error('会话已创建但没有返回 id')
+      await appendMigrationDigest(ctx, id, digest)
+      await releaseInLedger(root, workspace)
+      await rememberInLedger(root, target, id, 'create')
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, previous: owner, turns: digest.turns } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/archive-session`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (sessionId === '') throw new Error('sessionId 不能为空')
+      const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+      if (registry?.archiveSession === undefined) throw new Error('当前 Host 不支持归档会话')
+      await registry.archiveSession(sessionId)
+      writeJson(res, { ok: true, value: { sessionId } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/new-session`) {
