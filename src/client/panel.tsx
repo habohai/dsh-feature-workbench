@@ -1657,11 +1657,13 @@ function RepoRow(props: {
   onConfigure?: () => void
   onRefreshRelease?: () => void
   onOpenHistory?: () => void
+  /** Switch the Session into this worktree. */
+  onEnter?: () => void
   onOpenPull?: (pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenHistory, onOpenPull, onPullMenu, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenHistory, onEnter, onOpenPull, onPullMenu, docsOf } = props
   const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
@@ -1886,6 +1888,7 @@ function FeatureCard(props: {
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
   onOpenHistory?: (workspace: PanelWorkspace, repo: PanelRepo) => void
+  onEnterRepo?: (workspace: PanelWorkspace, repo: PanelRepo) => void
   onOpenPull?: (workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
@@ -1895,7 +1898,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -2218,6 +2221,7 @@ function FeatureCard(props: {
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
                   onOpenHistory={onOpenHistory === undefined ? undefined : () => onOpenHistory(workspace, repo)}
+                  onEnter={onEnterRepo === undefined ? undefined : () => onEnterRepo(workspace, repo)}
                   onOpenPull={onOpenPull === undefined ? undefined : pull => onOpenPull(workspace, repo, pull)}
                   onPullMenu={onPullMenu}
                   docsOf={docCountOf}
@@ -3365,6 +3369,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [pulls, setPulls] = useState<PanelPulls | undefined>(cachedPulls?.value)
   const [loading, setLoading] = useState(cachedSnapshot === undefined)
   const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
@@ -3665,6 +3670,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     setError(undefined)
     try {
       await leaveWorkspace(sessionId)
+      flash('已取消激活：工作目录回到项目根，Workspace 归属保留')
       await load(true)
       await loadSessions()
       await loadBindings()
@@ -3685,10 +3691,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId, load, loadSessions, loadBindings])
 
+  /** Show a transient confirmation banner. */
+  const flash = useCallback((text: string): void => {
+    setNotice(text)
+    window.setTimeout(() => setNotice(current => (current === text ? undefined : current)), 4000)
+  }, [])
+
   const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
     try {
-      await bindWorkspace(sessionId, path, takeover ? { takeover: true } : {})
+      const result = await bindWorkspace(sessionId, path, takeover ? { takeover: true } : {})
+      flash(`工作目录已切到 ${result.cwd}（下一轮上下文生效）`)
       setCreating(false)
       setPicking(false)
       setClaiming(undefined)
@@ -3713,6 +3726,10 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [sessionId, doBind])
+
+  const enterRepo = useCallback((workspace: PanelWorkspace, repo: PanelRepo): void => {
+    void bind(repo.path, workspace.name)
+  }, [bind])
 
   const addWorktree = useCallback((workspace: PanelWorkspace): void => {
     setCreatingFeature(workspace.name)
@@ -4068,6 +4085,19 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           {error}
         </div>
       )}
+      {notice !== undefined && (
+        <div style={{
+          margin: '8px 12px 0',
+          padding: '6px 8px',
+          border: `1px solid ${ACCENT}`,
+          background: 'rgba(47,85,232,0.08)',
+          borderRadius: 6,
+          color: TOKEN.text,
+          fontSize: 11.5,
+        }}>
+          {notice}
+        </div>
+      )}
       <div style={CONTENT}>
         {snapshot === undefined && loading && (
           <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目…</div>
@@ -4125,6 +4155,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenHistory={openHistory}
+                onEnterRepo={enterRepo}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
@@ -4168,6 +4199,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenHistory={openHistory}
+                onEnterRepo={enterRepo}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}

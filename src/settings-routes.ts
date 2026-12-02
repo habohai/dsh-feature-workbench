@@ -122,6 +122,44 @@ async function rememberInLedger(
  * @param sessionId - Session doing the binding.
  * @param takeover - whether the caller agreed to unbind the others.
  */
+/**
+ * Whether a Session's own Agent is inside a turn right now.
+ *
+ * Read from the Host's `turn` projection, which counts a turn waiting for an
+ * approval or an answer as running. Absent services or an unexpected shape read
+ * as "not running": the guard must never block a switch on a guess.
+ * @param ctx - plugin context.
+ * @param sessionId - Session to inspect.
+ * @returns whether a turn is open.
+ */
+function turnRunning(ctx: WorkbenchContext, sessionId: string): boolean {
+  if (sessionId === '') return false
+  const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+    | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+    | undefined
+  if (typeof projections?.snapshot !== 'function') return false
+  const session = optionalService(() => ctx.sessions)?.get(sessionId)
+  if (session === undefined) return false
+  try {
+    const turn = projections.snapshot(session).values?.turn as { openTurnStartSeq?: unknown } | undefined
+    return typeof turn?.openTurnStartSeq === 'number'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Refuse a working-directory change while the Session is mid-turn.
+ * @param ctx - plugin context.
+ * @param sessionId - Session to inspect.
+ * @param force - caller explicitly accepted the interruption.
+ */
+function assertNotRunning(ctx: WorkbenchContext, sessionId: string, force: unknown): void {
+  if (force === true) return
+  if (!turnRunning(ctx, sessionId)) return
+  throw new Error('这个会话正在执行任务，等这一轮结束再切换工作目录（切早了后续工具调用会换根）')
+}
+
 async function claimDirectory(
   ctx: WorkbenchContext,
   root: string,
@@ -286,6 +324,7 @@ export async function handleSettingsRequest(
       const root = await resolveRouteRoot(ctx, settings, sessionId)
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作目录')
+      assertNotRunning(ctx, sessionId, body.force)
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
       const canonicalRoot = await canonicalPath(root)
@@ -551,6 +590,7 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作树')
+      assertNotRunning(ctx, sessionId, body.force)
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
@@ -757,6 +797,7 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法退出目录')
+      assertNotRunning(ctx, sessionId, body.force)
       // Leave the Workspace directory but keep its ownership: the ledger binding
       // and the remembered shortcut are untouched.
       const previous = await boundWorkspaceOf(ctx, root, agent.session)

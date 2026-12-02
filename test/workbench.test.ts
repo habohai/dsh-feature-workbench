@@ -1709,6 +1709,47 @@ describe('creating with references and an integration branch', () => {
   })
 })
 
+describe('working-directory switching guard', () => {
+  test('refuses a switch while a turn is open, and allows it with force', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const sessionId = 'session-guard'
+    built.addSession(sessionId, root)
+    await call(built, 'workspace_create', { workspace: 'feat-guard', repos: [{ name: 'taichu-info' }] }, root)
+    const settings = normalizeConfig({})
+    const openTurn = { snapshot: () => ({ values: { turn: { openTurnStartSeq: 12 } } }) }
+    const boundCtx = built.ctx as unknown as { get?: (name: string) => unknown }
+    const originalGet = boundCtx.get
+    boundCtx.get = (name: string) => (name === 'sessionProjections' ? openTurn : originalGet?.(name))
+
+    const blocked = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', `/workspace/settings-api/bind?sessionId=${sessionId}`, {
+        path: join(root, 'feat-guard', 'taichu-info'),
+      }),
+      blocked.res,
+    )
+    assert.match(blocked.read(), /正在执行任务/u)
+
+    const forced = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', `/workspace/settings-api/bind?sessionId=${sessionId}`, {
+        path: join(root, 'feat-guard', 'taichu-info'),
+        force: true,
+      }),
+      forced.res,
+    )
+    assert.equal((JSON.parse(forced.read()) as { ok: boolean }).ok, true)
+  })
+})
+
 describe('pull request retry behaviour', () => {
   const repository = { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' }
   const pull = {
