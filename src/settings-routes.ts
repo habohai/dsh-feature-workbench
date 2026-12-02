@@ -141,7 +141,10 @@ function turnRunning(ctx: WorkbenchContext, sessionId: string): boolean {
   const session = optionalService(() => ctx.sessions)?.get(sessionId)
   if (session === undefined) return false
   try {
-    const turn = projections.snapshot(session).values?.turn as { openTurnStartSeq?: unknown } | undefined
+    const values = projections.snapshot(session).values
+    // The Host registers this projection as `turnBoundary`; the older `turn` key
+    // is accepted defensively so a rename cannot silently disable the guard.
+    const turn = (values?.turnBoundary ?? values?.turn) as { openTurnStartSeq?: unknown } | undefined
     return typeof turn?.openTurnStartSeq === 'number'
   } catch {
     return false

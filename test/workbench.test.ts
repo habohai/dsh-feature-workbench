@@ -1718,7 +1718,7 @@ describe('working-directory switching guard', () => {
     built.addSession(sessionId, root)
     await call(built, 'workspace_create', { workspace: 'feat-guard', repos: [{ name: 'taichu-info' }] }, root)
     const settings = normalizeConfig({})
-    const openTurn = { snapshot: () => ({ values: { turn: { openTurnStartSeq: 12 } } }) }
+    const openTurn = { snapshot: () => ({ values: { turnBoundary: { openTurnStartSeq: 12 } } }) }
     const boundCtx = built.ctx as unknown as { get?: (name: string) => unknown }
     const originalGet = boundCtx.get
     boundCtx.get = (name: string) => (name === 'sessionProjections' ? openTurn : originalGet?.(name))
