@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, archiveSession, assignWorkspace, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
 import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -3517,6 +3517,8 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
 
   const loadLegacy = useCallback(async (): Promise<void> => {
     try {
+      // Self-heal projects this plugin created without an attachable Session.
+      void cleanupProjects(sessionId).catch(() => undefined)
       const report = await fetchLegacyBindings(sessionId)
       // A running Session gets no migration offer: its history is mid-turn.
       setLegacyBindings(report.bindings.filter(row => row.needsMigration && !row.running))

@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { SessionRecordLike, ToolRunContext, WorkbenchContext, WorkspaceRegistryLike } from './dsh.js'
+import type { SessionRecordLike, ToolRunContext, WorkbenchContext, WorkspaceEntityLike, WorkspaceRegistryLike } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
@@ -183,6 +183,14 @@ async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId
     if (sessionId !== undefined && sessionId !== '' && project?.attachSession !== undefined) {
       await project.attachSession(sessionId)
     }
+    // A project we just created but could not attach a Session to would only show
+    // up as an empty group in the sidebar; remove that empty registration.
+    if (sessionId !== undefined && sessionId !== '' && project !== undefined) {
+      const entity = project as WorkspaceEntityLike & { sessionIds?: readonly string[], id?: string }
+      if ((entity.sessionIds?.length ?? 1) === 0 && entity.id !== undefined && registry.delete !== undefined) {
+        await registry.delete(entity.id)
+      }
+    }
   } catch {
     // Grouping is best effort; the Session itself still works without a project.
   }
@@ -352,6 +360,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/legacy-bindings`
     || pathname === `${SETTINGS_API_PATH}/migrate-session`
     || pathname === `${SETTINGS_API_PATH}/archive-session`
+    || pathname === `${SETTINGS_API_PATH}/cleanup-projects`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -796,6 +805,41 @@ export async function handleSettingsRequest(
         superseded.push({ sessionId, supersededBy: meta.supersededBy, title: meta.title ?? '' })
       }
       writeJson(res, { ok: true, value: { bindings: rows, superseded } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/cleanup-projects`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+      if (registry?.list === undefined || registry.delete === undefined) {
+        writeJson(res, { ok: true, value: { removed: [] } })
+        return true
+      }
+      const bindings = await bindingsOf(root)
+      const removed: string[] = []
+      for (const project of registry.list()) {
+        const path = project.path ?? ''
+        const name = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : ''
+        // Only remove an empty project that our own binding created for a
+        // Workspace whose Session header still points elsewhere.
+        if (name === '' || name.includes('/')) continue
+        const bound = bindings[name]
+        if (bound === undefined || bound.owner === undefined || bound.owner === '') continue
+        if ((project.sessionIds?.length ?? 0) > 0) continue
+        try {
+          const sessions = optionalService(() => ctx.sessions)?.get(bound.owner)
+          const headerCwd = sessions?.header?.cwd ?? ''
+          if (headerCwd === path) continue
+          if (await registry.delete(project.id)) removed.push(path)
+        } catch {
+          // Cleanup is best effort; a project that cannot be removed is harmless.
+        }
+      }
+      writeJson(res, { ok: true, value: { removed } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/migrate-session`) {

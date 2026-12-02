@@ -387,6 +387,11 @@ export interface LegacyReport {
   superseded: SupersededSession[]
 }
 
+/** Remove empty DSH projects this plugin created for Workspaces. */
+export function cleanupProjects(sessionId?: string): Promise<{ removed: string[] }> {
+  return callSettings<{ removed: string[] }>('POST', `cleanup-projects?sessionId=${encodeURIComponent(sessionId ?? '')}`, {})
+}
+
 /** Read the bindings that predate Workspace-created Sessions. */
 export function fetchLegacyBindings(sessionId?: string): Promise<LegacyReport> {
   return callSettings<LegacyReport>('GET', `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)

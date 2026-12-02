@@ -46,6 +46,15 @@ export interface WorkspaceEntityLike {
 /** Workspace registry surface used to archive a migrated Session. */
 export interface WorkspaceRegistryLike {
   archiveSession?(sessionId: string): Promise<unknown>
+  /** Every registered project, in display order. */
+  list?(): readonly {
+    id: string
+    path?: string
+    title?: string
+    sessionIds?: readonly string[]
+  }[]
+  /** Remove a project registration; its folder and files are untouched. */
+  delete?(id: string): Promise<boolean>
   /** Idempotent: returns the project for a directory, creating it when missing. */
   create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
 }
@@ -152,6 +161,15 @@ export interface WorkspaceEntityLike {
 /** Workspace registry surface used to archive a migrated Session. */
 export interface WorkspaceRegistryLike {
   archiveSession?(sessionId: string): Promise<unknown>
+  /** Every registered project, in display order. */
+  list?(): readonly {
+    id: string
+    path?: string
+    title?: string
+    sessionIds?: readonly string[]
+  }[]
+  /** Remove a project registration; its folder and files are untouched. */
+  delete?(id: string): Promise<boolean>
   /** Idempotent: returns the project for a directory, creating it when missing. */
   create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
 }
