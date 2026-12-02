@@ -1038,7 +1038,9 @@ export async function handleSettingsRequest(
       const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
       const route = await resolveAgentRoute(ctx, callerSession)
       const repaired: string[] = []
-      for (const row of pending) if (await repairSessionRoute(ctx, row.owner, route)) repaired.push(row.owner)
+      for (const id of new Set([...pending.map(row => row.owner), ...(caller === '' ? [] : [caller])])) {
+        if (await repairSessionRoute(ctx, id, route)) repaired.push(id)
+      }
       writeJson(res, { ok: true, value: { bindings: rows, superseded, repaired } })
       return true
     }
