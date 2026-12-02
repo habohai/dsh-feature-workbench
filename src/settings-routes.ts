@@ -266,15 +266,19 @@ async function createWorkspaceSession(
  * @param ctx - plugin context.
  * @returns Session id → header facts, empty when the service is absent.
  */
-async function readSessionHeaders(ctx: WorkbenchContext): Promise<Map<string, { cwd: string, parentSession: string }>> {
-  const map = new Map<string, { cwd: string, parentSession: string }>()
+async function readSessionHeaders(ctx: WorkbenchContext): Promise<Map<string, { cwd: string, parentSession: string, origin: string }>> {
+  const map = new Map<string, { cwd: string, parentSession: string, origin: string }>()
   const query = optionalService(() => ctx.get?.('sessionQuery')) as SessionQueryServiceLike | undefined
   if (query?.listSessions === undefined) return map
   try {
     for (const record of await query.listSessions()) {
       const id = record.header.id ?? ''
       if (id === '') continue
-      map.set(id, { cwd: record.header.cwd ?? '', parentSession: record.header.parentSession ?? '' })
+      map.set(id, {
+        cwd: record.header.cwd ?? '',
+        parentSession: record.header.parentSession ?? '',
+        origin: record.header.origin ?? '',
+      })
     }
   } catch {
     // The store is optional; live Sessions still drive the migration offer.
@@ -1033,6 +1037,16 @@ export async function handleSettingsRequest(
       const headers = await readSessionHeaders(ctx)
       const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean }> = []
       const migrated = new Map<string, string>()
+      // A Workspace that already holds a Session created in its own directory has
+      // nothing left to migrate: the grouping that migration exists for is done,
+      // and offering it again would only mint yet another Session.
+      const nativeByDir = new Map<string, string>()
+      for (const [id, header] of headers) {
+        // Only a Session created in the directory counts: its header is the
+        // project membership DSH groups the sidebar by.
+        if (header.cwd === '' || header.origin === 'subagent') continue
+        if (!nativeByDir.has(header.cwd)) nativeByDir.set(header.cwd, id)
+      }
       for (const [workspace, binding] of Object.entries(bindings)) {
         const owner = binding.owner
         if (owner === undefined || owner === '') continue
@@ -1052,7 +1066,8 @@ export async function handleSettingsRequest(
         }
         // Only a live Session can be migrated: its history is read from memory.
         if (live === undefined) continue
-        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved })
+        const settled = nativeByDir.has(join(root, workspace))
+        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved && !settled })
       }
       const titleIds = [...new Set([
         ...pending.map(row => row.owner),

@@ -1970,6 +1970,31 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.targetTitle.trim() === '', false)
   })
 
+  test('stops offering migration once the Workspace holds a Session of its own', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-root'
+    const caller = 'session-caller'
+    built.addSession(owner, root)
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-settled', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-settled'))
+    await bind(built, root, owner, 'feat-settled', join(root, 'feat-settled', 'taichu-info'))
+    built.addSession(owner, root)
+
+    const before = await legacyReport(built, root, caller)
+    assert.equal(before.value.bindings.find(row => row.workspace === 'feat-settled')?.needsMigration, true)
+
+    // A Session created in the Workspace already satisfies the grouping the offer
+    // exists for; asking again would only mint another Session.
+    built.addPersistedSession('session-native', workspaceDir)
+    const after = await legacyReport(built, root, caller)
+    const row = after.value.bindings.find(entry => entry.workspace === 'feat-settled')
+    assert.equal(row?.needsMigration, false)
+    assert.equal(row?.owner, owner)
+  })
+
   test('recovers the link when the replacement is only stored, not live', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
