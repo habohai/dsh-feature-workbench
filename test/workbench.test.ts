@@ -2033,7 +2033,7 @@ describe('migration bookkeeping', () => {
     assert.equal(row?.needsMigration, false)
   })
 
-  test('stops offering migration once the Workspace holds a Session of its own', { timeout: 60_000 }, async () => {
+  test('keeps offering migration while the Workspace Session is only stored', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
     const built = install(root, {})
@@ -2049,12 +2049,12 @@ describe('migration bookkeeping', () => {
     const before = await legacyReport(built, root, caller)
     assert.equal(before.value.bindings.find(row => row.workspace === 'feat-settled')?.needsMigration, true)
 
-    // A Session created in the Workspace already satisfies the grouping the offer
-    // exists for; asking again would only mint another Session.
+    // A Session created there but not running cannot serve the Workspace: the
+    // owner keeps it and the offer stays, or nothing would ever fix the grouping.
     built.addPersistedSession('session-native', workspaceDir)
     const after = await legacyReport(built, root, caller)
     const row = after.value.bindings.find(entry => entry.workspace === 'feat-settled')
-    assert.equal(row?.needsMigration, false)
+    assert.equal(row?.needsMigration, true)
     assert.equal(row?.owner, owner)
   })
 

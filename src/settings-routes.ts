@@ -1037,16 +1037,6 @@ export async function handleSettingsRequest(
       const headers = await readSessionHeaders(ctx)
       const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean }> = []
       const migrated = new Map<string, string>()
-      // A Workspace that already holds a Session created in its own directory has
-      // nothing left to migrate: the grouping that migration exists for is done,
-      // and offering it again would only mint yet another Session.
-      const nativeByDir = new Map<string, string>()
-      for (const [id, header] of headers) {
-        // Only a Session created in the directory counts: its header is the
-        // project membership DSH groups the sidebar by.
-        if (header.cwd === '' || header.origin === 'subagent') continue
-        if (!nativeByDir.has(header.cwd)) nativeByDir.set(header.cwd, id)
-      }
       for (const [workspace, binding] of Object.entries(bindings)) {
         const dir = join(root, workspace)
         const declared = binding.owner
@@ -1086,8 +1076,10 @@ export async function handleSettingsRequest(
         }
         // Only a live Session can be migrated: its history is read from memory.
         if (live === undefined) continue
-        const settled = nativeByDir.has(dir)
-        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved && !settled })
+        // Ownership reconciliation above already hands a served Workspace to the
+        // Session created in it, so an owner whose header is elsewhere is exactly
+        // the case this offer exists for.
+        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved })
       }
       const titleIds = [...new Set([
         ...pending.map(row => row.owner),
