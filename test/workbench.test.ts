@@ -106,6 +106,10 @@ interface Harness {
   addUnselectedSession: (id: string) => void
   /** Mount the Host session controller, the platform's own creation path. */
   enableSessionController: () => void
+  /** Mount the Host title service, which owns the `session/title` event shape. */
+  enableSessionTitle: () => void
+  /** Titles accepted through the title service. */
+  renamedTitles: () => Array<{ sessionId: string, title: string }>
   /** Requests the session controller received. */
   controllerCalls: () => Array<{ workspaceId?: string, cwd?: string }>
 }
@@ -177,6 +181,8 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   /** Selections recorded through `session.append('model/selection')`. */
   const selected = new Map<string, { lastUsed: { provider: string, model: string }, pending: null }>()
   let controllerMounted = false
+  let titleServiceMounted = false
+  const renamedTitles: Array<{ sessionId: string, title: string }> = []
   const controllerCalls: Array<{ workspaceId?: string, cwd?: string }> = []
   let controllerMinted = 0
   /** The Host controller: creates a Session already inside the named project. */
@@ -263,7 +269,19 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
           },
         }
       }
-      if (name === 'sessionTitle') return { get: () => '备用标题' }
+      if (name === 'sessionTitle') {
+        return {
+          get: () => '备用标题',
+          ...(titleServiceMounted
+            ? {
+                rename: (session: { id?: string }, title: string) => {
+                  renamedTitles.push({ sessionId: session.id ?? '', title })
+                  return { title }
+                },
+              }
+            : {}),
+        }
+      }
       if (name === 'sessionController') return controllerMounted ? sessionController : undefined
       if (name === 'workspaceRegistry') {
         return {
@@ -365,6 +383,8 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     addPersistedSession: (id: string, cwd: string, parentSession = '') => { persisted.set(id, { cwd, parentSession }) },
     addUnselectedSession: (id: string) => { noModelSelection.add(id) },
     enableSessionController: () => { controllerMounted = true },
+    enableSessionTitle: () => { titleServiceMounted = true },
+    renamedTitles: () => [...renamedTitles],
     controllerCalls: () => [...controllerCalls],
   }
 }
@@ -2037,6 +2057,38 @@ describe('migration bookkeeping', () => {
     assert.equal(offer?.supersededBy, body.value?.sessionId)
   })
 
+  test('titles the replacement through the Host title service when mounted', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-legacy'
+    const caller = 'session-caller'
+    built.addSession(owner, root)
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-titled', repos: [{ name: 'taichu-info' }] }, root)
+    await bind(built, root, owner, 'feat-titled', join(root, 'feat-titled', 'taichu-info'))
+    built.addSession(owner, root)
+    built.enableSessionController()
+    built.enableSessionTitle()
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/migrate-session?sessionId=${caller}`, { workspace: 'feat-titled', turns: 1 }),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { sessionId: string } }
+    assert.equal(body.ok, true, body.error ?? '')
+    const accepted = built.renamedTitles()
+    assert.equal(accepted.length, 1)
+    assert.equal(accepted[0]?.sessionId, body.value?.sessionId)
+    assert.match(accepted[0]?.title ?? '', /迁移/u)
+    // The service owns the event; the plugin must not append one of its own.
+    assert.equal(built.appended(body.value?.sessionId ?? '').some(row => row.type === 'session/title'), false)
+  })
+
   test('migrating records the new title and supersedes the old Session', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
@@ -2086,6 +2138,13 @@ describe('migration bookkeeping', () => {
     assert.deepEqual(events.map(row => row.type).filter(type => type !== 'session/title' && type !== 'user/message'), ['sandbox/mode', 'approval/policy'])
     assert.deepEqual(events.find(row => row.type === 'sandbox/mode')?.data, { mode: 'danger-full-access' })
     assert.deepEqual(events.find(row => row.type === 'approval/policy')?.data, { policy: 'never' })
+    // A title without `messageSeqs` and a `source` fails the stored-log format
+    // check, which locks the whole Session out of the history view.
+    const titleEvent = events.find(row => row.type === 'session/title')?.data as
+      | { title?: string, messageSeqs?: unknown, source?: unknown }
+      | undefined
+    assert.deepEqual(titleEvent?.messageSeqs, [])
+    assert.deepEqual(titleEvent?.source, { kind: 'user' })
     // Without a route the Agent's first turn fails with "has no provider/model".
     assert.deepEqual(created[0]?.agentOptions, { provider: 'deepseek', model: 'deepseek-chat' })
   })

@@ -198,6 +198,8 @@ export interface SessionQueryServiceLike {
  */
 export interface SessionTitleServiceLike {
   get(session: unknown): { title?: string, source?: unknown } | undefined
+  /** Accept an explicit user title; appends the event the log format requires. */
+  rename?(session: unknown, title: string): { title?: string } | undefined
 }
 
 /** Session registry used to resolve the project directory of a browser panel. */

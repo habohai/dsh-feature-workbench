@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type {
   AgentDefaultModelLike,
+  SessionTitleServiceLike,
   ModelSelectionStateLike,
   SessionControllerLike,
   SessionQueryServiceLike,
@@ -330,9 +331,22 @@ async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, pr
     | { append?: (type: string, data: unknown) => void }
     | undefined
   const title = previousTitle.trim() === '' ? '迁移后的会话' : `${previousTitle.trim()}（迁移）`
-  if (session?.append === undefined) return title
+  if (session === undefined) return title
+  // The title service owns this event: a hand-written payload without
+  // `messageSeqs` and a `source` makes the whole stored log fail its format
+  // check, which locks the Session out of the history view entirely.
+  const titles = optionalService(() => ctx.get?.('sessionTitle')) as SessionTitleServiceLike | undefined
+  if (titles?.rename !== undefined) {
+    try {
+      titles.rename(session, title)
+      return title
+    } catch {
+      // Fall through to the explicit payload below.
+    }
+  }
+  if (session.append === undefined) return title
   try {
-    session.append('session/title', { title })
+    session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
   } catch {
     // A title is cosmetic; the migration itself already succeeded.
   }
