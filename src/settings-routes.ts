@@ -746,15 +746,16 @@ export async function handleSettingsRequest(
       const bindings = await bindingsOf(root)
       const metas = await sessionsOf(root)
       for (const [workspace, binding] of Object.entries(bindings)) {
+        // Register the project even when its Session is not live: DSH's startup
+        // bootstrap attaches persisted Sessions to a project by header directory,
+        // and a missing project therefore keeps a Session invisible.
+        await ensureProject(ctx, join(root, workspace))
         const owner = binding.owner
         if (owner === undefined || owner === '') continue
         const session = optionalService(() => ctx.sessions)?.get(owner)
         const headerCwd = session?.header?.cwd ?? ''
         // Only a live Session can be migrated: its history is read from memory.
         if (session === undefined || headerCwd === '') continue
-        // Repair groupings created before this fix: a Session in a directory DSH
-        // has no project for never shows under a heading.
-        await ensureProject(ctx, join(root, workspace))
         rows.push({
           workspace,
           owner,
