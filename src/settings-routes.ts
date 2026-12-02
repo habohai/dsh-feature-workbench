@@ -166,21 +166,25 @@ function messageText(content: unknown, maxChars = 600): string {
 }
 
 /**
- * Make sure DSH has a project for a Workspace directory.
+ * Make sure DSH has a project for a Workspace directory, and attach a Session to it.
  *
- * A Session created in a directory DSH has never seen stays outside every
- * project group, so it is easy to miss in the sidebar. Registering the project
- * is idempotent and never moves files.
+ * A Session created in a directory DSH has never seen belongs to no project, so
+ * the sidebar shows it nowhere. Creating the project is idempotent, and
+ * `attachSession` is what actually places the Session in the project's list.
  * @param ctx - plugin context.
  * @param directory - Workspace directory.
+ * @param sessionId - Session to attach, when it should join that project.
  */
-async function ensureProject(ctx: WorkbenchContext, directory: string): Promise<void> {
+async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId?: string): Promise<void> {
   const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
   if (registry?.create === undefined) return
   try {
-    await registry.create(directory, directory.split('/').filter(Boolean).at(-1) ?? directory)
+    const project = await registry.create(directory, directory.split('/').filter(Boolean).at(-1) ?? directory)
+    if (sessionId !== undefined && sessionId !== '' && project?.attachSession !== undefined) {
+      await project.attachSession(sessionId)
+    }
   } catch {
-    // A missing project only affects grouping; the Session itself still works.
+    // Grouping is best effort; the Session itself still works without a project.
   }
 }
 
@@ -749,8 +753,10 @@ export async function handleSettingsRequest(
         // Register the project even when its Session is not live: DSH's startup
         // bootstrap attaches persisted Sessions to a project by header directory,
         // and a missing project therefore keeps a Session invisible.
-        await ensureProject(ctx, join(root, workspace))
         const owner = binding.owner
+        // Repair older migrations too: attach the recorded owner when it is a
+        // persisted Session without a project.
+        if (owner !== undefined && owner !== '') await ensureProject(ctx, join(root, workspace), owner)
         if (owner === undefined || owner === '') continue
         const session = optionalService(() => ctx.sessions)?.get(owner)
         const headerCwd = session?.header?.cwd ?? ''
@@ -794,7 +800,7 @@ export async function handleSettingsRequest(
       })
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
-      await ensureProject(ctx, target)
+      await ensureProject(ctx, target, id)
       await appendMigrationDigest(ctx, id, digest)
       await releaseInLedger(root, workspace)
       await rememberInLedger(root, target, id, 'create')
@@ -852,7 +858,7 @@ export async function handleSettingsRequest(
       })
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
-      await ensureProject(ctx, target)
+      await ensureProject(ctx, target, id)
       await rememberInLedger(root, target, id, 'create')
       writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others } })
       return true

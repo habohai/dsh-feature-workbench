@@ -38,11 +38,16 @@ export interface AgentLiveLike {
   readonly session: SessionLike
 }
 
+/** A DSH project record; attaching a Session is what makes it visible in the list. */
+export interface WorkspaceEntityLike {
+  attachSession?(sessionId: string): Promise<void>
+}
+
 /** Workspace registry surface used to archive a migrated Session. */
 export interface WorkspaceRegistryLike {
   archiveSession?(sessionId: string): Promise<unknown>
   /** Idempotent: returns the project for a directory, creating it when missing. */
-  create?(directory: string, title?: string): Promise<unknown>
+  create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
 }
 
 /** Live agent registry, used to re-point working directories during migration. */
@@ -139,11 +144,16 @@ export interface SessionsServiceLike {
   get(id: string): SessionRecordLike | undefined
 }
 
+/** A DSH project record; attaching a Session is what makes it visible in the list. */
+export interface WorkspaceEntityLike {
+  attachSession?(sessionId: string): Promise<void>
+}
+
 /** Workspace registry surface used to archive a migrated Session. */
 export interface WorkspaceRegistryLike {
   archiveSession?(sessionId: string): Promise<unknown>
   /** Idempotent: returns the project for a directory, creating it when missing. */
-  create?(directory: string, title?: string): Promise<unknown>
+  create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
 }
 
 /** One prefix route the Host web server accepts. */
