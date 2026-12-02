@@ -255,6 +255,54 @@ async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, pr
 }
 
 /**
+ * Copy the sandbox mode and approval policy of the Session being replaced.
+ *
+ * A Session created programmatically starts on the Host defaults, which are
+ * stricter than what the user had chosen by hand; the replacement would then
+ * refuse paths the old Session used to write. Only values the source really
+ * carries are copied, and a Host that refuses the event leaves it at its default.
+ * @param ctx - plugin context.
+ * @param source - Session whose settings should carry over.
+ * @param sessionId - Session to configure.
+ */
+async function inheritSessionPolicy(
+  ctx: WorkbenchContext,
+  source: SessionRecordLike,
+  sessionId: string,
+): Promise<void> {
+  const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+    | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+    | undefined
+  if (typeof projections?.snapshot !== 'function' || sessionId === '') return
+  let values: Record<string, unknown> | undefined
+  try {
+    values = projections.snapshot(source).values
+  } catch {
+    return
+  }
+  const target = optionalService(() => ctx.sessions)?.get(sessionId) as
+    | { append?: (type: string, data: unknown) => void }
+    | undefined
+  if (target?.append === undefined) return
+  const sandbox = values?.sandboxMode
+  if (typeof sandbox === 'string' && sandbox !== '') {
+    try {
+      target.append('sandbox/mode', { mode: sandbox })
+    } catch {
+      // The Host keeps its default; nothing else breaks.
+    }
+  }
+  const approval = values?.approvalState as { policy?: unknown } | undefined
+  if (typeof approval?.policy === 'string' && approval.policy !== '') {
+    try {
+      target.append('approval/policy', { policy: approval.policy })
+    } catch {
+      // Same as above.
+    }
+  }
+}
+
+/**
  * Append the migration digest to the new Session as its first user message.
  * @param ctx - plugin context.
  * @param sessionId - new Session id.
@@ -908,6 +956,7 @@ export async function handleSettingsRequest(
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
       await ensureProject(ctx, target, id)
+      await inheritSessionPolicy(ctx, source, id)
       const previousTitle = (await sessionsOf(root))[owner]?.title ?? ''
       const title = await appendMigrationTitle(ctx, id, previousTitle)
       await appendMigrationDigest(ctx, id, digest)
@@ -972,6 +1021,11 @@ export async function handleSettingsRequest(
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
       await ensureProject(ctx, target, id)
+      // Keep the caller's sandbox and approval choices: the Host default is
+      // stricter, and a Workspace Session that cannot write where the old one
+      // could is a regression the user did not ask for.
+      const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
+      if (callerSession !== undefined) await inheritSessionPolicy(ctx, callerSession, id)
       await rememberInLedger(root, target, id, 'create')
       writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others } })
       return true

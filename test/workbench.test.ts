@@ -98,6 +98,8 @@ interface Harness {
   addClosedSession: (id: string) => void
   /** Projects the Host registry was asked for, in creation order. */
   projects: () => Array<{ id: string, path: string, title: string, sessionIds: string[] }>
+  /** Events a Session appended through `session.append`. */
+  appended: (id: string) => Array<{ type: string, data: unknown }>
 }
 
 /**
@@ -194,6 +196,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     },
   })
   const closed = new Set<string>()
+  const appended = new Map<string, Array<{ type: string, data: unknown }>>()
   let current = root
   const ctx: WorkbenchContext = {
     get(name: string) {
@@ -205,6 +208,17 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
           async readTitleSnapshots(ids: readonly string[]) {
             return new Map(ids.map(id => [id, { title: '会话标题：dcu-mlu 监控' }]))
           },
+        }
+      }
+      if (name === 'sessionProjections') {
+        return {
+          snapshot: () => ({
+            values: {
+              turnBoundary: { openTurnStartSeq: null },
+              sandboxMode: 'danger-full-access',
+              approvalState: { policy: 'never' },
+            },
+          }),
         }
       }
       if (name === 'sessionTitle') return { get: () => '备用标题' }
@@ -232,6 +246,11 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
         header: {
           cwd: sessions.get(id) ?? root,
           ...(parents.has(id) ? { parentSession: parents.get(id) } : {}),
+        },
+        append: (type: string, data: unknown) => {
+          const rows = appended.get(id) ?? []
+          rows.push({ type, data })
+          appended.set(id, rows)
         },
       }),
     },
@@ -291,6 +310,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     },
     addClosedSession: (id: string) => { closed.add(id) },
     projects: () => [...projects.values()].map(row => ({ ...row, sessionIds: [...row.sessionIds] })),
+    appended: (id: string) => [...(appended.get(id) ?? [])],
   }
 }
 
@@ -1917,6 +1937,11 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.supersededBy, migrated.value?.sessionId)
     assert.equal(offer.targetTitle.trim() === '', false)
     assert.equal(offer.workspace, 'feat-legacy')
+    // The replacement keeps the sandbox and approval the user had chosen.
+    const events = built.appended(migrated.value?.sessionId ?? '')
+    assert.deepEqual(events.map(row => row.type).filter(type => type !== 'session/title' && type !== 'user/message'), ['sandbox/mode', 'approval/policy'])
+    assert.deepEqual(events.find(row => row.type === 'sandbox/mode')?.data, { mode: 'danger-full-access' })
+    assert.deepEqual(events.find(row => row.type === 'approval/policy')?.data, { policy: 'never' })
   })
 })
 
