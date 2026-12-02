@@ -113,7 +113,7 @@ export interface SystemPromptServiceLike {
 
 /** Session record facts the panel route reads. */
 export interface SessionRecordLike {
-  readonly header?: { readonly cwd?: string }
+  readonly header?: { readonly cwd?: string, readonly parentSession?: string }
   readonly cwd?: string
   /** Model-visible history, used to summarize the previous Session on migration. */
   deriveMessages?(): readonly { role?: string, content?: unknown }[]

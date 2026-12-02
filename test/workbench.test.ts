@@ -94,8 +94,10 @@ interface Harness {
   cwd: () => string
   setCwd: (path: string) => void
   sessionCwd: (id: string) => string | undefined
-  addSession: (id: string, cwd: string) => void
+  addSession: (id: string, cwd: string, parentSession?: string) => void
   addClosedSession: (id: string) => void
+  /** Projects the Host registry was asked for, in creation order. */
+  projects: () => Array<{ id: string, path: string, title: string, sessionIds: string[] }>
 }
 
 /**
@@ -158,7 +160,39 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   const credentials = fakeCredentials()
   const sessions = new Map<string, string>([['session-under-test', root]])
   for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
-  const liveOf = (id: string): AgentLike => ({ session: { id, header: { cwd: sessions.get(id) ?? root } } })
+  const parents = new Map<string, string>()
+  type FakeProject = {
+    id: string
+    path: string
+    title: string
+    sessionIds: string[]
+    attachSession: (sessionId: string) => Promise<void>
+  }
+  const projects = new Map<string, FakeProject>()
+  const projectOf = (directory: string, title: string): FakeProject => {
+    const existing = [...projects.values()].find(row => row.path === directory)
+    if (existing !== undefined) return existing
+    const row: FakeProject = {
+      id: `project-${projects.size + 1}`,
+      path: directory,
+      title,
+      sessionIds: [],
+      async attachSession(sessionId: string) {
+        if (!row.sessionIds.includes(sessionId)) row.sessionIds.push(sessionId)
+      },
+    }
+    projects.set(row.id, row)
+    return row
+  }
+  const liveOf = (id: string): AgentLike => ({
+    session: {
+      id,
+      header: {
+        cwd: sessions.get(id) ?? root,
+        ...(parents.has(id) ? { parentSession: parents.get(id) } : {}),
+      },
+    },
+  })
   const closed = new Set<string>()
   let current = root
   const ctx: WorkbenchContext = {
@@ -174,6 +208,13 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
         }
       }
       if (name === 'sessionTitle') return { get: () => '备用标题' }
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [...projects.values()],
+          create: async (directory: string, title?: string) => projectOf(directory, title ?? directory),
+          delete: async (id: string) => projects.delete(id),
+        }
+      }
       return undefined
     },
     configEditor: editor.service,
@@ -186,7 +227,13 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     },
     },
     sessions: {
-      get: (id: string) => ({ id, header: { cwd: sessions.get(id) ?? root } }),
+      get: (id: string) => ({
+        id,
+        header: {
+          cwd: sessions.get(id) ?? root,
+          ...(parents.has(id) ? { parentSession: parents.get(id) } : {}),
+        },
+      }),
     },
     webServer: {
       register(route) {
@@ -238,8 +285,12 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     cwd: () => sessions.get('session-under-test') ?? current,
     setCwd: path => { sessions.set('session-under-test', path); current = path },
     sessionCwd: (id: string) => sessions.get(id),
-    addSession: (id: string, cwd: string) => { sessions.set(id, cwd) },
+    addSession: (id: string, cwd: string, parentSession?: string) => {
+      sessions.set(id, cwd)
+      if (parentSession !== undefined) parents.set(id, parentSession)
+    },
     addClosedSession: (id: string) => { closed.add(id) },
+    projects: () => [...projects.values()].map(row => ({ ...row, sessionIds: [...row.sessionIds] })),
   }
 }
 
@@ -1747,6 +1798,125 @@ describe('legacy binding migration', () => {
     assert.ok(row !== undefined)
     assert.equal(row.owner, owner)
     assert.equal(row.needsMigration, true)
+  })
+})
+
+describe('migration bookkeeping', () => {
+  /** Read the legacy report for one caller. */
+  async function legacyReport(built: Harness, root: string, caller: string) {
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('GET', `/workspace/settings-api/legacy-bindings?sessionId=${caller}`),
+      res.res,
+    )
+    return JSON.parse(res.read()) as {
+      ok: boolean
+      value: {
+        bindings: Array<{ workspace: string, owner: string, ownerTitle: string, needsMigration: boolean }>
+        superseded: Array<{ sessionId: string, supersededBy: string, targetTitle: string, workspace: string }>
+      }
+    }
+  }
+
+  /** Bind a Workspace to a Session through the real bind route. */
+  async function bind(built: Harness, root: string, sessionId: string, workspace: string, path: string, takeover = false): Promise<void> {
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/bind?sessionId=${sessionId}`, { path, takeover }),
+      res.res,
+    )
+    assert.equal(JSON.parse(res.read()).ok, true, res.read())
+    void workspace
+  }
+
+  test('a Workspace-created Session registers its project and is not offered again', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-root'
+    const caller = 'session-caller'
+    built.addSession(owner, root)
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-moved', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-moved'))
+    // Legacy state: the ledger owns the Workspace, the header still names the root.
+    await bind(built, root, owner, 'feat-moved', join(root, 'feat-moved', 'taichu-info'))
+    built.addSession(owner, root)
+
+    const legacy = await legacyReport(built, root, caller)
+    const row = legacy.value.bindings.find(entry => entry.workspace === 'feat-moved')
+    assert.ok(row !== undefined)
+    assert.equal(row.needsMigration, true)
+    // An un-migrated owner cannot be attached, so no project is registered for it.
+    assert.equal(built.projects().some(project => project.path === workspaceDir), false)
+
+    // The replacement Session lives in the Workspace and names its parent.
+    built.addSession('session-moved', workspaceDir, owner)
+    await bind(built, root, 'session-moved', 'feat-moved', join(root, 'feat-moved', 'taichu-info'), true)
+    const migrated = await legacyReport(built, root, caller)
+    const migratedRow = migrated.value.bindings.find(entry => entry.workspace === 'feat-moved')
+    assert.equal(migratedRow?.owner, 'session-moved')
+    assert.equal(migratedRow?.needsMigration, false)
+    assert.equal(migratedRow?.ownerTitle.trim() === '', false)
+    const project = built.projects().find(candidate => candidate.path === workspaceDir)
+    assert.ok(project !== undefined)
+    assert.deepEqual(project.sessionIds, ['session-moved'])
+    // The ledger recorded no link for this replacement; the parent header supplies it.
+    const offer = migrated.value.superseded.find(entry => entry.sessionId === owner)
+    assert.ok(offer !== undefined)
+    assert.equal(offer.supersededBy, 'session-moved')
+    assert.equal(offer.workspace, 'feat-moved')
+    assert.equal(offer.targetTitle.trim() === '', false)
+  })
+
+  test('migrating records the new title and supersedes the old Session', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-legacy'
+    const caller = 'session-caller'
+    built.addSession(owner, root)
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-legacy', repos: [{ name: 'taichu-info' }] }, root)
+    await bind(built, root, owner, 'feat-legacy', join(root, 'feat-legacy', 'taichu-info'))
+    built.addSession(owner, root)
+
+    const service = (built.ctx as unknown as { agents?: Record<string, unknown> }).agents as
+      | { create?: (options: { sessionId: string, meta?: { cwd?: string } }) => Promise<unknown> }
+      | undefined
+    assert.ok(service !== undefined)
+    service.create = async options => {
+      built.addSession(options.sessionId, options.meta?.cwd ?? root, owner)
+      return { agent: { id: options.sessionId } }
+    }
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/migrate-session?sessionId=${caller}`, { workspace: 'feat-legacy', turns: 2 }),
+      res.res,
+    )
+    const migrated = JSON.parse(res.read()) as { ok: boolean, value?: { sessionId: string, previous: string } }
+    assert.equal(migrated.ok, true, res.read())
+    assert.equal(migrated.value?.previous, owner)
+
+    const report = await legacyReport(built, root, caller)
+    const row = report.value.bindings.find(entry => entry.workspace === 'feat-legacy')
+    assert.equal(row?.owner, migrated.value?.sessionId)
+    assert.equal(row?.needsMigration, false)
+    const offer = report.value.superseded.find(entry => entry.sessionId === owner)
+    assert.ok(offer !== undefined)
+    assert.equal(offer.supersededBy, migrated.value?.sessionId)
+    assert.equal(offer.targetTitle.trim() === '', false)
+    assert.equal(offer.workspace, 'feat-legacy')
   })
 })
 

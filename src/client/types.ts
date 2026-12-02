@@ -66,10 +66,18 @@ export interface ClientSlots {
   ): () => void
 }
 
+/** Workspace navigation surface: selecting another Session from this panel. */
+export interface ClientUiWorkspace {
+  /** Show a Session's Conversation as one navigation action. */
+  openSession(sessionId: string): void
+}
+
 /** Client plugin context: the services declared in the client `inject` list. */
 export interface ClientContext {
   readonly slots: ClientSlots
   readonly sidebarRight?: ClientSidebarRight
   readonly sidebarRightTabs?: ClientSidebarRightTabs
   effect?(callback: () => (() => void) | void, label?: string): void
+  /** Optional service lookup; absent services are not declared in `inject`. */
+  get?(name: string): unknown
 }

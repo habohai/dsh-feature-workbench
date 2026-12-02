@@ -379,6 +379,10 @@ export interface SupersededSession {
   sessionId: string
   supersededBy: string
   title: string
+  /** Title of the replacement Session, when the Host could resolve it. */
+  targetTitle?: string
+  /** Workspace the replacement took over. */
+  workspace?: string
 }
 
 /** Legacy bindings plus Sessions left behind by a migration. */

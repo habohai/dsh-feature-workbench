@@ -238,18 +238,20 @@ async function buildMigrationDigest(
  * @param ctx - plugin context.
  * @param sessionId - new Session id.
  * @param previousTitle - title of the Session it replaces, when known.
+ * @returns the title the new Session carries.
  */
-async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, previousTitle: string): Promise<void> {
+async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, previousTitle: string): Promise<string> {
   const session = optionalService(() => ctx.sessions)?.get(sessionId) as
     | { append?: (type: string, data: unknown) => void }
     | undefined
-  if (session?.append === undefined) return
   const title = previousTitle.trim() === '' ? '迁移后的会话' : `${previousTitle.trim()}（迁移）`
+  if (session?.append === undefined) return title
   try {
     session.append('session/title', { title })
   } catch {
     // A title is cosmetic; the migration itself already succeeded.
   }
+  return title
 }
 
 /**
@@ -777,32 +779,69 @@ export async function handleSettingsRequest(
       }> = []
       const bindings = await bindingsOf(root)
       const metas = await sessionsOf(root)
+      /** Workspace Session id → the Session whose migration created it. */
+      const parentOf = new Map<string, string>()
+      const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean }> = []
       for (const [workspace, binding] of Object.entries(bindings)) {
-        // Register the project even when its Session is not live: DSH's startup
-        // bootstrap attaches persisted Sessions to a project by header directory,
-        // and a missing project therefore keeps a Session invisible.
         const owner = binding.owner
-        // Repair older migrations too: attach the recorded owner when it is a
-        // persisted Session without a project.
-        if (owner !== undefined && owner !== '') await ensureProject(ctx, join(root, workspace), owner)
         if (owner === undefined || owner === '') continue
         const session = optionalService(() => ctx.sessions)?.get(owner)
         const headerCwd = session?.header?.cwd ?? ''
         // Only a live Session can be migrated: its history is read from memory.
         if (session === undefined || headerCwd === '') continue
+        const migrated = headerCwd === join(root, workspace)
+        // A project earns its place only when a Session actually lives there: an
+        // un-migrated owner cannot be attached, so registering one would leave an
+        // empty group in the sidebar. Repairing an older migration still matters,
+        // because a persisted Session without a project stays invisible.
+        if (migrated) await ensureProject(ctx, join(root, workspace), owner)
+        const parent = session.header?.parentSession ?? ''
+        if (parent !== '') parentOf.set(owner, parent)
+        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !migrated })
+      }
+      const titleIds = [...new Set([
+        ...pending.map(row => row.owner),
+        ...pending.map(row => row.parent).filter(id => id !== ''),
+        ...Object.values(metas).flatMap(meta => (meta.supersededBy === undefined ? [] : [meta.supersededBy])),
+      ])]
+      const titles = titleIds.length === 0 ? {} : (await resolveSessionTitles(ctx, titleIds)).titles
+      for (const row of pending) {
         rows.push({
-          workspace,
-          owner,
-          ownerTitle: metas[owner]?.title ?? '',
-          headerCwd,
-          running: turnRunning(ctx, owner),
-          needsMigration: headerCwd !== join(root, workspace),
+          workspace: row.workspace,
+          owner: row.owner,
+          ownerTitle: titles[row.owner] ?? metas[row.owner]?.title ?? '',
+          headerCwd: row.headerCwd,
+          running: row.running,
+          needsMigration: row.needsMigration,
         })
       }
-      const superseded: Array<{ sessionId: string, supersededBy: string, title: string }> = []
+      const superseded: Array<{ sessionId: string, supersededBy: string, title: string, targetTitle: string, workspace: string }> = []
+      /** Owner of every migration chain, so a recorded link and a derived one agree. */
+      const recorded = new Set<string>()
       for (const [sessionId, meta] of Object.entries(metas)) {
         if (meta.supersededBy === undefined || meta.supersededBy === '') continue
-        superseded.push({ sessionId, supersededBy: meta.supersededBy, title: meta.title ?? '' })
+        recorded.add(sessionId)
+        superseded.push({
+          sessionId,
+          supersededBy: meta.supersededBy,
+          title: titles[sessionId] ?? meta.title ?? '',
+          targetTitle: titles[meta.supersededBy] ?? '',
+          // The replacement's Workspace is what the old Session left behind.
+          workspace: pending.find(row => row.owner === meta.supersededBy)?.workspace ?? '',
+        })
+      }
+      // Older plugin versions created the replacement without recording the link.
+      // The replacement still names its parent, so rebuild the offer from that.
+      for (const row of pending) {
+        if (row.parent === '' || recorded.has(row.parent)) continue
+        recorded.add(row.parent)
+        superseded.push({
+          sessionId: row.parent,
+          supersededBy: row.owner,
+          title: titles[row.parent] ?? metas[row.parent]?.title ?? '',
+          targetTitle: titles[row.owner] ?? '',
+          workspace: row.workspace,
+        })
       }
       writeJson(res, { ok: true, value: { bindings: rows, superseded } })
       return true
@@ -870,10 +909,13 @@ export async function handleSettingsRequest(
       if (id === '') throw new Error('会话已创建但没有返回 id')
       await ensureProject(ctx, target, id)
       const previousTitle = (await sessionsOf(root))[owner]?.title ?? ''
-      await appendMigrationTitle(ctx, id, previousTitle)
+      const title = await appendMigrationTitle(ctx, id, previousTitle)
       await appendMigrationDigest(ctx, id, digest)
       await releaseInLedger(root, workspace)
       await rememberInLedger(root, target, id, 'create')
+      // Record the title here: the ledger is what names Sessions that are not
+      // live, so a missing title reads as 「未命名会话」 in the ownership hint.
+      await touchSessionInLedger(root, id, { title })
       await touchSessionInLedger(root, owner, { supersededBy: id })
       writeJson(res, { ok: true, value: { sessionId: id, cwd: target, previous: owner, turns: digest.turns } })
       return true

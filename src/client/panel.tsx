@@ -24,7 +24,7 @@ import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitF
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
-import type { ClientContext } from './types.js'
+import type { ClientContext, ClientUiWorkspace } from './types.js'
 
 /**
  * Last snapshots per (mode, session).
@@ -222,6 +222,32 @@ export function useSessionId(ctx: ClientContext): string | undefined {
   )
   const snapshot = useCallback(() => (mounted === undefined ? undefined : mounted.getSnapshot()), [mounted])
   return useSyncExternalStore(subscribe, snapshot, snapshot)
+}
+
+/**
+ * Show another Session in the main column.
+ *
+ * Session navigation belongs to the Host's `uiWorkspace`; when it is absent the
+ * caller keeps its own wording instead of failing the action it already did.
+ * @param ctx - client plugin context.
+ * @param sessionId - Session to show.
+ * @returns whether the UI switched.
+ */
+function openSession(ctx: ClientContext, sessionId: string): boolean {
+  if (sessionId === '') return false
+  let service: ClientUiWorkspace | undefined
+  try {
+    service = ctx.get?.('uiWorkspace') as ClientUiWorkspace | undefined
+  } catch {
+    service = undefined
+  }
+  if (service?.openSession === undefined) return false
+  try {
+    service.openSession(sessionId)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -1898,11 +1924,13 @@ function FeatureCard(props: {
   onRemoveReference?: (slot: string) => void
   /** Inline warning shown above the card body (ownership mismatch). */
   warning?: string
+  /** Switch to the Session that owns this Workspace. */
+  openOwner?: { label: string, onOpen: () => void }
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   const [confirmRelease, setConfirmRelease] = useState(false)
@@ -2038,6 +2066,16 @@ function FeatureCard(props: {
                 绑定
               </button>
             )}
+            {openOwner !== undefined && (
+              <button
+                type="button"
+                title={openOwner.label}
+                onClick={() => openOwner.onOpen()}
+                style={ghostButton()}
+              >
+                {openOwner.label}
+              </button>
+            )}
             {activate !== undefined && (
               <button
                 type="button"
@@ -2119,6 +2157,9 @@ function FeatureCard(props: {
             )}
           </span>
         </div>
+        {warning !== undefined && (
+          <div style={{ color: TOKEN.danger, fontSize: 10.5, lineHeight: 1.6, paddingLeft: 18 }}>{warning}</div>
+        )}
       </div>
       {assignDone !== undefined && (
         <div style={{ padding: '4px 10px', color: TOKEN.muted, fontSize: 11 }}>{assignDone}</div>
@@ -3441,9 +3482,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const others = workspaces.filter(workspace => workspace.name !== boundName)
   /** Human label of a Session: its title, never the raw id. */
   const sessionName = useCallback((id: string): string => {
-    return liveSessions.find(row => row.id === id)?.title
-      ?? snapshot?.sessionTitles?.[id]
-      ?? '未命名会话'
+    const titled = liveSessions.find(row => row.id === id)?.title ?? snapshot?.sessionTitles?.[id]
+    if (titled !== undefined && titled.trim() !== '') return titled
+    // A Session the ledger knows but cannot name is still identifiable, and a bare
+    // 「未命名会话」 cannot be found in the sidebar.
+    return id === '' ? '未命名会话' : shortSession(id)
   }, [liveSessions, snapshot?.sessionTitles])
 
   const snapshotRef = useRef<PanelSnapshot | undefined>(cachedSnapshot?.value)
@@ -3956,11 +3999,16 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   try {
                     const result = await migrateSession(current.workspace, sessionId, 3)
                     setMigrated({ previous: result.previous, previousTitle: current.ownerTitle })
-                    flash(`已迁移：新会话工作目录 ${result.cwd}（复制了 ${result.turns} 轮摘要），在左侧列表打开它`)
                     await load(true)
                     await loadSessions()
                     await loadBindings()
                     await loadLegacy()
+                    // The replacement is a Session of its own, so staying here would
+                    // leave the user hunting for it in the sidebar.
+                    const switched = openSession(ctx, result.sessionId)
+                    flash(switched
+                      ? `已迁移并切到新会话：工作目录 ${result.cwd}，带过去 ${result.turns} 轮摘要`
+                      : `已迁移：新会话工作目录 ${result.cwd}（带过去 ${result.turns} 轮摘要），在左侧「${current.workspace}」分组打开它`)
                   } catch (reason) {
                     setError(reason instanceof Error ? reason.message : String(reason))
                   }
@@ -4216,8 +4264,19 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           flexWrap: 'wrap',
         }}>
           <span style={{ flex: '1 1 180px', lineHeight: 1.6 }}>
-            本会话已迁移到新会话；确认那边没问题后可以归档它（可在会话列表恢复）。
+            本会话已迁移到「{row.targetTitle || shortSession(row.supersededBy)}」{row.workspace === undefined || row.workspace === '' ? '' : `（${row.workspace}）`}；
+            确认那边没问题后可以归档本会话（可在会话列表恢复）。
           </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            title="切到迁移后的会话"
+            onClick={() => {
+              if (!openSession(ctx, row.supersededBy)) flash('当前 Host 不提供会话切换，请在左侧列表打开那个会话')
+            }}
+          >
+            打开新会话
+          </button>
           <button
             type="button"
             style={ghostButton()}
@@ -4335,6 +4394,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 badge={isActive ? (occupied ? '被占用' : '当前') : '本会话'}
                 warning={occupied
                   ? `当前目录在这个 Workspace 里，但它归属「${sessionName(workspace.owner ?? '')}」；点「接管到本会话」或先把目录移出去。`
+                  : undefined}
+                openOwner={occupied && workspace.owner !== undefined
+                  ? { label: '打开归属会话', onOpen: () => {
+                    if (!openSession(ctx, workspace.owner ?? '')) flash('当前 Host 不提供会话切换，请在左侧列表打开那个会话')
+                  } }
                   : undefined}
                 activate={isActive
                   ? (occupied ? { label: '接管到本会话', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)
