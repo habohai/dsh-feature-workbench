@@ -1048,6 +1048,26 @@ export async function handleSettingsRequest(
         if (!nativeByDir.has(header.cwd)) nativeByDir.set(header.cwd, id)
       }
       for (const [workspace, binding] of Object.entries(bindings)) {
+        const dir = join(root, workspace)
+        const declared = binding.owner
+        if (declared === undefined || declared === '') continue
+        // Ownership follows the Session that is actually working in the directory.
+        // The ledger can name a Session that merely sits there (or left it) while
+        // the Workspace already has a Session of its own; without this the panel
+        // shows one owner and the migration banner talks about another.
+        const inside = await sessionsUsing(ctx, root, dir)
+        const natives = inside.filter(row => headers.get(row.sessionId)?.cwd === dir)
+        const ownerInside = inside.some(row => row.sessionId === declared)
+        // Never pick arbitrarily: one candidate, or the Session created there.
+        const preferred = !ownerInside
+          ? natives[0]?.sessionId ?? (inside.length === 1 ? inside[0].sessionId : undefined)
+          : natives.length > 0 && !natives.some(row => row.sessionId === declared)
+            ? natives[0].sessionId
+            : undefined
+        if (preferred !== undefined && preferred !== declared) {
+          binding.owner = preferred
+          await bindInLedger(root, workspace, preferred, { source: 'cwd' })
+        }
         const owner = binding.owner
         if (owner === undefined || owner === '') continue
         const live = optionalService(() => ctx.sessions)?.get(owner)
@@ -1055,18 +1075,18 @@ export async function handleSettingsRequest(
         const headerCwd = live?.header?.cwd ?? known?.cwd ?? ''
         if (headerCwd === '') continue
         const parent = live?.header?.parentSession ?? known?.parentSession ?? ''
-        const moved = headerCwd === join(root, workspace)
+        const moved = headerCwd === dir
         // A project earns its place only when a Session actually lives there: an
         // un-migrated owner cannot be attached, so registering one would leave an
         // empty group in the sidebar. Repairing an older migration still matters,
         // because a persisted Session without a project stays invisible.
         if (moved) {
-          await ensureProject(ctx, join(root, workspace), owner)
+          await ensureProject(ctx, dir, owner)
           migrated.set(owner, workspace)
         }
         // Only a live Session can be migrated: its history is read from memory.
         if (live === undefined) continue
-        const settled = nativeByDir.has(join(root, workspace))
+        const settled = nativeByDir.has(dir)
         pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved && !settled })
       }
       const titleIds = [...new Set([

@@ -30,7 +30,7 @@ import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
 import { publishWorkbenchChange } from '../src/events.js'
 import { invalidateSessionProjections } from '../src/session-state.js'
-import { bindInLedger, releaseInLedger } from '../src/ledger.js'
+import { bindInLedger, bindingsOf, releaseInLedger } from '../src/ledger.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
@@ -110,6 +110,8 @@ interface Harness {
   enableSessionTitle: () => void
   /** Titles accepted through the title service. */
   renamedTitles: () => Array<{ sessionId: string, title: string }>
+  /** Move a Session's working directory without touching its creation header. */
+  setLiveCwd: (id: string, path: string) => void
   /** Requests the session controller received. */
   controllerCalls: () => Array<{ workspaceId?: string, cwd?: string }>
 }
@@ -176,6 +178,8 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
   const parents = new Map<string, string>()
   const persisted = new Map<string, { cwd: string, parentSession: string }>()
+  /** Working directory per Session, which a bind moves without a new header. */
+  const liveCwd = new Map<string, string>()
   /** Sessions created without a model selection, like an older migration left them. */
   const noModelSelection = new Set<string>()
   /** Selections recorded through `session.append('model/selection')`. */
@@ -339,6 +343,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
       get(session: { id?: string, header?: { cwd?: string } }) {
         const id = session?.id
         if (id !== undefined) {
+          if (liveCwd.has(id)) return liveCwd.get(id) ?? current
           if (sessions.has(id)) return sessions.get(id) ?? current
           // Tests address the primary Session by an arbitrary id.
           return sessions.get('session-under-test') ?? current
@@ -350,6 +355,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
       },
       async set(target: { session: { id?: string } }, path: string) {
         const id = target.session.id
+        if (id !== undefined) liveCwd.set(id, path)
         if (id !== undefined) sessions.set(id, path)
         else current = path
         if (id === 'session-under-test') current = path
@@ -385,6 +391,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     enableSessionController: () => { controllerMounted = true },
     enableSessionTitle: () => { titleServiceMounted = true },
     renamedTitles: () => [...renamedTitles],
+    setLiveCwd: (id: string, path: string) => { liveCwd.set(id, path) },
     controllerCalls: () => [...controllerCalls],
   }
 }
@@ -1968,6 +1975,31 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.supersededBy, 'session-moved')
     assert.equal(offer.workspace, 'feat-moved')
     assert.equal(offer.targetTitle.trim() === '', false)
+  })
+
+  test('hands ownership to the Session that is actually working in the directory', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-reconcile', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-reconcile'))
+    // The ledger names an old Session that was bound into the directory; the
+    // Workspace also has a Session created there.
+    built.addSession('session-old', root)
+    built.setLiveCwd('session-old', workspaceDir)
+    built.addSession('session-new', workspaceDir)
+    await bindInLedger(root, 'feat-reconcile', 'session-old', { source: 'bind' })
+
+    const report = await legacyReport(built, root, caller)
+    assert.equal(report.ok, true)
+    const bindings = await bindingsOf(root)
+    assert.equal(bindings['feat-reconcile']?.owner, 'session-new')
+    // The re-bound owner is the one the row reports, and it needs no migration.
+    const row = report.value.bindings.find(entry => entry.workspace === 'feat-reconcile')
+    assert.equal(row?.owner, 'session-new')
+    assert.equal(row?.needsMigration, false)
   })
 
   test('stops offering migration once the Workspace holds a Session of its own', { timeout: 60_000 }, async () => {
