@@ -2756,7 +2756,9 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   }, [sessionId])
 
   useEffect(() => {
-    loadRepos(fetchFirst)
+    // The list itself stays local and instant; fetching happens on 刷新 and on
+    // create, where it actually matters.
+    loadRepos(false)
   }, [loadRepos])
 
   const autoBranch = previewBranch(workspace)
@@ -3309,7 +3311,9 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
   }, [sessionId])
 
   useEffect(() => {
-    loadRepos(fetchFirst)
+    // The list itself stays local and instant; fetching happens on 刷新 and on
+    // create, where it actually matters.
+    loadRepos(false)
   }, [loadRepos])
 
   const branchOptions = (repo: LocalRepository): BranchOption[] =>

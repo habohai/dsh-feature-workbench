@@ -13,6 +13,7 @@ import { requireWorkspaceName } from './layout.js'
 import type { DocKind } from './layout.js'
 import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelWorkspace, PanelRepo, PanelSnapshot } from './panel-types.js'
 import { scanProject } from './workspaces.js'
+import { mapLimit } from './async.js'
 import { isWorkspaceDirectory } from './docs.js'
 import { publishWorkbenchChange } from './events.js'
 
@@ -268,9 +269,10 @@ export async function listLocalRepositories(
     // Trunk + drift: the create form shows them so a repository picked from the
     // list starts from the default branch, not whatever the checkout has now.
     if (options.fetch === true && origin !== '') {
+      // A listing refresh must not stall on one slow remote.
       await git(['-C', source, 'fetch', '--prune', 'origin'], {
         ...gitOptions,
-        timeoutMs: Math.max(settings.gitTimeoutMs, 60_000),
+        timeoutMs: Math.max(settings.gitTimeoutMs, 15_000),
         allowFailure: true,
       })
     }
@@ -319,13 +321,17 @@ export async function listLocalRepositories(
   } catch {
     return []
   }
+  // Enumerate candidates cheaply, then inspect them a few at a time: every
+  // repository costs several Git calls (and an optional fetch), so a serial walk
+  // made opening this form slow on a machine with dozens of checkouts.
+  const candidates: Array<{ directory: string, group: string }> = []
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const directory = join(root, entry.name)
     if (await isWorkspaceDirectory(directory)) continue
     const isRootCheckout = await repositoryRoot(directory, gitOptions) === await canonicalPath(directory)
     if (isRootCheckout) {
-      await add(directory, '')
+      candidates.push({ directory, group: '' })
       continue
     }
     // A plain folder of checkouts: offer its children, one level deep.
@@ -337,9 +343,12 @@ export async function listLocalRepositories(
     }
     for (const child of children) {
       if (!child.isDirectory() || child.name.startsWith('.')) continue
-      await add(join(directory, child.name), entry.name)
+      candidates.push({ directory: join(directory, child.name), group: entry.name })
     }
   }
+  await mapLimit(candidates, options.fetch === true ? 3 : 6, async (candidate) => {
+    await add(candidate.directory, candidate.group)
+  })
   return [...found.values()].sort((left, right) => (
     left.group === right.group
       ? left.name.localeCompare(right.name)
