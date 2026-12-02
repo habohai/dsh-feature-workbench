@@ -30,7 +30,7 @@ import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
 import { publishWorkbenchChange } from '../src/events.js'
 import { invalidateSessionProjections } from '../src/session-state.js'
-import { releaseInLedger } from '../src/ledger.js'
+import { bindInLedger, releaseInLedger } from '../src/ledger.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
@@ -100,6 +100,8 @@ interface Harness {
   projects: () => Array<{ id: string, path: string, title: string, sessionIds: string[] }>
   /** Events a Session appended through `session.append`. */
   appended: (id: string) => Array<{ type: string, data: unknown }>
+  /** Store-only Session: listed by the query service, never live. */
+  addPersistedSession: (id: string, cwd: string, parentSession?: string) => void
 }
 
 /**
@@ -163,6 +165,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   const sessions = new Map<string, string>([['session-under-test', root]])
   for (const extra of extraSessions) sessions.set(extra.id, extra.cwd)
   const parents = new Map<string, string>()
+  const persisted = new Map<string, { cwd: string, parentSession: string }>()
   type FakeProject = {
     id: string
     path: string
@@ -203,7 +206,14 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
       if (name === 'sessionQuery') {
         return {
           async listSessions() {
-            return [{ header: { id: 'session-under-test', cwd: root } }]
+            return [
+              ...[...sessions.entries()].map(([id, cwd]) => ({
+                header: { id, cwd, ...(parents.has(id) ? { parentSession: parents.get(id) } : {}) },
+              })),
+              ...[...persisted.entries()].map(([id, row]) => ({
+                header: { id, cwd: row.cwd, ...(row.parentSession === '' ? {} : { parentSession: row.parentSession }) },
+              })),
+            ]
           },
           async readTitleSnapshots(ids: readonly string[]) {
             return new Map(ids.map(id => [id, { title: '会话标题：dcu-mlu 监控' }]))
@@ -241,7 +251,9 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     },
     },
     sessions: {
-      get: (id: string) => ({
+      // A store-only Session is not loaded in this process: `get` must miss it,
+      // exactly like the Host does after a restart.
+      get: (id: string) => (persisted.has(id) ? undefined : ({
         id,
         header: {
           cwd: sessions.get(id) ?? root,
@@ -252,7 +264,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
           rows.push({ type, data })
           appended.set(id, rows)
         },
-      }),
+      })),
     },
     webServer: {
       register(route) {
@@ -311,6 +323,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     addClosedSession: (id: string) => { closed.add(id) },
     projects: () => [...projects.values()].map(row => ({ ...row, sessionIds: [...row.sessionIds] })),
     appended: (id: string) => [...(appended.get(id) ?? [])],
+    addPersistedSession: (id: string, cwd: string, parentSession = '') => { persisted.set(id, { cwd, parentSession }) },
   }
 }
 
@@ -1893,6 +1906,33 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.supersededBy, 'session-moved')
     assert.equal(offer.workspace, 'feat-moved')
     assert.equal(offer.targetTitle.trim() === '', false)
+  })
+
+  test('recovers the link when the replacement is only stored, not live', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-stored', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-stored'))
+    // The replacement was created by an older version: it carries the parent in
+    // its stored header, the ledger still names it as the owner, and nothing
+    // recorded that the old Session was superseded.
+    built.addPersistedSession('session-replacement', workspaceDir, caller)
+    await bindInLedger(root, 'feat-stored', 'session-replacement', { source: 'create' })
+
+    const report = await legacyReport(built, root, caller)
+    // A stored Session cannot be the migration source, so it gets no row of its own.
+    assert.equal(report.value.bindings.some(row => row.workspace === 'feat-stored'), false)
+    // Its project is what makes it visible in the sidebar.
+    const project = built.projects().find(candidate => candidate.path === workspaceDir)
+    assert.ok(project !== undefined)
+    assert.deepEqual(project.sessionIds, ['session-replacement'])
+    const offer = report.value.superseded.find(entry => entry.sessionId === caller)
+    assert.ok(offer !== undefined)
+    assert.equal(offer.supersededBy, 'session-replacement')
+    assert.equal(offer.workspace, 'feat-stored')
   })
 
   test('migrating records the new title and supersedes the old Session', { timeout: 60_000 }, async () => {

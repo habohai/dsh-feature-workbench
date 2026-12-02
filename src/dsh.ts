@@ -121,7 +121,13 @@ export interface SessionRecordLike {
 
 /** One Session record as the session-query service lists it. */
 export interface QueriedSessionLike {
-  readonly header: { readonly id?: string, readonly origin?: string, readonly cwd?: string }
+  readonly header: {
+    readonly id?: string
+    readonly origin?: string
+    readonly cwd?: string
+    /** Session this one was created from; how an older migration is recovered. */
+    readonly parentSession?: string
+  }
 }
 
 /** Title snapshot returned by `readTitleSnapshots`. */

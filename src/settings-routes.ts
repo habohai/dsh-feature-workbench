@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { SessionRecordLike, ToolRunContext, WorkbenchContext, WorkspaceEntityLike, WorkspaceRegistryLike } from './dsh.js'
+import type { SessionQueryServiceLike, SessionRecordLike, ToolRunContext, WorkbenchContext, WorkspaceEntityLike, WorkspaceRegistryLike } from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
@@ -194,6 +194,31 @@ async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId
   } catch {
     // Grouping is best effort; the Session itself still works without a project.
   }
+}
+
+/**
+ * Header facts of every persisted Session: its directory and its direct parent.
+ *
+ * `ctx.sessions` only answers for Sessions loaded in this process, but a
+ * replacement created by an earlier migration is just a stored Session. The
+ * query service reads the store, which is what keeps that history usable.
+ * @param ctx - plugin context.
+ * @returns Session id → header facts, empty when the service is absent.
+ */
+async function readSessionHeaders(ctx: WorkbenchContext): Promise<Map<string, { cwd: string, parentSession: string }>> {
+  const map = new Map<string, { cwd: string, parentSession: string }>()
+  const query = optionalService(() => ctx.get?.('sessionQuery')) as SessionQueryServiceLike | undefined
+  if (query?.listSessions === undefined) return map
+  try {
+    for (const record of await query.listSessions()) {
+      const id = record.header.id ?? ''
+      if (id === '') continue
+      map.set(id, { cwd: record.header.cwd ?? '', parentSession: record.header.parentSession ?? '' })
+    }
+  } catch {
+    // The store is optional; live Sessions still drive the migration offer.
+  }
+  return map
 }
 
 /**
@@ -827,29 +852,37 @@ export async function handleSettingsRequest(
       }> = []
       const bindings = await bindingsOf(root)
       const metas = await sessionsOf(root)
-      /** Workspace Session id → the Session whose migration created it. */
-      const parentOf = new Map<string, string>()
+      // A Session created in a Workspace is often not live any more (it is the
+      // previous session of this window), so its header must be read from the
+      // Session store: that is where the parent link of an older migration lives.
+      const headers = await readSessionHeaders(ctx)
       const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean }> = []
+      const migrated = new Map<string, string>()
       for (const [workspace, binding] of Object.entries(bindings)) {
         const owner = binding.owner
         if (owner === undefined || owner === '') continue
-        const session = optionalService(() => ctx.sessions)?.get(owner)
-        const headerCwd = session?.header?.cwd ?? ''
-        // Only a live Session can be migrated: its history is read from memory.
-        if (session === undefined || headerCwd === '') continue
-        const migrated = headerCwd === join(root, workspace)
+        const live = optionalService(() => ctx.sessions)?.get(owner)
+        const known = headers.get(owner)
+        const headerCwd = live?.header?.cwd ?? known?.cwd ?? ''
+        if (headerCwd === '') continue
+        const parent = live?.header?.parentSession ?? known?.parentSession ?? ''
+        const moved = headerCwd === join(root, workspace)
         // A project earns its place only when a Session actually lives there: an
         // un-migrated owner cannot be attached, so registering one would leave an
         // empty group in the sidebar. Repairing an older migration still matters,
         // because a persisted Session without a project stays invisible.
-        if (migrated) await ensureProject(ctx, join(root, workspace), owner)
-        const parent = session.header?.parentSession ?? ''
-        if (parent !== '') parentOf.set(owner, parent)
-        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !migrated })
+        if (moved) {
+          await ensureProject(ctx, join(root, workspace), owner)
+          migrated.set(owner, workspace)
+        }
+        // Only a live Session can be migrated: its history is read from memory.
+        if (live === undefined) continue
+        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved })
       }
       const titleIds = [...new Set([
         ...pending.map(row => row.owner),
         ...pending.map(row => row.parent).filter(id => id !== ''),
+        ...migrated.keys(),
         ...Object.values(metas).flatMap(meta => (meta.supersededBy === undefined ? [] : [meta.supersededBy])),
       ])]
       const titles = titleIds.length === 0 ? {} : (await resolveSessionTitles(ctx, titleIds)).titles
@@ -864,7 +897,7 @@ export async function handleSettingsRequest(
         })
       }
       const superseded: Array<{ sessionId: string, supersededBy: string, title: string, targetTitle: string, workspace: string }> = []
-      /** Owner of every migration chain, so a recorded link and a derived one agree. */
+      /** Sessions whose migration link is already reported. */
       const recorded = new Set<string>()
       for (const [sessionId, meta] of Object.entries(metas)) {
         if (meta.supersededBy === undefined || meta.supersededBy === '') continue
@@ -875,20 +908,21 @@ export async function handleSettingsRequest(
           title: titles[sessionId] ?? meta.title ?? '',
           targetTitle: titles[meta.supersededBy] ?? '',
           // The replacement's Workspace is what the old Session left behind.
-          workspace: pending.find(row => row.owner === meta.supersededBy)?.workspace ?? '',
+          workspace: migrated.get(meta.supersededBy) ?? '',
         })
       }
       // Older plugin versions created the replacement without recording the link.
       // The replacement still names its parent, so rebuild the offer from that.
-      for (const row of pending) {
-        if (row.parent === '' || recorded.has(row.parent)) continue
-        recorded.add(row.parent)
+      for (const [owner, workspace] of migrated) {
+        const parent = headers.get(owner)?.parentSession ?? pending.find(row => row.owner === owner)?.parent ?? ''
+        if (parent === '' || recorded.has(parent)) continue
+        recorded.add(parent)
         superseded.push({
-          sessionId: row.parent,
-          supersededBy: row.owner,
-          title: titles[row.parent] ?? metas[row.parent]?.title ?? '',
-          targetTitle: titles[row.owner] ?? '',
-          workspace: row.workspace,
+          sessionId: parent,
+          supersededBy: owner,
+          title: titles[parent] ?? metas[parent]?.title ?? '',
+          targetTitle: titles[owner] ?? metas[owner]?.title ?? '',
+          workspace,
         })
       }
       writeJson(res, { ok: true, value: { bindings: rows, superseded } })
