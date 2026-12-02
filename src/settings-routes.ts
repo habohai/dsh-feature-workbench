@@ -848,6 +848,8 @@ export async function handleSettingsRequest(
       const meta = await sessionsOf(canonicalRoot)
       const workspacesBySession: Record<string, string[]> = {}
       for (const [name, binding] of Object.entries(bindings)) {
+        // A released Workspace keeps its entry with no owner; it belongs to nobody.
+        if (binding.owner === '') continue
         const absolute = join(canonicalRoot, name)
         workspacesBySession[binding.owner] = [...(workspacesBySession[binding.owner] ?? []), absolute]
       }
@@ -1083,14 +1085,14 @@ export async function handleSettingsRequest(
       for (const [workspace, binding] of Object.entries(bindings)) {
         const dir = join(root, workspace)
         const declared = binding.owner
-        if (declared === undefined || declared === '') continue
         // Ownership follows the Session that is actually working in the directory.
         // The ledger can name a Session that merely sits there (or left it) while
         // the Workspace already has a Session of its own; without this the panel
-        // shows one owner and the migration banner talks about another.
+        // shows one owner and the migration banner talks about another. A released
+        // entry has no owner, so a Session that starts working there claims it.
         const inside = await sessionsUsing(ctx, root, dir)
         const natives = inside.filter(row => headers.get(row.sessionId)?.cwd === dir)
-        const ownerInside = inside.some(row => row.sessionId === declared)
+        const ownerInside = declared !== undefined && declared !== '' && inside.some(row => row.sessionId === declared)
         // Never pick arbitrarily: one candidate, or the Session created there.
         const preferred = !ownerInside
           ? natives[0]?.sessionId ?? (inside.length === 1 ? inside[0].sessionId : undefined)

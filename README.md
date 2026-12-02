@@ -31,7 +31,7 @@ Workbench（本插件）
 - **一个 Session 可以拥有多个 Workspace**：用同一套仓库分支做一个需求的不同部分，或在几个需求之间来回切换；
 - **同一时刻只有一个“生效”的 Workspace**：会话工作目录（cwd）落在哪个 Workspace 里，它就是当前生效的那个；`workspace_docs_write` 默认写它的 `docs/`，代码也改它的仓库。切到另一个 Workspace 就是切换 cwd；不在任何 Workspace 里时，写文档必须显式传 `workspace`；
 - **一个 Workspace 同一时刻只属于一个 Session**：绑定是排他的，别的 Session 要用必须先接管；
-- 接管 = 显式确认后把对方从这个 Workspace 上解绑（它的工作目录回到项目根目录），再接过来；
+- 接管 = 显式确认后把对方从这个 Workspace 上**解绑留墓碑**：解绑后账本里保留 `owner: ''` + `releasedFrom` 的条目——否则面板每次加载都会按会话投影里的 cwd 重建归属，而那个会话的 header 本来就是这个目录，解绑会被立刻撤销；真正有会话在里面干活（活会话）时才会重新认领（它的工作目录回到项目根目录），再接过来；
 - 切换只改工作目录，不动任何文件；一个 Workspace 里已完成的代码和文档都留给下一个接管的 Session。
 
 ## 记忆怎么继承

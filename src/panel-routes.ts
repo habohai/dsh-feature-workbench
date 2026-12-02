@@ -516,7 +516,7 @@ export async function handlePanelRequest(
           ...workspace,
           repos,
           ...(sessions.length === 0 ? {} : { sessions }),
-          ...(binding === undefined ? {} : { owner: binding.owner }),
+          ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
           ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
         }
       }))

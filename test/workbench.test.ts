@@ -1515,6 +1515,52 @@ describe('stale projection ownership', () => {
   })
 })
 
+describe('releasing a closed owner', () => {
+  test('a stored owner does not re-claim the Workspace after a release', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-release', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-release'))
+    // The owner is only stored, and its projection still names the directory.
+    built.addPersistedSession('session-blank', workspaceDir)
+    await bindInLedger(root, 'feat-release', 'session-blank', { source: 'create' })
+    const cache = join(process.env.DSH_HOME ?? '', 'storages', 'session_projcache', 'sessions')
+    await mkdir(cache, { recursive: true })
+    await writeFile(join(cache, 'session-blank.json'), JSON.stringify({
+      record: { rows: { workingDirectory: { ver: 1, seq: 1, val: workspaceDir } } },
+    }), 'utf8')
+    invalidateSessionProjections()
+
+    const released = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/release?sessionId=${caller}`, { path: workspaceDir }),
+      released.res,
+    )
+    assert.equal((JSON.parse(released.read()) as { ok: boolean }).ok, true)
+
+    // Reload the panel: the projection rebuild must not hand it back.
+    const res = fakeResponse()
+    await handlePanelRequest(
+      built.ctx,
+      normalizeConfig({}),
+      fakeRequest('GET', `/workspace/api/workspaces?sessionId=${caller}`),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as {
+      ok: boolean
+      value: { workspaces: Array<{ name: string, owner?: string }> }
+    }
+    assert.equal(body.ok, true)
+    assert.equal(body.value.workspaces.find(row => row.name === 'feat-release')?.owner, undefined)
+  })
+})
+
 describe('occupancy source', () => {
   test('a remembered shortcut alone does not occupy a Workspace', { timeout: 60_000 }, async () => {
     const root = await tempProject()

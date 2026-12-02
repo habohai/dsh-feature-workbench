@@ -27,6 +27,14 @@ export interface WorkspaceBinding {
   source: BindingSource
   /** The owner was not running yet; apply the cwd when it appears. */
   pending?: boolean
+  /**
+   * Set by a release: the entry stays owned by nobody.
+   *
+   * The previous owner's stored header still names this directory, so keeping the
+   * entry is what stops the projection rebuild from handing the Workspace back.
+   */
+  releasedFrom?: string
+  releasedAt?: string
 }
 
 /** Per-Session display metadata the ledger maintains. */
@@ -181,7 +189,19 @@ export async function releaseInLedger(root: string, workspace: string): Promise<
     const project = ledger.projects[canonicalRoot]
     if (project === undefined) return
     previous = project.workspaces[workspace]?.owner
-    delete project.workspaces[workspace]
+    if (previous === undefined) return
+    // Keep a tombstone instead of deleting the entry: a Session's stored header
+    // still names this directory, and the panel rebuilds ownership from those
+    // projections, so a deleted binding came straight back on the next load.
+    const now = new Date().toISOString()
+    project.workspaces[workspace] = {
+      owner: '',
+      boundAt: project.workspaces[workspace]?.boundAt ?? now,
+      releasedFrom: previous,
+      releasedAt: now,
+      updatedAt: now,
+      source: 'bind',
+    }
   })
   if (previous !== undefined) publishWorkbenchChange({ kind: 'panel', root: canonicalRoot })
   return previous
