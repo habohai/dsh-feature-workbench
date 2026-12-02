@@ -1977,6 +1977,46 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.targetTitle.trim() === '', false)
   })
 
+  test('offers migration for a stored owner, and replaces it without history', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-idle', repos: [{ name: 'taichu-info' }] }, root)
+    // The owner is only stored: not running, so its history cannot be read.
+    built.addPersistedSession('session-idle', root)
+    await bindInLedger(root, 'feat-idle', 'session-idle', { source: 'bind' })
+
+    const report = await legacyReport(built, root, caller)
+    const row = report.value.bindings.find(entry => entry.workspace === 'feat-idle') as
+      | { owner: string, needsMigration: boolean, ownerLive?: boolean, running: boolean }
+      | undefined
+    assert.ok(row !== undefined)
+    assert.equal(row.needsMigration, true)
+    assert.equal(row.ownerLive, false)
+    assert.equal(row.running, false)
+
+    built.enableSessionController()
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/migrate-session?sessionId=${caller}`, { workspace: 'feat-idle', turns: 3 }),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { sessionId: string, turns: number } }
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal(body.value?.turns, 0)
+    // The replacement owns the Workspace now, and the old Session is superseded.
+    const bindings = await bindingsOf(root)
+    assert.equal(bindings['feat-idle']?.owner, body.value?.sessionId)
+    const after = await legacyReport(built, root, caller)
+    assert.equal(after.value.bindings.find(entry => entry.workspace === 'feat-idle')?.needsMigration, false)
+    assert.equal(after.value.superseded.find(entry => entry.sessionId === 'session-idle')?.supersededBy, body.value?.sessionId)
+  })
+
   test('answers the management tab when no Session is on screen', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
@@ -2073,8 +2113,13 @@ describe('migration bookkeeping', () => {
     await bindInLedger(root, 'feat-stored', 'session-replacement', { source: 'create' })
 
     const report = await legacyReport(built, root, caller)
-    // A stored Session cannot be the migration source, so it gets no row of its own.
-    assert.equal(report.value.bindings.some(row => row.workspace === 'feat-stored'), false)
+    // A stored owner still gets a row: it is reported, just without history to lend.
+    const stored = report.value.bindings.find(entry => entry.workspace === 'feat-stored') as
+      | { owner: string, needsMigration: boolean, ownerLive?: boolean }
+      | undefined
+    assert.equal(stored?.owner, 'session-replacement')
+    assert.equal(stored?.needsMigration, false)
+    assert.equal(stored?.ownerLive, false)
     // Its project is what makes it visible in the sidebar.
     const project = built.projects().find(candidate => candidate.path === workspaceDir)
     assert.ok(project !== undefined)

@@ -1028,6 +1028,7 @@ export async function handleSettingsRequest(
         headerCwd: string
         running: boolean
         needsMigration: boolean
+        ownerLive: boolean
       }> = []
       const bindings = await bindingsOf(root)
       const metas = await sessionsOf(root)
@@ -1035,7 +1036,7 @@ export async function handleSettingsRequest(
       // previous session of this window), so its header must be read from the
       // Session store: that is where the parent link of an older migration lives.
       const headers = await readSessionHeaders(ctx)
-      const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean }> = []
+      const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean, ownerLive: boolean }> = []
       const migrated = new Map<string, string>()
       for (const [workspace, binding] of Object.entries(bindings)) {
         const dir = join(root, workspace)
@@ -1074,12 +1075,18 @@ export async function handleSettingsRequest(
           await ensureProject(ctx, dir, owner)
           migrated.set(owner, workspace)
         }
-        // Only a live Session can be migrated: its history is read from memory.
-        if (live === undefined) continue
-        // Ownership reconciliation above already hands a served Workspace to the
-        // Session created in it, so an owner whose header is elsewhere is exactly
-        // the case this offer exists for.
-        pending.push({ workspace, owner, parent, headerCwd, running: turnRunning(ctx, owner), needsMigration: !moved })
+        // A stored Session can still be replaced: the replacement simply carries
+        // no history. Offering it anyway is what keeps an idle legacy binding
+        // fixable instead of stuck with a header nobody can change.
+        pending.push({
+          workspace,
+          owner,
+          parent,
+          headerCwd,
+          running: live === undefined ? false : turnRunning(ctx, owner),
+          needsMigration: !moved,
+          ownerLive: live !== undefined,
+        })
       }
       const titleIds = [...new Set([
         ...pending.map(row => row.owner),
@@ -1096,6 +1103,7 @@ export async function handleSettingsRequest(
           headerCwd: row.headerCwd,
           running: row.running,
           needsMigration: row.needsMigration,
+          ownerLive: row.ownerLive,
         })
       }
       const superseded: Array<{ sessionId: string, supersededBy: string, title: string, targetTitle: string, workspace: string }> = []
@@ -1189,15 +1197,20 @@ export async function handleSettingsRequest(
       if (owner === undefined || owner === '') throw new Error('这个 Workspace 当前没有绑定会话，直接新建会话即可')
       if (turnRunning(ctx, owner)) throw new Error('原会话正在执行任务，等这一轮结束再迁移')
       const source = optionalService(() => ctx.sessions)?.get(owner)
-      if (source === undefined) throw new Error('原会话不在本进程内，无法读取它的历史')
       const turns = Math.min(10, Math.max(1, Number(body.turns ?? 3) || 3))
-      const digest = await buildMigrationDigest(source, turns)
+      // A Session that is not running cannot lend its history; the replacement is
+      // created empty rather than refusing the only way to fix the binding.
+      const digest = source === undefined
+        ? { text: '【迁移】原会话当前未运行，未复制历史；后续请以当前工作目录为准。', turns: 0 }
+        : await buildMigrationDigest(source, turns)
       // DSH owns Session creation: that is what makes the replacement a member
       // of the Workspace project with a working model route.
       const created = await createWorkspaceSession(ctx, target, source)
       const id = created.id
-      await inheritSessionPolicy(ctx, source, id)
-      const previousTitle = (await sessionsOf(root))[owner]?.title ?? ''
+      if (source !== undefined) await inheritSessionPolicy(ctx, source, id)
+      const previousTitle = (await sessionsOf(root))[owner]?.title
+        ?? (await resolveSessionTitles(ctx, [owner])).titles[owner]
+        ?? ''
       const title = await appendMigrationTitle(ctx, id, previousTitle)
       await appendMigrationDigest(ctx, id, digest)
       await releaseInLedger(root, workspace)

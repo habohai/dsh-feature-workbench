@@ -2096,6 +2096,16 @@ function FeatureCard(props: {
                 {activate.label}
               </button>
             )}
+            {onNewSession !== undefined && workspace.owner === undefined && (
+              <button
+                type="button"
+                title="在这个 Workspace 里新建会话：工作目录就是它，左侧会归到这个项目下"
+                onClick={() => onNewSession()}
+                style={ghostButton()}
+              >
+                新建会话
+              </button>
+            )}
             {onAssignSession !== undefined && workspace.owner === undefined && (
               <button
                 type="button"
@@ -2183,9 +2193,16 @@ function FeatureCard(props: {
           </div>
           <SearchSelect
             value={assignValue}
-            options={(sessions ?? []).map(row => ({
+            options={[...(sessions ?? [])]
+              // A Workspace's own Sessions come first: they are the ones whose
+              // project already is this directory.
+              .sort((left, right) => {
+                const rank = (row: LiveSession): number => (row.cwd.startsWith(workspace.dir) ? 0 : 1)
+                return rank(left) - rank(right)
+              })
+              .map(row => ({
               value: row.id,
-              label: row.title !== undefined && row.title !== '' ? row.title : '未命名会话',
+              label: `${row.title !== undefined && row.title !== '' ? row.title : '未命名会话'}${row.cwd.startsWith(workspace.dir) ? '（本 Workspace）' : ''}`,
               hint: row.live === false ? '未运行，选中后待生效' : row.cwd,
             }))}
             placeholder="搜索会话名…"
@@ -3427,7 +3444,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [notice, setNotice] = useState<string>()
   const [legacyBindings, setLegacyBindings] = useState<LegacyBinding[]>([])
   const [superseded, setSuperseded] = useState<SupersededSession[]>([])
-  const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string }>()
+  const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string, ownerLive: boolean }>()
   const [migrated, setMigrated] = useState<{ previous: string, previousTitle: string }>()
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
@@ -3974,9 +3991,12 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
-            当前绑定在「{migrating.ownerTitle || '未命名会话'}」的会话创建工作目录还是项目根。
-            迁移会新建一个以这个 Workspace 为工作目录的会话，并把**最近 3 轮对话摘要**作为第一条消息带过去；
-            原会话不会被删除，你确认新会话没问题后再归档它。
+            {migrating.ownerLive
+              ? <>当前绑定在「{migrating.ownerTitle || '未命名会话'}」的会话创建工作目录还是项目根。
+                迁移会新建一个以这个 Workspace 为工作目录的会话，并把**最近 3 轮对话摘要**作为第一条消息带过去；
+                原会话不会被删除，你确认新会话没问题后再归档它。</>
+              : <>绑定的「{migrating.ownerTitle || '未命名会话'}」当前没在运行，读不到它的历史。
+                确认后会在这个 Workspace 里新建一个会话并接管绑定，历史不复制。</>}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -4007,7 +4027,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 })()
               }}
             >
-              开始迁移
+              {migrating.ownerLive ? '开始迁移' : '新建并接管'}
             </button>
             <button type="button" style={buttonStyle()} onClick={() => setMigrating(undefined)}>取消</button>
           </div>
@@ -4408,7 +4428,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 migrate={(() => {
                   const row = legacyBindings.find(candidate => candidate.workspace === workspace.name)
                   if (row === undefined) return undefined
-                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle }) }
+                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle, ownerLive: row.ownerLive !== false }) }
                 })()}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
@@ -4458,7 +4478,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 migrate={(() => {
                   const row = legacyBindings.find(candidate => candidate.workspace === workspace.name)
                   if (row === undefined) return undefined
-                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle }) }
+                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle, ownerLive: row.ownerLive !== false }) }
                 })()}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}

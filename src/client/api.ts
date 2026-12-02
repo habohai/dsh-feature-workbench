@@ -372,6 +372,8 @@ export interface LegacyBinding {
   headerCwd: string
   running: boolean
   needsMigration: boolean
+  /** Whether the owner Session is loaded, and can therefore lend its history. */
+  ownerLive?: boolean
 }
 
 /** A Session that was migrated into another one and can still be archived. */
