@@ -1977,6 +1977,25 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.targetTitle.trim() === '', false)
   })
 
+  test('answers the management tab when no Session is on screen', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-mgmt', repos: [{ name: 'taichu-info' }] }, root)
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('GET', '/workspace/settings-api/legacy-bindings'),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { bindings: unknown[] } }
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal(Array.isArray(body.value?.bindings), true)
+  })
+
   test('hands ownership to the Session that is actually working in the directory', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))

@@ -2076,6 +2076,16 @@ function FeatureCard(props: {
                 {openOwner.label}
               </button>
             )}
+            {migrate !== undefined && (
+              <button
+                type="button"
+                title={`绑定的会话「${migrate.ownerTitle || '未命名会话'}」创建目录仍是项目根；迁移会新建一个以这个 Workspace 为工作目录的会话，并带过去最近 3 轮摘要`}
+                onClick={() => migrate.onMigrate()}
+                style={ghostButton()}
+              >
+                迁移
+              </button>
+            )}
             {activate !== undefined && (
               <button
                 type="button"
@@ -2273,26 +2283,6 @@ function FeatureCard(props: {
                 />
               ))}
             </>
-          )}
-          {migrate !== undefined && (
-            <div style={{
-              border: `1px solid ${ACCENT}`,
-              background: 'rgba(47,85,232,0.08)',
-              borderRadius: 6,
-              padding: '6px 8px',
-              marginTop: 4,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-            }}>
-              <span style={{ fontSize: 11, color: TOKEN.text, flex: '1 1 160px', lineHeight: 1.6 }}>
-                这个 Workspace 绑定在「{migrate.ownerTitle || '未命名会话'}」，但那个会话的工作目录还是项目根。
-              </span>
-              <button type="button" style={ghostButton()} onClick={() => migrate.onMigrate()}>
-                迁移到新会话
-              </button>
-            </div>
           )}
           {(workspace.references?.length ?? 0) > 0 && (
             <>
