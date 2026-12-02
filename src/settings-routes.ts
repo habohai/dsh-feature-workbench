@@ -638,20 +638,38 @@ export async function handleSettingsRequest(
       }
       const body = await readJsonBody(req)
       const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
-      const sessionId = url.searchParams.get('sessionId') ?? ''
-      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
       const target = join(root, workspace)
       if (!(await isDirectory(target))) throw new Error(`Workspace 不存在：${target}`)
       const agents = optionalService(() => ctx.agents)
       if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
-      // The new Session is created with the Workspace as its header directory, so
-      // DSH groups it under that project and its file page starts there.
+      // Binding stays exclusive: the new Session may only take the Workspace when
+      // nobody else owns or sits in it, unless the caller confirmed a takeover.
+      const others: string[] = []
+      const owner = (await bindingsOf(root))[workspace]?.owner
+      if (owner !== undefined && owner !== '') others.push(owner)
+      for (const row of await sessionsUsing(ctx, root, target)) {
+        if (row.sessionId !== '' && !others.includes(row.sessionId)) others.push(row.sessionId)
+      }
+      if (others.length > 0 && body.takeover !== true) {
+        throw new Error(`这个 Workspace 已绑定在 ${others.length} 个会话上（${others.join('、')}）；确认接管后原会话会先解绑并回到项目根目录，再新建会话`)
+      }
+      if (others.length > 0) {
+        await releaseInLedger(root, workspace)
+        for (const previous of others) await forgetWorktree(previous, target)
+        await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
+      }
+      // The new Session's header directory is the Workspace, so DSH groups it
+      // under that project and its file page starts there.
       const created = await agents.create({
         sessionId: `session-${randomUUID()}`,
         meta: { cwd: target },
       })
       const id = created?.agent?.id ?? ''
-      writeJson(res, { ok: true, value: { sessionId: id, cwd: target } })
+      if (id === '') throw new Error('会话已创建但没有返回 id')
+      await rememberInLedger(root, target, id, 'create')
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/branches`) {

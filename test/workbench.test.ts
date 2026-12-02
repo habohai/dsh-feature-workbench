@@ -1728,20 +1728,59 @@ describe('new Session in a Workspace', () => {
         return { agent: { id: options.sessionId } }
       }
     }
+    const settings = normalizeConfig({})
 
     const res = fakeResponse()
     await handleSettingsRequest(
       built.ctx,
-      normalizeConfig({}),
+      settings,
       {},
       fakeRequest('POST', `/workspace/settings-api/new-session?sessionId=${caller}`, { workspace: 'feat-newsession' }),
       res.res,
     )
     const body = JSON.parse(res.read()) as { ok: boolean, value?: { sessionId: string, cwd: string } }
     assert.equal(body.ok, true, res.read())
-    assert.equal(body.value?.cwd, await canonicalPath(join(root, 'feat-newsession')))
+    const expected = await canonicalPath(join(root, 'feat-newsession'))
+    assert.equal(body.value?.cwd, expected)
     assert.match(body.value?.sessionId ?? '', /^session-/u)
-    assert.deepEqual(created.map(row => row.cwd), [await canonicalPath(join(root, 'feat-newsession'))])
+    assert.deepEqual(created.map(row => row.cwd), [expected])
+  })
+
+  test('refuses to create a Session over another Session binding without takeover', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-owner'
+    const caller = 'session-caller'
+    built.addSession(owner, root)
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-owned', repos: [{ name: 'taichu-info' }] }, root)
+    // Bind the Workspace to the owner Session.
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/bind?sessionId=${owner}`, {
+        path: join(root, 'feat-owned', 'taichu-info'),
+      }),
+      fakeResponse().res,
+    )
+    const service = (built.ctx as unknown as { agents?: Record<string, unknown> }).agents as
+      | { create?: (options: { sessionId: string }) => Promise<unknown> }
+      | undefined
+    if (service !== undefined) service.create = async (options) => ({ agent: { id: options.sessionId } })
+
+    const blocked = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/new-session?sessionId=${caller}`, { workspace: 'feat-owned' }),
+      blocked.res,
+    )
+    const failed = JSON.parse(blocked.read()) as { ok: boolean, error?: string }
+    assert.equal(failed.ok, false)
+    assert.match(failed.error ?? '', /已绑定/u)
   })
 })
 

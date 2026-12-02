@@ -3378,7 +3378,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [referenceAdding, setReferenceAdding] = useState<PanelWorkspace>()
   const [bindings, setBindings] = useState<BindingsSnapshot | undefined>(cachedBindings?.value)
   const [picking, setPicking] = useState(false)
-  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' }>()
+  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' | 'newsession' }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
   const [pullMenu, setPullMenu] = useState<{ x: number, y: number, url: string }>()
   const [branchEdit, setBranchEdit] = useState<{ workspace: PanelWorkspace, repo: PanelRepo }>()
@@ -3729,16 +3729,28 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId, doBind])
 
-  const newSession = useCallback(async (workspace: PanelWorkspace): Promise<void> => {
+  const newSession = useCallback(async (workspace: PanelWorkspace, takeover = false): Promise<void> => {
     setError(undefined)
     try {
-      const result = await createSessionInWorkspace(workspace.name, sessionId)
-      flash(`已创建会话（工作目录 ${result.cwd}）：在左侧列表打开它开始对话`)
+      if (!takeover) {
+        // Binding is exclusive: confirm before replacing another Session's ownership.
+        const occupancy = await fetchOccupancy(sessionId, workspace.dir)
+        if (occupancy.sessions.length > 0) {
+          setClaiming({ path: workspace.dir, workspace: workspace.name, sessions: occupancy.sessions, mode: 'newsession' })
+          return
+        }
+      }
+      const result = await createSessionInWorkspace(workspace.name, sessionId, takeover ? { takeover: true } : {})
+      setClaiming(undefined)
+      const released = result.released.length === 0 ? '' : `（原会话 ${result.released.length} 个已解绑并回到项目根）`
+      flash(`已创建会话（工作目录 ${result.cwd}）${released}：在左侧列表打开它开始对话`)
       await loadSessions(true)
+      await load(true)
+      await loadBindings()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, flash, loadSessions])
+  }, [sessionId, flash, loadSessions, load, loadBindings])
 
   const enterRepo = useCallback((workspace: PanelWorkspace, repo: PanelRepo): void => {
     void bind(repo.path, workspace.name)
@@ -3891,7 +3903,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
             一个 Workspace 同一时刻只属于一个会话。继续会先解绑原会话（工作目录回到项目根目录），
-            再把本会话绑定过来；原会话记住的 Workspace 列表不会丢。
+            {claiming.mode === 'newsession' ? '再把新会话建在这个 Workspace 里' : '再把本会话绑定过来'}；原会话记住的 Workspace 列表不会丢。
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -3899,10 +3911,15 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
               style={primaryButton()}
               onClick={() => {
                 if (claiming.mode === 'switch') void doSwitch(claiming.path, true)
-                else void doBind(claiming.path, true)
+                else if (claiming.mode === 'newsession') {
+                  const target = workspaces.find(row => row.name === claiming.workspace)
+                  if (target !== undefined) void newSession(target, true)
+                } else void doBind(claiming.path, true)
               }}
             >
-              {claiming.mode === 'switch' ? '解绑原会话并切换过去' : '解绑它们并绑定到本会话'}
+              {claiming.mode === 'switch'
+                ? '解绑原会话并切换过去'
+                : claiming.mode === 'newsession' ? '解绑原会话并新建会话' : '解绑它们并绑定到本会话'}
             </button>
             <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
           </div>

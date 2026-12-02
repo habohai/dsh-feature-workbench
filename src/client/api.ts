@@ -352,11 +352,15 @@ export function integrationAction(input: {
  * @param sessionId - caller Session, used to resolve the project root.
  * @returns the created Session id and its directory.
  */
-export function createSessionInWorkspace(workspace: string, sessionId?: string): Promise<{ sessionId: string, cwd: string }> {
-  return callSettings<{ sessionId: string, cwd: string }>(
+export function createSessionInWorkspace(
+  workspace: string,
+  sessionId?: string,
+  options: { takeover?: boolean } = {},
+): Promise<{ sessionId: string, cwd: string, released: string[] }> {
+  return callSettings<{ sessionId: string, cwd: string, released: string[] }>(
     'POST',
     `new-session?sessionId=${encodeURIComponent(sessionId ?? '')}`,
-    { workspace },
+    { workspace, ...options },
   )
 }
 
