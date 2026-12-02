@@ -514,7 +514,10 @@ async function appendMigrationDigest(
     | { append?: (type: string, data: unknown, options?: { surfaceOp?: 'append' }) => void }
     | undefined
   try {
+    // The stored-log format identifies every surface message: without `id` the
+    // Session fails validation on load and its whole history stops opening.
     session?.append?.('user/message', {
+      id: randomUUID(),
       role: 'user',
       content: [{ type: 'text', text: digest.text }],
       source: { kind: 'user' },

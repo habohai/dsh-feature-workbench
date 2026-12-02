@@ -2145,6 +2145,16 @@ describe('migration bookkeeping', () => {
       | undefined
     assert.deepEqual(titleEvent?.messageSeqs, [])
     assert.deepEqual(titleEvent?.source, { kind: 'user' })
+    // Same contract for the digest message: an unidentified message fails
+    // stored-log validation, so the whole history stops opening.
+    const digestEvent = events.find(row => row.type === 'user/message')?.data as
+      | { id?: string, role?: string, source?: unknown, content?: unknown }
+      | undefined
+    assert.equal(typeof digestEvent?.id, 'string')
+    assert.notEqual(digestEvent?.id, '')
+    assert.equal(digestEvent?.role, 'user')
+    assert.deepEqual(digestEvent?.source, { kind: 'user' })
+    assert.equal(Array.isArray(digestEvent?.content), true)
     // Without a route the Agent's first turn fails with "has no provider/model".
     assert.deepEqual(created[0]?.agentOptions, { provider: 'deepseek', model: 'deepseek-chat' })
   })
