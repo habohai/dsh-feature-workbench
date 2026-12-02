@@ -31,7 +31,7 @@ import { mapLimit } from './async.js'
 import { addReference, describeReferences, type ReferenceInput, type ReferenceOutcome } from './refs.js'
 import { projectRootOf } from './docs.js'
 import { releaseStatus } from './integration.js'
-import { readManifest, setIntegrationBranch } from './workspace-manifest.js'
+import { readManifest, setIntegrationBranch, setRepoKind } from './workspace-manifest.js'
 import { bindInLedger } from './ledger.js'
 
 /** Upper bound on repositories per workspace request. */
@@ -55,6 +55,11 @@ export interface RepoSpecInput {
   release?: boolean
   /** Optional shared integration/release branch for this repository. */
   integrationBranch?: string
+  /**
+   * `contract` marks a contract repository: writable, but released by its own
+   * short-lived branch + tag rather than with this Workspace.
+   */
+  kind?: 'contract'
 }
 
 /** Normalized repository request. */
@@ -68,6 +73,8 @@ export interface RepoSpec {
   release?: boolean
   /** Optional shared integration/release branch for this repository. */
   integrationBranch?: string
+  /** `contract` for a contract repository, which is outside the release flow. */
+  kind?: 'contract'
 }
 
 /** Arguments of `workspace_create`. */
@@ -93,6 +100,8 @@ export interface RepoOutcome {
   error?: string
   /** Worktree that already holds the requested branch, when that is the failure. */
   occupied?: string
+  /** `contract` for a contract repository. */
+  kind?: 'contract'
 }
 
 /** Result of `workspace_create`. */
@@ -119,6 +128,8 @@ export interface ListedRepo {
   dirty?: boolean
   /** Configured integration/release branch, when any. */
   integrationBranch?: string
+  /** `contract` for a contract repository. */
+  kind?: 'contract'
   /** Read-only relationship between the feature branch and the release branch. */
   release?: { branch?: string, state: 'direct' | 'same' | 'missing' | 'merged' | 'pending', ahead?: number, behind?: number }
 }
@@ -244,6 +255,11 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
     }
     const slot = requireRepositoryName(optional('slot') ?? name)
     const integrationBranch = optional('integrationBranch')
+    const rawKind = optional('kind')
+    if (rawKind !== undefined && rawKind !== 'dev' && rawKind !== 'contract') {
+      throw new Error(`repos[${index}].kind must be "dev" or "contract"`)
+    }
+    const kind = rawKind === 'contract' ? 'contract' as const : undefined
     return {
       name,
       slot,
@@ -252,6 +268,7 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       base: optional('base'),
       ...(entry.release === true ? { release: true } : {}),
       ...(integrationBranch === undefined ? {} : { integrationBranch }),
+      ...(kind === undefined ? {} : { kind }),
     }
   })
 }
@@ -421,10 +438,12 @@ export async function createFeature(
     await writeFile(join(workspaceDir, '.gitignore'), '*\n', 'utf8')
   }
   const repos: RepoOutcome[] = []
+  const contractSlots: string[] = []
   for (const spec of specs) {
     const branch = spec.branch ?? branchForFeature(workspace, settings.branchPrefix)
     try {
-      repos.push(await ensureRepoWorktree({ workspace, workspaceDir, root, settings, spec, exec, fetch: args.fetch === true }))
+      const outcome = await ensureRepoWorktree({ workspace, workspaceDir, root, settings, spec, exec, fetch: args.fetch === true })
+      repos.push(spec.kind === undefined ? outcome : { ...outcome, kind: spec.kind })
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       const occupied = occupiedWorktree(raw)
@@ -441,9 +460,18 @@ export async function createFeature(
     }
   }
   for (const spec of specs) {
+    if (spec.kind === undefined) continue
+    const outcome = repos.find(row => row.slot === spec.slot)
+    if (outcome === undefined || outcome.status === 'failed') continue
+    await setRepoKind(workspaceDir, spec.slot, spec.kind)
+  }
+  for (const spec of specs) {
     if (spec.integrationBranch === undefined) continue
     const outcome = repos.find(row => row.slot === spec.slot)
     if (outcome === undefined || outcome.status === 'failed') continue
+    // A contract repository releases by its own branch + tag, never through the
+    // Workspace's integration branch.
+    if (spec.kind === 'contract') continue
     await setIntegrationBranch(workspaceDir, spec.slot, spec.integrationBranch)
   }
   const references: ReferenceOutcome[] = []
@@ -564,6 +592,7 @@ export async function scanProject(
       if (repo.dirty !== undefined) row.dirty = repo.dirty
       const integrationBranch = manifest.repos[repo.name]?.integrationBranch
       if (integrationBranch !== undefined) row.integrationBranch = integrationBranch
+      if (manifest.repos[repo.name]?.kind === 'contract') row.kind = 'contract'
       row.release = await releaseStatus(repo.path, describe, integrationBranch)
       return row
     }))

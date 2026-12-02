@@ -147,6 +147,7 @@ export async function scanPanel(
       branch: repo.branch,
       dirty: repo.dirty === true,
       ...(repo.integrationBranch === undefined ? {} : { integrationBranch: repo.integrationBranch }),
+      ...(repo.kind === undefined ? {} : { kind: repo.kind }),
       ...(repo.release === undefined ? {} : { release: repo.release }),
     }))
     const docs: PanelDoc[] = []

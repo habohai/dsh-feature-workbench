@@ -43,7 +43,7 @@ import {
 import { collectPulls } from './pulls.js'
 import { addReference, listReferenceBranches, refreshReference, removeReference } from './refs.js'
 import { refreshIntegrationStatus, releaseStatus } from './integration.js'
-import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
+import { repoKindOf, setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
 import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
 import { readSessionProjections } from './session-state.js'
 
@@ -1468,6 +1468,11 @@ export async function handleSettingsRequest(
         await setIntegrationBranchAll(workspaceDir, (target?.repos ?? []).map(repo => repo.name), branch)
       } else {
         if (slot === '') throw new Error('slot 不能为空')
+        // A contract repository leaves through its own branch and tag, so the
+        // Workspace integration branch would never describe it.
+        if (await repoKindOf(workspaceDir, slot) === 'contract') {
+          throw new Error(`${slot} 是契约仓库：它的改动走自己的分支→PR→tag，不参与集成发布分支`)
+        }
         if (action === 'clear') await setIntegrationBranch(workspaceDir, slot, undefined)
         else {
           if (branch === undefined) throw new Error('set 需要 branch')

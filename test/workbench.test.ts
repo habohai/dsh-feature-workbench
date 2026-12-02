@@ -31,6 +31,7 @@ import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
 import { publishWorkbenchChange } from '../src/events.js'
 import { invalidateSessionProjections } from '../src/session-state.js'
 import { bindInLedger, bindingsOf, releaseInLedger } from '../src/ledger.js'
+import { setIntegrationBranchAll } from '../src/workspace-manifest.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
@@ -1873,6 +1874,39 @@ describe('reference repositories and integration branch', () => {
     }, root)
     assert.equal(removed.ok, true)
     await assert.rejects(stat(referenceDir))
+  })
+})
+
+describe('contract repositories', () => {
+  test('marks a contract repository and keeps it out of the release flow', { timeout: 90_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-contract'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    const built = install(root, {})
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-contract',
+      repos: [{ name: 'taichu-contract', kind: 'contract' }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created).slice(0, 400))
+    assert.equal(created.repos[0].kind, 'contract')
+
+    const manifest = JSON.parse(await readFile(join(root, 'feat-contract', '.dsh-workspace.json'), 'utf8')) as {
+      repos: Record<string, { kind?: string, integrationBranch?: string }>
+    }
+    assert.equal(manifest.repos['taichu-contract']?.kind, 'contract')
+
+    // The scan carries the kind so the panel can badge it and hide release controls.
+    const listed = await call(built, 'workspace_list', { workspace: 'feat-contract' }, root)
+    const workspace = listed.workspaces.find((row: { name: string }) => row.name === 'feat-contract')
+    assert.equal(workspace.repos[0].kind, 'contract')
+
+    // A shared integration branch never applies to a contract repository.
+    await setIntegrationBranchAll(join(root, 'feat-contract'), ['taichu-contract'], 'dev')
+    const after = JSON.parse(await readFile(join(root, 'feat-contract', '.dsh-workspace.json'), 'utf8')) as {
+      repos: Record<string, { kind?: string, integrationBranch?: string }>
+    }
+    assert.equal(after.repos['taichu-contract']?.integrationBranch, undefined)
+    assert.equal(after.repos['taichu-contract']?.kind, 'contract')
   })
 })
 

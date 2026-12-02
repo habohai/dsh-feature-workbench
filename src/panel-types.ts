@@ -34,6 +34,11 @@ export interface PanelRepo {
   sessions?: string[]
   /** Configured integration/release branch, when any. */
   integrationBranch?: string
+  /**
+   * `contract` for a contract repository: its changes leave through their own
+   * short-lived branch and tag instead of this Workspace's release flow.
+   */
+  kind?: 'contract'
   /** Relationship between the feature branch and the release branch. */
   release?: PanelRelease
 }

@@ -25,6 +25,12 @@ export interface WorkspaceReference {
 export interface RepoManifestEntry {
   /** Optional shared integration/release branch; absent means "direct release". */
   integrationBranch?: string
+  /**
+   * A contract repository: writable like a development repository, but outside
+   * this Workspace's release flow. Its branch is a short-lived `feat` that merges
+   * and tags on its own, so it is never pinned to the Workspace feature branch.
+   */
+  kind?: 'contract'
 }
 
 /** On-disk manifest shape. */
@@ -73,8 +79,13 @@ export async function readManifest(workspaceDir: string): Promise<WorkspaceManif
     const repos: Record<string, RepoManifestEntry> = {}
     for (const [slot, value] of Object.entries(parsed.repos ?? {})) {
       if (value === null || typeof value !== 'object') continue
-      const branch = (value as { integrationBranch?: unknown }).integrationBranch
-      if (typeof branch === 'string' && branch.trim() !== '') repos[slot] = { integrationBranch: branch.trim() }
+      const entry = value as { integrationBranch?: unknown, kind?: unknown }
+      const branch = typeof entry.integrationBranch === 'string' && entry.integrationBranch.trim() !== ''
+        ? entry.integrationBranch.trim()
+        : undefined
+      const kind = entry.kind === 'contract' ? 'contract' as const : undefined
+      if (branch === undefined && kind === undefined) continue
+      repos[slot] = { ...(branch === undefined ? {} : { integrationBranch: branch }), ...(kind === undefined ? {} : { kind }) }
     }
     return { version: 1, refs, repos }
   } catch {
@@ -155,8 +166,12 @@ export async function setIntegrationBranch(
   branch: string | undefined,
 ): Promise<void> {
   await update(workspaceDir, (manifest) => {
-    if (branch === undefined || branch.trim() === '') delete manifest.repos[slot]
-    else manifest.repos[slot] = { integrationBranch: branch.trim() }
+    const entry = manifest.repos[slot]
+    const next = { ...entry }
+    delete next.integrationBranch
+    if (branch !== undefined && branch.trim() !== '') next.integrationBranch = branch.trim()
+    if (next.integrationBranch === undefined && next.kind === undefined) delete manifest.repos[slot]
+    else manifest.repos[slot] = next
   })
 }
 
@@ -173,10 +188,52 @@ export async function setIntegrationBranchAll(
 ): Promise<void> {
   await update(workspaceDir, (manifest) => {
     for (const slot of slots) {
-      if (branch === undefined || branch.trim() === '') delete manifest.repos[slot]
-      else manifest.repos[slot] = { integrationBranch: branch.trim() }
+      // A contract repository releases by its own branch and tag.
+      if (manifest.repos[slot]?.kind === 'contract') continue
+      const entry = manifest.repos[slot]
+      const next = { ...entry }
+      delete next.integrationBranch
+      if (branch !== undefined && branch.trim() !== '') next.integrationBranch = branch.trim()
+      if (next.integrationBranch === undefined && next.kind === undefined) delete manifest.repos[slot]
+      else manifest.repos[slot] = next
     }
   })
+}
+
+/**
+ * Mark (or unmark) a slot as a contract repository.
+ * @param workspaceDir - absolute Workspace directory.
+ * @param slot - repository worktree directory name.
+ * @param kind - `contract`, or undefined for an ordinary development repository.
+ */
+export async function setRepoKind(
+  workspaceDir: string,
+  slot: string,
+  kind: 'contract' | undefined,
+): Promise<void> {
+  await update(workspaceDir, (manifest) => {
+    const entry = manifest.repos[slot]
+    if (kind === undefined) {
+      if (entry === undefined || entry.kind === undefined) return
+      const next = { ...entry }
+      delete next.kind
+      if (next.integrationBranch === undefined) delete manifest.repos[slot]
+      else manifest.repos[slot] = next
+      return
+    }
+    manifest.repos[slot] = { ...entry, kind: 'contract' }
+  })
+}
+
+/**
+ * One repository worktree's declared kind.
+ * @param workspaceDir - absolute Workspace directory.
+ * @param slot - repository slot.
+ * @returns `contract` when the slot is a contract repository.
+ */
+export async function repoKindOf(workspaceDir: string, slot: string): Promise<'contract' | undefined> {
+  const manifest = await readManifest(workspaceDir)
+  return manifest.repos[slot]?.kind
 }
 
 /**

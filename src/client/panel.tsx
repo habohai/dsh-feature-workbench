@@ -1721,7 +1721,14 @@ function RepoRow(props: {
             style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block', flex: 'none' }}
           />
         )}
-        {repo.integrationBranch === undefined ? (
+        {repo.kind === 'contract' ? (
+          <span
+            title="契约仓库：改完自己提 PR、合并后打 tag，不参与本 Workspace 的集成发布"
+            style={{ color: ACCENT, fontSize: 10, border: `1px solid ${ACCENT}`, borderRadius: 999, padding: '0 6px', flex: 'none' }}
+          >
+            契约
+          </span>
+        ) : repo.integrationBranch === undefined ? (
           <span title="未设置集成发布分支，直接用本分支发布" style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>
             直接发布
           </span>
@@ -1743,7 +1750,7 @@ function RepoRow(props: {
           </span>
         )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.7, transition: 'opacity 120ms' }}>
-          {onConfigure !== undefined && (
+          {onConfigure !== undefined && repo.kind !== 'contract' && (
             <button
               type="button"
               style={ghostButton()}
@@ -1753,7 +1760,7 @@ function RepoRow(props: {
               {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
             </button>
           )}
-          {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
+          {repo.kind !== 'contract' && repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
             <button type="button" style={ghostButton()} title="fetch 远端集成发布分支并重算状态" onClick={() => onRefreshRelease()}>
               刷新
             </button>
@@ -2714,6 +2721,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [customBranch, setCustomBranch] = useState<Record<string, boolean>>({})
   const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [integrations, setIntegrations] = useState<Record<string, string>>({})
+  const [contracts, setContracts] = useState<Record<string, boolean>>({})
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -2843,6 +2851,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           ...(entry.branch === '' ? {} : { branch: entry.branch }),
           ...(releases[entry.key] === true ? { release: true } : {}),
           ...(integrations[entry.key] === undefined || integrations[entry.key] === '' ? {} : { integrationBranch: integrations[entry.key] }),
+          ...(contracts[entry.key] === true ? { kind: 'contract' as const } : {}),
         })),
         enter,
         fetch: fetchFirst,
@@ -3135,14 +3144,27 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     />
                   </FormLabel>
                 )}
-                <FormLabel text="集成发布分支" hint="可选；留空 = 直接用 feat 分支发布">
-                  <SearchSelect
-                    value={integrations[key] ?? ''}
-                    options={integrationOptions(repo)}
-                    placeholder="不使用（直接发布）"
-                    onChange={value => setIntegrations(current => ({ ...current, [key]: value }))}
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: TOKEN.muted, marginTop: 6 }}
+                  title="契约仓库：本 Workspace 里照常改，但走自己的 feat 分支 → PR → 合并 → 打 tag，不参与这里的集成发布"
+                >
+                  <input
+                    type="checkbox"
+                    checked={contracts[key] === true}
+                    onChange={event => setContracts(current => ({ ...current, [key]: event.target.checked }))}
                   />
-                </FormLabel>
+                  契约仓库
+                </label>
+                {contracts[key] !== true && (
+                  <FormLabel text="集成发布分支" hint="可选；留空 = 直接用 feat 分支发布">
+                    <SearchSelect
+                      value={integrations[key] ?? ''}
+                      options={integrationOptions(repo)}
+                      placeholder="不使用（直接发布）"
+                      onChange={value => setIntegrations(current => ({ ...current, [key]: value }))}
+                    />
+                  </FormLabel>
+                )}
                 {index === count - 1 && (
                   <button
                     type="button"

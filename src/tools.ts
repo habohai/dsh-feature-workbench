@@ -298,6 +298,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
               branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<workspace without prefix>.' },
               base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to the repository\'s default trunk (origin/HEAD → main → master), falling back to HEAD.' },
               integrationBranch: { type: 'string', description: 'Optional shared integration/release branch for this repository (e.g. dev). Omit to release the feature branch directly.' },
+              kind: { type: 'string', enum: ['dev', 'contract'], description: 'Use "contract" for an interface-contract repository: it is writable but released by its own short-lived branch and tag, not with this Workspace.' },
             },
             required: ['name'],
           },
