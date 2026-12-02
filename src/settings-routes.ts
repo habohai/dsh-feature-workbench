@@ -166,6 +166,25 @@ function messageText(content: unknown, maxChars = 600): string {
 }
 
 /**
+ * Make sure DSH has a project for a Workspace directory.
+ *
+ * A Session created in a directory DSH has never seen stays outside every
+ * project group, so it is easy to miss in the sidebar. Registering the project
+ * is idempotent and never moves files.
+ * @param ctx - plugin context.
+ * @param directory - Workspace directory.
+ */
+async function ensureProject(ctx: WorkbenchContext, directory: string): Promise<void> {
+  const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+  if (registry?.create === undefined) return
+  try {
+    await registry.create(directory, directory.split('/').filter(Boolean).at(-1) ?? directory)
+  } catch {
+    // A missing project only affects grouping; the Session itself still works.
+  }
+}
+
+/**
  * Summarize the last few user/assistant exchanges of the Session being replaced.
  * @param ctx - plugin context.
  * @param sessionId - Session being migrated away from.
@@ -733,6 +752,9 @@ export async function handleSettingsRequest(
         const headerCwd = session?.header?.cwd ?? ''
         // Only a live Session can be migrated: its history is read from memory.
         if (session === undefined || headerCwd === '') continue
+        // Repair groupings created before this fix: a Session in a directory DSH
+        // has no project for never shows under a heading.
+        await ensureProject(ctx, join(root, workspace))
         rows.push({
           workspace,
           owner,
@@ -771,6 +793,7 @@ export async function handleSettingsRequest(
       })
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
+      await ensureProject(ctx, target)
       await appendMigrationDigest(ctx, id, digest)
       await releaseInLedger(root, workspace)
       await rememberInLedger(root, target, id, 'create')
@@ -828,6 +851,7 @@ export async function handleSettingsRequest(
       })
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
+      await ensureProject(ctx, target)
       await rememberInLedger(root, target, id, 'create')
       writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others } })
       return true

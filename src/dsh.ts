@@ -41,6 +41,8 @@ export interface AgentLiveLike {
 /** Workspace registry surface used to archive a migrated Session. */
 export interface WorkspaceRegistryLike {
   archiveSession?(sessionId: string): Promise<unknown>
+  /** Idempotent: returns the project for a directory, creating it when missing. */
+  create?(directory: string, title?: string): Promise<unknown>
 }
 
 /** Live agent registry, used to re-point working directories during migration. */
@@ -140,6 +142,8 @@ export interface SessionsServiceLike {
 /** Workspace registry surface used to archive a migrated Session. */
 export interface WorkspaceRegistryLike {
   archiveSession?(sessionId: string): Promise<unknown>
+  /** Idempotent: returns the project for a directory, creating it when missing. */
+  create?(directory: string, title?: string): Promise<unknown>
 }
 
 /** One prefix route the Host web server accepts. */
