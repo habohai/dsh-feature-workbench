@@ -208,6 +208,40 @@ async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId
 }
 
 /**
+ * A conversation-less Session already created for this Workspace.
+ *
+ * The Host reuses it instead of minting another, and its `blank` metadata is the
+ * same flag the sidebar uses to keep it out of the tree until the first prompt.
+ * A Session that is currently open is left alone: reusing it would retarget a
+ * conversation the user is looking at.
+ * @param ctx - plugin context.
+ * @param directory - canonical Workspace directory.
+ * @returns a reusable Session id, or undefined.
+ */
+async function reusableBlank(ctx: WorkbenchContext, directory: string): Promise<string | undefined> {
+  let projections: Record<string, { blank?: boolean, cwd?: string }> = {}
+  try {
+    projections = await readSessionProjections() as Record<string, { blank?: boolean, cwd?: string }>
+  } catch {
+    return undefined
+  }
+  for (const id of Object.keys(projections)) {
+    const projection = projections[id]
+    if (projection?.blank !== true || projection.cwd === undefined) continue
+    let cwd = ''
+    try {
+      cwd = await canonicalPath(projection.cwd)
+    } catch {
+      continue
+    }
+    if (cwd !== directory) continue
+    if (optionalService(() => ctx.sessions)?.get(id) !== undefined) continue
+    return id
+  }
+  return undefined
+}
+
+/**
  * Create a Session that DSH itself places in a Workspace.
  *
  * `sessionController.create({ workspaceId })` is the platform's own
@@ -225,6 +259,7 @@ async function createWorkspaceSession(
   ctx: WorkbenchContext,
   directory: string,
   source?: SessionRecordLike,
+  options: { reuseBlank?: boolean } = {},
 ): Promise<{ id: string, via: 'controller' | 'manual' }> {
   const controller = optionalService(() => ctx.get?.('sessionController')) as SessionControllerLike | undefined
   const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
@@ -234,7 +269,14 @@ async function createWorkspaceSession(
       const project = await registry.create(directory, title)
       const projectId = project?.id ?? ''
       if (projectId !== '') {
-        const created = await controller.create({ workspaceId: projectId })
+        // DSH lists a conversation-less Session only after its first prompt, so a
+        // fresh blank per click would pile up invisible ones. Its own "new
+        // conversation" flow reuses the Workspace's blank instead.
+        const reuse = options.reuseBlank === true ? await reusableBlank(ctx, await canonicalPath(directory)) : undefined
+        const created = await controller.create({
+          workspaceId: projectId,
+          ...(reuse === undefined ? {} : { sessionId: reuse }),
+        })
         const sessionId = created?.sessionId ?? ''
         if (sessionId !== '') return { id: sessionId, via: 'controller' }
       }
@@ -1266,7 +1308,7 @@ export async function handleSettingsRequest(
       // The new Session's header directory is the Workspace, so DSH groups it
       // under that project and its file page starts there.
       const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
-      const created = await createWorkspaceSession(ctx, target, callerSession)
+      const created = await createWorkspaceSession(ctx, target, callerSession, { reuseBlank: true })
       const id = created.id
       // Keep the caller's sandbox and approval choices: the Host default is
       // stricter, and a Workspace Session that cannot write where the old one

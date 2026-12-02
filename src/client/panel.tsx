@@ -3834,12 +3834,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       }
       const result = await createSessionInWorkspace(workspace.name, sessionId, takeover ? { takeover: true } : {})
       setClaiming(undefined)
-      const released = result.released.length === 0 ? '' : `（原会话 ${result.released.length} 个已解绑并回到项目根）`
-      const via = result.via === 'controller' ? '，走 DSH 原生创建' : ''
-      flash(`已创建会话（工作目录 ${result.cwd}${via}）${released}：在左侧列表打开它开始对话`)
       await loadSessions(true)
       await load(true)
       await loadBindings()
+      const released = result.released.length === 0 ? '' : `（原会话 ${result.released.length} 个已解绑并回到项目根）`
+      const via = result.via === 'controller' ? '，走 DSH 原生创建' : ''
+      // DSH keeps a conversation-less Session out of the sidebar tree until its
+      // first prompt, so staying here would look like the Session never existed.
+      const switched = openSession(ctx, result.sessionId)
+      flash(switched
+        ? `已切到新会话（工作目录 ${result.cwd}${via}）${released}：发第一条消息后它会出现在左侧会话树里`
+        : `已创建会话（工作目录 ${result.cwd}${via}）${released}：发第一条消息后它才会出现在左侧会话树里`)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }

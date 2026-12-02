@@ -113,7 +113,7 @@ interface Harness {
   /** Move a Session's working directory without touching its creation header. */
   setLiveCwd: (id: string, path: string) => void
   /** Requests the session controller received. */
-  controllerCalls: () => Array<{ workspaceId?: string, cwd?: string }>
+  controllerCalls: () => Array<{ workspaceId?: string, cwd?: string, sessionId?: string }>
 }
 
 /**
@@ -187,15 +187,15 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   let controllerMounted = false
   let titleServiceMounted = false
   const renamedTitles: Array<{ sessionId: string, title: string }> = []
-  const controllerCalls: Array<{ workspaceId?: string, cwd?: string }> = []
+  const controllerCalls: Array<{ workspaceId?: string, cwd?: string, sessionId?: string }> = []
   let controllerMinted = 0
   /** The Host controller: creates a Session already inside the named project. */
   const sessionController = {
-    async create(request: { workspaceId?: string, cwd?: string }) {
-      controllerCalls.push({ workspaceId: request.workspaceId, cwd: request.cwd })
+    async create(request: { workspaceId?: string, cwd?: string, sessionId?: string }) {
+      controllerCalls.push({ workspaceId: request.workspaceId, cwd: request.cwd, sessionId: request.sessionId })
       const project = [...projects.values()].find(row => row.id === request.workspaceId)
       if (project === undefined) throw new Error(`workspace ${request.workspaceId ?? ''} not found`)
-      const id = `session-controller-${++controllerMinted}`
+      const id = request.sessionId ?? `session-controller-${++controllerMinted}`
       sessions.set(id, project.path)
       if (!project.sessionIds.includes(id)) project.sessionIds.push(id)
       return { sessionId: id }
@@ -2361,6 +2361,43 @@ describe('new Session in a Workspace', () => {
     assert.equal(body.value?.cwd, expected)
     assert.match(body.value?.sessionId ?? '', /^session-/u)
     assert.deepEqual(created.map(row => row.cwd), [expected])
+  })
+
+  test('reuses the Workspace blank instead of minting another', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-blank', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-blank'))
+    built.enableSessionController()
+    // A conversation-less Session an earlier click left in the Workspace.
+    built.addPersistedSession('session-blank-1', workspaceDir)
+    const cache = join(process.env.DSH_HOME ?? '', 'storages', 'session_projcache', 'sessions')
+    await mkdir(cache, { recursive: true })
+    await writeFile(join(cache, 'session-blank-1.json'), JSON.stringify({
+      record: {
+        rows: {
+          workingDirectory: { ver: 1, seq: 1, val: workspaceDir },
+          sessionListMetadata: { ver: 1, seq: 1, val: { blank: true, lastPromptAt: null } },
+        },
+      },
+    }), 'utf8')
+    invalidateSessionProjections()
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/new-session?sessionId=${caller}`, { workspace: 'feat-blank' }),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { sessionId: string } }
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal(body.value?.sessionId, 'session-blank-1')
+    assert.equal(built.controllerCalls()[0]?.sessionId, 'session-blank-1')
   })
 
   test('creates through the Host session controller when it is mounted', { timeout: 60_000 }, async () => {
