@@ -3827,7 +3827,8 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       const result = await createSessionInWorkspace(workspace.name, sessionId, takeover ? { takeover: true } : {})
       setClaiming(undefined)
       const released = result.released.length === 0 ? '' : `（原会话 ${result.released.length} 个已解绑并回到项目根）`
-      flash(`已创建会话（工作目录 ${result.cwd}）${released}：在左侧列表打开它开始对话`)
+      const via = result.via === 'controller' ? '，走 DSH 原生创建' : ''
+      flash(`已创建会话（工作目录 ${result.cwd}${via}）${released}：在左侧列表打开它开始对话`)
       await loadSessions(true)
       await load(true)
       await loadBindings()
@@ -4006,9 +4007,10 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                     // The replacement is a Session of its own, so staying here would
                     // leave the user hunting for it in the sidebar.
                     const switched = openSession(ctx, result.sessionId)
+                    const via = result.via === 'controller' ? '，走 DSH 原生创建' : ''
                     flash(switched
-                      ? `已迁移并切到新会话：工作目录 ${result.cwd}，带过去 ${result.turns} 轮摘要`
-                      : `已迁移：新会话工作目录 ${result.cwd}（带过去 ${result.turns} 轮摘要），在左侧「${current.workspace}」分组打开它`)
+                      ? `已迁移并切到新会话：工作目录 ${result.cwd}${via}，带过去 ${result.turns} 轮摘要`
+                      : `已迁移：新会话工作目录 ${result.cwd}（带过去 ${result.turns} 轮摘要${via}），在左侧「${current.workspace}」分组打开它`)
                   } catch (reason) {
                     setError(reason instanceof Error ? reason.message : String(reason))
                   }

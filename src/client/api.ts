@@ -356,8 +356,8 @@ export function createSessionInWorkspace(
   workspace: string,
   sessionId?: string,
   options: { takeover?: boolean } = {},
-): Promise<{ sessionId: string, cwd: string, released: string[] }> {
-  return callSettings<{ sessionId: string, cwd: string, released: string[] }>(
+): Promise<{ sessionId: string, cwd: string, released: string[], via?: 'controller' | 'manual' }> {
+  return callSettings<{ sessionId: string, cwd: string, released: string[], via?: 'controller' | 'manual' }>(
     'POST',
     `new-session?sessionId=${encodeURIComponent(sessionId ?? '')}`,
     { workspace, ...options },
@@ -402,7 +402,7 @@ export function fetchLegacyBindings(sessionId?: string): Promise<LegacyReport> {
 }
 
 /** Move a bound Session into a Workspace-created Session that keeps a short digest. */
-export function migrateSession(workspace: string, sessionId?: string, turns = 3): Promise<{ sessionId: string, cwd: string, previous: string, turns: number }> {
+export function migrateSession(workspace: string, sessionId?: string, turns = 3): Promise<{ sessionId: string, cwd: string, previous: string, turns: number, via?: 'controller' | 'manual' }> {
   return callSettings('POST', `migrate-session?sessionId=${encodeURIComponent(sessionId ?? '')}`, { workspace, turns })
 }
 

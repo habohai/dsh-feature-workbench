@@ -218,13 +218,13 @@ async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId
  * @param ctx - plugin context.
  * @param directory - Workspace directory the Session should work in.
  * @param source - Session whose route the fallback path should reuse.
- * @returns the new Session id.
+ * @returns the new Session id and the path that produced it.
  */
 async function createWorkspaceSession(
   ctx: WorkbenchContext,
   directory: string,
   source?: SessionRecordLike,
-): Promise<string> {
+): Promise<{ id: string, via: 'controller' | 'manual' }> {
   const controller = optionalService(() => ctx.get?.('sessionController')) as SessionControllerLike | undefined
   const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
   if (controller?.create !== undefined && registry?.create !== undefined) {
@@ -235,7 +235,7 @@ async function createWorkspaceSession(
       if (projectId !== '') {
         const created = await controller.create({ workspaceId: projectId })
         const sessionId = created?.sessionId ?? ''
-        if (sessionId !== '') return sessionId
+        if (sessionId !== '') return { id: sessionId, via: 'controller' }
       }
     } catch {
       // A Host that refuses the in-process call still gets a working Session
@@ -253,7 +253,7 @@ async function createWorkspaceSession(
   const id = created?.agent?.id ?? ''
   if (id === '') throw new Error('会话已创建但没有返回 id')
   await ensureProject(ctx, directory, id)
-  return id
+  return { id, via: 'manual' }
 }
 
 /**
@@ -1150,7 +1150,8 @@ export async function handleSettingsRequest(
       const digest = await buildMigrationDigest(source, turns)
       // DSH owns Session creation: that is what makes the replacement a member
       // of the Workspace project with a working model route.
-      const id = await createWorkspaceSession(ctx, target, source)
+      const created = await createWorkspaceSession(ctx, target, source)
+      const id = created.id
       await inheritSessionPolicy(ctx, source, id)
       const previousTitle = (await sessionsOf(root))[owner]?.title ?? ''
       const title = await appendMigrationTitle(ctx, id, previousTitle)
@@ -1161,7 +1162,7 @@ export async function handleSettingsRequest(
       // live, so a missing title reads as 「未命名会话」 in the ownership hint.
       await touchSessionInLedger(root, id, { title })
       await touchSessionInLedger(root, owner, { supersededBy: id })
-      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, previous: owner, turns: digest.turns } })
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, previous: owner, turns: digest.turns, via: created.via } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/archive-session`) {
@@ -1208,13 +1209,14 @@ export async function handleSettingsRequest(
       // The new Session's header directory is the Workspace, so DSH groups it
       // under that project and its file page starts there.
       const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
-      const id = await createWorkspaceSession(ctx, target, callerSession)
+      const created = await createWorkspaceSession(ctx, target, callerSession)
+      const id = created.id
       // Keep the caller's sandbox and approval choices: the Host default is
       // stricter, and a Workspace Session that cannot write where the old one
       // could is a regression the user did not ask for.
       if (callerSession !== undefined) await inheritSessionPolicy(ctx, callerSession, id)
       await rememberInLedger(root, target, id, 'create')
-      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others } })
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others, via: created.via } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/branches`) {
