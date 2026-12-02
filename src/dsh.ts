@@ -40,6 +40,8 @@ export interface AgentLiveLike {
 
 /** A DSH project record; attaching a Session is what makes it visible in the list. */
 export interface WorkspaceEntityLike {
+  /** Project identity, needed to let the Host place a Session inside it. */
+  readonly id?: string
   attachSession?(sessionId: string): Promise<void>
 }
 
@@ -82,6 +84,25 @@ export interface AgentsServiceLike {
     meta?: { cwd?: string, parentSession?: string }
     agentOptions?: { provider?: string, model?: string, reasoningEffort?: string }
   }): Promise<{ agent?: { id?: string } } | undefined>
+}
+
+/**
+ * Host session controller: the platform's own new-conversation path.
+ *
+ * `create` resolves the directory from the project, records the default model
+ * route, composes the Agent preset, and attaches the Session to that project.
+ * Reproducing all of that by hand is what left Sessions projectless and
+ * unroutable.
+ */
+export interface SessionControllerLike {
+  create?(request: {
+    workspaceId?: string
+    cwd?: string
+    sessionId?: string
+    agentPreset?: string
+  }): Promise<{ sessionId?: string, agentPreset?: string } | undefined>
+  rename?(request: { sessionId: string, title: string }): Promise<unknown>
+  selectModel?(request: { sessionId: string, provider: string, model: string, reasoningEffort?: string }): Promise<unknown>
 }
 
 /** Host-wide default route, used when the source Session recorded none. */
@@ -182,27 +203,6 @@ export interface SessionTitleServiceLike {
 /** Session registry used to resolve the project directory of a browser panel. */
 export interface SessionsServiceLike {
   get(id: string): SessionRecordLike | undefined
-}
-
-/** A DSH project record; attaching a Session is what makes it visible in the list. */
-export interface WorkspaceEntityLike {
-  attachSession?(sessionId: string): Promise<void>
-}
-
-/** Workspace registry surface used to archive a migrated Session. */
-export interface WorkspaceRegistryLike {
-  archiveSession?(sessionId: string): Promise<unknown>
-  /** Every registered project, in display order. */
-  list?(): readonly {
-    id: string
-    path?: string
-    title?: string
-    sessionIds?: readonly string[]
-  }[]
-  /** Remove a project registration; its folder and files are untouched. */
-  delete?(id: string): Promise<boolean>
-  /** Idempotent: returns the project for a directory, creating it when missing. */
-  create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
 }
 
 /** One prefix route the Host web server accepts. */

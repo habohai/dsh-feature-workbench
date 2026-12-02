@@ -12,6 +12,7 @@ import type { WorkbenchSettings } from './config.js'
 import type {
   AgentDefaultModelLike,
   ModelSelectionStateLike,
+  SessionControllerLike,
   SessionQueryServiceLike,
   SessionRecordLike,
   ToolRunContext,
@@ -203,6 +204,56 @@ async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId
   } catch {
     // Grouping is best effort; the Session itself still works without a project.
   }
+}
+
+/**
+ * Create a Session that DSH itself places in a Workspace.
+ *
+ * `sessionController.create({ workspaceId })` is the platform's own
+ * new-conversation path: it takes the directory from the project, records the
+ * default model route, composes the Agent preset, and attaches the Session to
+ * that project. Creating through `agents.create` instead is what left Sessions
+ * visible nowhere and failing their first turn, so the Host path is preferred
+ * and the manual one only covers a Host that mounts no session controller.
+ * @param ctx - plugin context.
+ * @param directory - Workspace directory the Session should work in.
+ * @param source - Session whose route the fallback path should reuse.
+ * @returns the new Session id.
+ */
+async function createWorkspaceSession(
+  ctx: WorkbenchContext,
+  directory: string,
+  source?: SessionRecordLike,
+): Promise<string> {
+  const controller = optionalService(() => ctx.get?.('sessionController')) as SessionControllerLike | undefined
+  const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+  if (controller?.create !== undefined && registry?.create !== undefined) {
+    try {
+      const title = directory.split('/').filter(Boolean).at(-1) ?? directory
+      const project = await registry.create(directory, title)
+      const projectId = project?.id ?? ''
+      if (projectId !== '') {
+        const created = await controller.create({ workspaceId: projectId })
+        const sessionId = created?.sessionId ?? ''
+        if (sessionId !== '') return sessionId
+      }
+    } catch {
+      // A Host that refuses the in-process call still gets a working Session
+      // through the manual path below.
+    }
+  }
+  const agents = optionalService(() => ctx.agents)
+  if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
+  const route = await resolveAgentRoute(ctx, source)
+  const created = await agents.create({
+    sessionId: `session-${randomUUID()}`,
+    meta: { cwd: directory },
+    ...(route === undefined ? {} : { agentOptions: route }),
+  })
+  const id = created?.agent?.id ?? ''
+  if (id === '') throw new Error('会话已创建但没有返回 id')
+  await ensureProject(ctx, directory, id)
+  return id
 }
 
 /**
@@ -1095,21 +1146,11 @@ export async function handleSettingsRequest(
       if (turnRunning(ctx, owner)) throw new Error('原会话正在执行任务，等这一轮结束再迁移')
       const source = optionalService(() => ctx.sessions)?.get(owner)
       if (source === undefined) throw new Error('原会话不在本进程内，无法读取它的历史')
-      const agents = optionalService(() => ctx.agents)
-      if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
       const turns = Math.min(10, Math.max(1, Number(body.turns ?? 3) || 3))
       const digest = await buildMigrationDigest(source, turns)
-      // The Agent needs a route before its first turn; a programmatic create
-      // records none, so the old Session's choice rides along.
-      const route = await resolveAgentRoute(ctx, source)
-      const created = await agents.create({
-        sessionId: `session-${randomUUID()}`,
-        meta: { cwd: target, parentSession: owner },
-        ...(route === undefined ? {} : { agentOptions: route }),
-      })
-      const id = created?.agent?.id ?? ''
-      if (id === '') throw new Error('会话已创建但没有返回 id')
-      await ensureProject(ctx, target, id)
+      // DSH owns Session creation: that is what makes the replacement a member
+      // of the Workspace project with a working model route.
+      const id = await createWorkspaceSession(ctx, target, source)
       await inheritSessionPolicy(ctx, source, id)
       const previousTitle = (await sessionsOf(root))[owner]?.title ?? ''
       const title = await appendMigrationTitle(ctx, id, previousTitle)
@@ -1148,8 +1189,6 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
       const target = join(root, workspace)
       if (!(await isDirectory(target))) throw new Error(`Workspace 不存在：${target}`)
-      const agents = optionalService(() => ctx.agents)
-      if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
       // Binding stays exclusive: the new Session may only take the Workspace when
       // nobody else owns or sits in it, unless the caller confirmed a takeover.
       const others: string[] = []
@@ -1169,15 +1208,7 @@ export async function handleSettingsRequest(
       // The new Session's header directory is the Workspace, so DSH groups it
       // under that project and its file page starts there.
       const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
-      const route = await resolveAgentRoute(ctx, callerSession)
-      const created = await agents.create({
-        sessionId: `session-${randomUUID()}`,
-        meta: { cwd: target },
-        ...(route === undefined ? {} : { agentOptions: route }),
-      })
-      const id = created?.agent?.id ?? ''
-      if (id === '') throw new Error('会话已创建但没有返回 id')
-      await ensureProject(ctx, target, id)
+      const id = await createWorkspaceSession(ctx, target, callerSession)
       // Keep the caller's sandbox and approval choices: the Host default is
       // stricter, and a Workspace Session that cannot write where the old one
       // could is a regression the user did not ask for.

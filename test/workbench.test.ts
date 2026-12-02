@@ -104,6 +104,10 @@ interface Harness {
   addPersistedSession: (id: string, cwd: string, parentSession?: string) => void
   /** Session whose model-selection projection is empty. */
   addUnselectedSession: (id: string) => void
+  /** Mount the Host session controller, the platform's own creation path. */
+  enableSessionController: () => void
+  /** Requests the session controller received. */
+  controllerCalls: () => Array<{ workspaceId?: string, cwd?: string }>
 }
 
 /**
@@ -172,6 +176,21 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   const noModelSelection = new Set<string>()
   /** Selections recorded through `session.append('model/selection')`. */
   const selected = new Map<string, { lastUsed: { provider: string, model: string }, pending: null }>()
+  let controllerMounted = false
+  const controllerCalls: Array<{ workspaceId?: string, cwd?: string }> = []
+  let controllerMinted = 0
+  /** The Host controller: creates a Session already inside the named project. */
+  const sessionController = {
+    async create(request: { workspaceId?: string, cwd?: string }) {
+      controllerCalls.push({ workspaceId: request.workspaceId, cwd: request.cwd })
+      const project = [...projects.values()].find(row => row.id === request.workspaceId)
+      if (project === undefined) throw new Error(`workspace ${request.workspaceId ?? ''} not found`)
+      const id = `session-controller-${++controllerMinted}`
+      sessions.set(id, project.path)
+      if (!project.sessionIds.includes(id)) project.sessionIds.push(id)
+      return { sessionId: id }
+    },
+  }
   type FakeProject = {
     id: string
     path: string
@@ -245,6 +264,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
         }
       }
       if (name === 'sessionTitle') return { get: () => '备用标题' }
+      if (name === 'sessionController') return controllerMounted ? sessionController : undefined
       if (name === 'workspaceRegistry') {
         return {
           list: () => [...projects.values()],
@@ -344,6 +364,8 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
     appended: (id: string) => [...(appended.get(id) ?? [])],
     addPersistedSession: (id: string, cwd: string, parentSession = '') => { persisted.set(id, { cwd, parentSession }) },
     addUnselectedSession: (id: string) => { noModelSelection.add(id) },
+    enableSessionController: () => { controllerMounted = true },
+    controllerCalls: () => [...controllerCalls],
   }
 }
 
@@ -1982,6 +2004,39 @@ describe('migration bookkeeping', () => {
     assert.equal(built.appended('session-unselected').length, 1)
   })
 
+  test('creates the replacement through the Host session controller', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const owner = 'session-legacy'
+    const caller = 'session-caller'
+    built.addSession(owner, root)
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-native-migrate', repos: [{ name: 'taichu-info' }] }, root)
+    await bind(built, root, owner, 'feat-native-migrate', join(root, 'feat-native-migrate', 'taichu-info'))
+    built.addSession(owner, root)
+    built.enableSessionController()
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/migrate-session?sessionId=${caller}`, { workspace: 'feat-native-migrate', turns: 2 }),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { sessionId: string, previous: string } }
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.match(body.value?.sessionId ?? '', /^session-controller-/u)
+    const workspaceDir = await canonicalPath(join(root, 'feat-native-migrate'))
+    const project = built.projects().find(row => row.path === workspaceDir)
+    assert.ok(project !== undefined)
+    assert.deepEqual(project.sessionIds, [body.value?.sessionId])
+    const report = await legacyReport(built, root, caller)
+    const offer = report.value.superseded.find(entry => entry.sessionId === owner)
+    assert.equal(offer?.supersededBy, body.value?.sessionId)
+  })
+
   test('migrating records the new title and supersedes the old Session', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
@@ -2071,6 +2126,44 @@ describe('new Session in a Workspace', () => {
     assert.equal(body.value?.cwd, expected)
     assert.match(body.value?.sessionId ?? '', /^session-/u)
     assert.deepEqual(created.map(row => row.cwd), [expected])
+  })
+
+  test('creates through the Host session controller when it is mounted', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-native', repos: [{ name: 'taichu-info' }] }, root)
+    built.enableSessionController()
+    // The manual path must not run while the Host path works.
+    const manual: string[] = []
+    const service = (built.ctx as unknown as { agents?: Record<string, unknown> }).agents as
+      | { create?: (options: { sessionId: string }) => Promise<unknown> }
+      | undefined
+    if (service !== undefined) {
+      service.create = async options => { manual.push(options.sessionId); return { agent: { id: options.sessionId } } }
+    }
+
+    const res = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      normalizeConfig({}),
+      {},
+      fakeRequest('POST', `/workspace/settings-api/new-session?sessionId=${caller}`, { workspace: 'feat-native' }),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as { ok: boolean, error?: string, value?: { sessionId: string, cwd: string } }
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.deepEqual(manual, [])
+    const workspaceDir = await canonicalPath(join(root, 'feat-native'))
+    assert.equal(body.value?.cwd, workspaceDir)
+    const project = built.projects().find(row => row.path === workspaceDir)
+    assert.ok(project !== undefined)
+    // The controller places the Session itself: no attach call of ours.
+    assert.equal(built.controllerCalls().length, 1)
+    assert.equal(built.controllerCalls()[0]?.workspaceId, project.id)
+    assert.deepEqual(project.sessionIds, [body.value?.sessionId])
   })
 
   test('refuses to create a Session over another Session binding without takeover', { timeout: 60_000 }, async () => {
