@@ -364,6 +364,27 @@ export function createSessionInWorkspace(
   )
 }
 
+/**
+ * Give a detached contract worktree its short-lived development branch.
+ * @param workspace - Workspace name.
+ * @param slot - repository worktree directory name.
+ * @param branch - branch to create or switch to; the Workspace feature branch by default.
+ * @param sessionId - caller Session, used to resolve the project root.
+ * @returns the branch now checked out.
+ */
+export function switchDevBranch(
+  workspace: string,
+  slot: string,
+  branch: string,
+  sessionId?: string,
+): Promise<{ branch: string, path: string }> {
+  return callSettings<{ branch: string, path: string }>(
+    'POST',
+    `dev-branch?sessionId=${encodeURIComponent(sessionId ?? '')}`,
+    { workspace, slot, branch },
+  )
+}
+
 /** A bound Workspace whose Session header is still the project root. */
 export interface LegacyBinding {
   workspace: string

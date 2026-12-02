@@ -1894,6 +1894,13 @@ describe('contract repositories', () => {
       repos: Record<string, { kind?: string, integrationBranch?: string }>
     }
     assert.equal(manifest.repos['taichu-contract']?.kind, 'contract')
+    // A contract worktree starts detached: no branch is created until someone
+    // actually changes the contract.
+    assert.equal(created.repos[0].branch, '')
+    // Detached HEAD: git refuses to name a branch for it.
+    await assert.rejects(run('git', ['-C', join(root, 'feat-contract', 'taichu-contract'), 'symbolic-ref', '-q', '--short', 'HEAD']))
+    const branches = await run('git', ['-C', repo, 'branch', '--list', 'feat/contract'])
+    assert.equal(branches.stdout.trim(), '')
 
     // The scan carries the kind so the panel can badge it and hide release controls.
     const listed = await call(built, 'workspace_list', { workspace: 'feat-contract' }, root)

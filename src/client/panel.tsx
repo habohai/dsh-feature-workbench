@@ -19,7 +19,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
 import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -1682,6 +1682,8 @@ function RepoRow(props: {
   onRemove: (slot: string) => void
   onConfigure?: () => void
   onRefreshRelease?: () => void
+  /** Give a detached contract worktree its development branch. */
+  onDevBranch?: () => void
   onOpenHistory?: () => void
   /** Switch the Session into this worktree. */
   onEnter?: () => void
@@ -1689,7 +1691,7 @@ function RepoRow(props: {
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenHistory, onEnter, onOpenPull, onPullMenu, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onDevBranch, onOpenHistory, onEnter, onOpenPull, onPullMenu, docsOf } = props
   const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
@@ -1750,6 +1752,16 @@ function RepoRow(props: {
           </span>
         )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.7, transition: 'opacity 120ms' }}>
+          {onDevBranch !== undefined && repo.kind === 'contract' && repo.branch === '' && (
+            <button
+              type="button"
+              style={ghostButton()}
+              title="契约仓库现在是 detached；建一个短分支来改契约（改完提 PR、合并后打 tag）"
+              onClick={() => onDevBranch()}
+            >
+              建开发分支
+            </button>
+          )}
           {onConfigure !== undefined && repo.kind !== 'contract' && (
             <button
               type="button"
@@ -1918,6 +1930,8 @@ function FeatureCard(props: {
   onLeave?: () => void
   /** Configure a repository's integration/release branch. */
   onConfigureBranch?: (repo: PanelRepo) => void
+  /** Give a detached contract worktree its development branch. */
+  onDevBranch?: (repo: PanelRepo) => void
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
   onOpenHistory?: (workspace: PanelWorkspace, repo: PanelRepo) => void
@@ -1937,7 +1951,7 @@ function FeatureCard(props: {
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onDevBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   /** Sessions of the DSH project registered for this directory, when it has one. */
@@ -2299,6 +2313,7 @@ function FeatureCard(props: {
                   last={index === workspace.repos.length - 1 && !hasDocs}
                   onRemove={setRemovingSlot}
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
+                  onDevBranch={onDevBranch === undefined ? undefined : () => onDevBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
                   onOpenHistory={onOpenHistory === undefined ? undefined : () => onOpenHistory(workspace, repo)}
                   onEnter={onEnterRepo === undefined ? undefined : () => onEnterRepo(workspace, repo)}
@@ -2848,7 +2863,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           ...(entry.slot === '' ? {} : { slot: entry.slot }),
           source: entry.source,
           ...(entry.base === undefined ? {} : { base: entry.base }),
-          ...(entry.branch === '' ? {} : { branch: entry.branch }),
+          ...(entry.branch === '' || contracts[entry.key] === true ? {} : { branch: entry.branch }),
           ...(releases[entry.key] === true ? { release: true } : {}),
           ...(integrations[entry.key] === undefined || integrations[entry.key] === '' ? {} : { integrationBranch: integrations[entry.key] }),
           ...(contracts[entry.key] === true ? { kind: 'contract' as const } : {}),
@@ -3074,6 +3089,12 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     {index > 0 ? '移除这条' : '取消选择'}
                   </button>
                 </div>
+                {contracts[key] === true && (
+                  <div style={{ color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6, marginBottom: 4 }}>
+                    契约仓库不建开发分支：先 detached 在「起始分支」上，真要改契约时再建 <code style={{ fontFamily: MONO }}>feat/…</code> 提 PR。
+                  </div>
+                )}
+                {contracts[key] !== true && (
                 <FormLabel
                   text="开发分支"
                   hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '使用已有本地分支' : '新建分支'}
@@ -3116,7 +3137,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     </div>
                   )}
                 </FormLabel>
-                {branch !== '' && branch === repo.currentBranch && (
+                )}
+                {contracts[key] !== true && branch !== '' && branch === repo.currentBranch && (
                   <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>
                     <input
                       type="checkbox"
@@ -3478,7 +3500,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' | 'newsession' }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
   const [pullMenu, setPullMenu] = useState<{ x: number, y: number, url: string }>()
-  const [branchEdit, setBranchEdit] = useState<{ workspace: PanelWorkspace, repo: PanelRepo }>()
+  const [branchEdit, setBranchEdit] = useState<{ workspace: PanelWorkspace, repo: PanelRepo, mode: 'integration' | 'dev' }>()
   const [branchChoices, setBranchChoices] = useState<BranchChoices>()
   const [branchValue, setBranchValue] = useState('')
   const [branchError, setBranchError] = useState<string>()
@@ -3646,8 +3668,8 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [load, loadSessions, sessionId])
 
-  const openBranchEdit = useCallback(async (workspace: PanelWorkspace, repo: PanelRepo): Promise<void> => {
-    setBranchEdit({ workspace, repo })
+  const openBranchEdit = useCallback(async (workspace: PanelWorkspace, repo: PanelRepo, mode: 'integration' | 'dev' = 'integration'): Promise<void> => {
+    setBranchEdit({ workspace, repo, mode })
     setBranchValue(repo.integrationBranch ?? '')
     setBranchError(undefined)
     setBranchChoices(undefined)
@@ -3812,6 +3834,23 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     setNotice(text)
     window.setTimeout(() => setNotice(current => (current === text ? undefined : current)), 4000)
   }, [])
+
+  /** Create or switch the short-lived branch of a detached contract worktree. */
+  const saveDevBranch = useCallback(async (): Promise<void> => {
+    if (branchEdit === undefined) return
+    const slot = branchEdit.repo.name
+    const branch = branchValue.trim()
+    if (branch === '') return
+    setBranchError(undefined)
+    try {
+      await switchDevBranch(branchEdit.workspace.name, slot, branch, sessionId)
+      setBranchEdit(undefined)
+      await load(true)
+      flash(`${slot} 已切到分支 ${branch}`)
+    } catch (reason) {
+      setBranchError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [branchEdit, branchValue, sessionId, load, flash])
 
   const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
@@ -4190,16 +4229,19 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       ...(branchChoices?.remote ?? []).map(name => ({ value: name, label: name, hint: '远端' })),
       ...(branchChoices?.local ?? []).map(name => ({ value: name, label: name, hint: '本地' })),
     ]
+    const devMode = branchEdit.mode === 'dev'
     return (
       <div style={PANEL}>
         <div style={HEADER}>
-          <strong style={{ flex: '1 1 auto' }}>集成发布分支 · {branchEdit.repo.name}</strong>
+          <strong style={{ flex: '1 1 auto' }}>{devMode ? '开发分支' : '集成发布分支'} · {branchEdit.repo.name}</strong>
           <button type="button" style={buttonStyle()} onClick={() => setBranchEdit(undefined)}>取消</button>
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            团队共用的集成发布分支（例如 dev）。留空 = 直接用本 Workspace 的 feat 分支发布，不提示合并。
-            插件只读取 <code style={{ fontFamily: MONO }}>origin/&lt;分支&gt;</code> 判断状态，不创建、不合并、不推送。
+            {devMode
+              ? <>契约仓库创建时是 detached 的。要改契约时在这里建一个短生命周期的分支（默认 <code style={{ fontFamily: MONO }}>feat/&lt;Workspace 名&gt;</code>），改完提 PR、合并后打 tag。</>
+              : <>团队共用的集成发布分支（例如 dev）。留空 = 直接用本 Workspace 的 feat 分支发布，不提示合并。
+                插件只读取 <code style={{ fontFamily: MONO }}>origin/&lt;分支&gt;</code> 判断状态，不创建、不合并、不推送。</>}
           </div>
           {branchError !== undefined && <div style={{ color: TOKEN.danger, fontSize: 11, marginBottom: 6 }}>{branchError}</div>}
           <SearchSelect
@@ -4216,9 +4258,22 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
             onChange={event => setBranchValue(event.target.value)}
           />
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('set')}>保存</button>
-            <button type="button" style={buttonStyle()} onClick={() => void saveBranchEdit('clear')}>清除（直接发布）</button>
-            <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('apply-all')}>应用到全部开发仓库</button>
+            {devMode ? (
+              <button
+                type="button"
+                style={buttonStyle()}
+                disabled={branchValue.trim() === ''}
+                onClick={() => void saveDevBranch()}
+              >
+                创建 / 切换到这个分支
+              </button>
+            ) : (
+              <>
+                <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('set')}>保存</button>
+                <button type="button" style={buttonStyle()} onClick={() => void saveBranchEdit('clear')}>清除（直接发布）</button>
+                <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('apply-all')}>应用到全部开发仓库</button>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -4447,6 +4502,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onAdd={() => addWorktree(workspace)}
                 onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
+                onDevBranch={repo => void openBranchEdit(workspace, repo, 'dev')}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
@@ -4497,6 +4553,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   onAdd={() => addWorktree(workspace)}
                 onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
+                onDevBranch={repo => void openBranchEdit(workspace, repo, 'dev')}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}

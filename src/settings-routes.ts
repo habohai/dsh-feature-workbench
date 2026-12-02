@@ -24,8 +24,8 @@ import type {
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
-import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
-import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
+import { canonicalPath, git, isDirectory, repositoryRoot } from './git.js'
+import { branchForFeature, requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
 import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'
 import { isInside } from './git.js'
@@ -647,6 +647,7 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/release`
     || pathname === `${SETTINGS_API_PATH}/leave`
     || pathname === `${SETTINGS_API_PATH}/branches`
+    || pathname === `${SETTINGS_API_PATH}/dev-branch`
     || pathname === `${SETTINGS_API_PATH}/reference`
     || pathname === `${SETTINGS_API_PATH}/integration`
     || pathname === `${SETTINGS_API_PATH}/diff`
@@ -1333,6 +1334,33 @@ export async function handleSettingsRequest(
       if (repository === undefined) throw new Error(`${canonicalTarget} 不是 Git 仓库`)
       const branches = await listReferenceBranches(repository, { timeoutMs: settings.gitTimeoutMs })
       writeJson(res, { ok: true, value: branches })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/dev-branch`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
+      const slot = requireRepositoryName(typeof body.slot === 'string' ? body.slot : '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, typeof body.sessionId === 'string' ? body.sessionId : ''))
+      const workspaceDir = join(root, workspace)
+      const target = join(workspaceDir, slot)
+      if (!(await isDirectory(target))) throw new Error(`worktree 不存在：${target}`)
+      const wanted = typeof body.branch === 'string' && body.branch.trim() !== ''
+        ? body.branch.trim()
+        : branchForFeature(workspace, settings.branchPrefix)
+      const options = { signal: AbortSignal.timeout(30_000), timeoutMs: settings.gitTimeoutMs }
+      // A detached contract worktree gets its short-lived branch only now: switch
+      // to it when it already exists, otherwise create it from the current HEAD.
+      const created = await git(['-C', target, 'switch', '-c', wanted], { ...options, allowFailure: true })
+      if (!created.ok) {
+        const switched = await git(['-C', target, 'switch', wanted], { ...options, allowFailure: true })
+        if (!switched.ok) throw new Error(`切到分支 ${wanted} 失败：${switched.detail}`)
+      }
+      invalidatePanel(root)
+      writeJson(res, { ok: true, value: { branch: wanted, path: target } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/reference`) {
