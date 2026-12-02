@@ -1977,6 +1977,39 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.targetTitle.trim() === '', false)
   })
 
+  test('reports the DSH project Sessions behind each Workspace directory', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    const caller = 'session-caller'
+    built.addSession(caller, root)
+    await call(built, 'workspace_create', { workspace: 'feat-project', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = await canonicalPath(join(root, 'feat-project'))
+    // The directory is a DSH project holding exactly one Session of its own.
+    built.addPersistedSession('session-native', workspaceDir)
+    const created = (built.ctx as unknown as { get: (name: string) => unknown }).get('workspaceRegistry') as
+      | { create: (directory: string, title?: string) => Promise<{ id: string, sessionIds: string[], attachSession?: (id: string) => Promise<void> }> }
+      | undefined
+    assert.ok(created !== undefined)
+    const project = await created.create(workspaceDir)
+    await project.attachSession?.('session-native')
+
+    const res = fakeResponse()
+    await handlePanelRequest(
+      built.ctx,
+      normalizeConfig({}),
+      fakeRequest('GET', `/workspace/api/workspaces?sessionId=${caller}`),
+      res.res,
+    )
+    const body = JSON.parse(res.read()) as {
+      ok: boolean
+      value?: { workspaces: Array<{ name: string, projectSessions?: string[] }> }
+    }
+    assert.equal(body.ok, true)
+    const row = body.value?.workspaces.find(entry => entry.name === 'feat-project')
+    assert.deepEqual(row?.projectSessions, ['session-native'])
+  })
+
   test('offers migration for a stored owner, and replaces it without history', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))

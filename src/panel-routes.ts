@@ -8,7 +8,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
-import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext } from './dsh.js'
+import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext, WorkspaceRegistryLike } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanel } from './panel-data.js'
@@ -495,6 +495,15 @@ export async function handlePanelRequest(
           source: 'cwd',
         }
       }
+      // A Workspace directory may already be a DSH project: the platform keys its
+      // projects by path, so that project's Sessions are the only ones the
+      // directory really belongs to.
+      const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+      const projectsByPath = new Map<string, readonly string[]>()
+      for (const project of registry?.list?.() ?? []) {
+        if (project.path === undefined) continue
+        projectsByPath.set(await canonicalPath(project.path), project.sessionIds ?? [])
+      }
       const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
         const sessions = await sessionsIn(workspace.dir)
         const repos = await Promise.all(workspace.repos.map(async (repo) => {
@@ -502,11 +511,13 @@ export async function handlePanelRequest(
           return inside.length === 0 ? repo : { ...repo, sessions: inside }
         }))
         const binding = bindings[workspace.name]
+        const projectSessions = projectsByPath.get(workspace.dir)
         return {
           ...workspace,
           repos,
           ...(sessions.length === 0 ? {} : { sessions }),
           ...(binding === undefined ? {} : { owner: binding.owner }),
+          ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
         }
       }))
       const liveIds = [...new Set([
@@ -514,6 +525,7 @@ export async function handlePanelRequest(
         ...workspaces.flatMap(workspace => [
           ...(workspace.sessions ?? []),
           ...(workspace.owner === undefined ? [] : [workspace.owner]),
+          ...(workspace.projectSessions ?? []),
           ...workspace.repos.flatMap(repo => repo.sessions ?? []),
         ]),
       ])]

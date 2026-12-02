@@ -66,6 +66,13 @@ export interface PanelWorkspace {
   sessions?: string[]
   /** Session that owns this Workspace, when another live Session has it bound. */
   owner?: string
+  /**
+   * Sessions of the DSH project registered for `dir`, when one exists.
+   *
+   * A Workspace path is a project path: the platform groups Sessions by that
+   * directory, so only those Sessions genuinely belong to it.
+   */
+  projectSessions?: string[]
   /** Read-only reference repositories attached to this Workspace. */
   references?: PanelReference[]
 }

@@ -1933,6 +1933,8 @@ function FeatureCard(props: {
   const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
+  /** Sessions of the DSH project registered for this directory, when it has one. */
+  const projectSessions = workspace.projectSessions ?? []
   const [confirmRelease, setConfirmRelease] = useState(false)
   const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
@@ -2106,10 +2108,10 @@ function FeatureCard(props: {
                 新建会话
               </button>
             )}
-            {onAssignSession !== undefined && workspace.owner === undefined && (
+            {onAssignSession !== undefined && workspace.owner === undefined && projectSessions.length > 0 && (
               <button
                 type="button"
-                title="把这个 Workspace 绑定到某个会话"
+                title="把这个 Workspace 绑定到它 DSH 项目里的某个会话"
                 onClick={() => {
                   if (!assignOpen) onRequestSessions?.()
                   setAssignOpen(current => !current)
@@ -2122,10 +2124,10 @@ function FeatureCard(props: {
                 {assignOpen ? '收起' : '绑定到会话'}
               </button>
             )}
-            {onAssignSession !== undefined && workspace.owner !== undefined && (
+            {onAssignSession !== undefined && workspace.owner !== undefined && projectSessions.length > 0 && (
               <button
                 type="button"
-                title="把这个 Workspace 交给另一个会话（原会话会自动解绑）"
+                title="把这个 Workspace 交给它 DSH 项目里的另一个会话（原会话会自动解绑）"
                 onClick={() => {
                   if (!assignOpen) onRequestSessions?.()
                   setAssignOpen(current => !current)
@@ -2190,20 +2192,19 @@ function FeatureCard(props: {
             {workspace.owner === undefined
               ? `选一个会话，把 ${workspace.name} 的工作目录切过去。`
               : `${workspace.name} 当前绑定在「${sessionName(workspace.owner)}」。选另一个会话后，原会话会自动解绑，工作目录回到项目根目录。`}
+            {projectSessions.length > 0
+              ? ` 这个目录已经是 DSH 项目，只能绑它里面的 ${projectSessions.length} 个会话。`
+              : ' 这个目录还不是 DSH 项目，直接「新建会话」最干净。'}
           </div>
           <SearchSelect
             value={assignValue}
-            options={[...(sessions ?? [])]
-              // A Workspace's own Sessions come first: they are the ones whose
-              // project already is this directory.
-              .sort((left, right) => {
-                const rank = (row: LiveSession): number => (row.cwd.startsWith(workspace.dir) ? 0 : 1)
-                return rank(left) - rank(right)
-              })
-              .map(row => ({
-              value: row.id,
-              label: `${row.title !== undefined && row.title !== '' ? row.title : '未命名会话'}${row.cwd.startsWith(workspace.dir) ? '（本 Workspace）' : ''}`,
-              hint: row.live === false ? '未运行，选中后待生效' : row.cwd,
+            // A Workspace path is a project path. DSH refuses to attach a Session
+            // whose stored header names another directory, so the project's own
+            // Sessions are the only ones that can be bound here.
+            options={projectSessions.map(id => ({
+              value: id,
+              label: sessionName(id),
+              hint: sessions?.find(row => row.id === id)?.live === false ? '未运行，选中后待生效' : id,
             }))}
             placeholder="搜索会话名…"
             searchPlaceholder="搜索会话名…"
