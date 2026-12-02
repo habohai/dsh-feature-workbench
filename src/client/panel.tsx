@@ -2724,7 +2724,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const { sessionId, initialFeature, onCancel, onCreated } = props
   const adding = initialFeature !== undefined
   const [repos, setRepos] = useState<LocalRepository[]>()
-  const [fetchFirst, setFetchFirst] = useState(false)
+  // Fetching by default keeps the base on the remote trunk; the user can opt out.
+  const [fetchFirst, setFetchFirst] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [extra, setExtra] = useState('')
@@ -2755,7 +2756,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   }, [sessionId])
 
   useEffect(() => {
-    loadRepos(false)
+    loadRepos(fetchFirst)
   }, [loadRepos])
 
   const autoBranch = previewBranch(workspace)
@@ -3005,7 +3006,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           <span style={{ fontSize: 12, fontWeight: 600, flex: '1 1 auto' }}>1. 选择仓库</span>
           <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted, fontSize: 11, flex: 'none' }}>
             <input type="checkbox" checked={fetchFirst} onChange={event => setFetchFirst(event.target.checked)} />
-            先 fetch
+            先 fetch（默认）
           </label>
           <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(fetchFirst)}>
             {refreshing ? '刷新中…' : '刷新'}
@@ -3045,7 +3046,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   <span style={{ color: TOKEN.danger, fontSize: 10, flex: 'none' }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
                 )}
                 {repo.behind !== undefined && repo.behind > 0 && (
-                  <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }} title="落后默认主干（勾选「先 fetch」可刷新）">落后 {repo.behind}</span>
+                  <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }} title="落后默认主干（点「刷新」可更新）">落后 {repo.behind}</span>
                 )}
               </label>
             )
@@ -3286,7 +3287,8 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
   const { sessionId, workspace, onCancel, onCreated } = props
   const [repos, setRepos] = useState<LocalRepository[]>()
   const [refreshing, setRefreshing] = useState(false)
-  const [fetchFirst, setFetchFirst] = useState(false)
+  // Fetching by default keeps the base on the remote trunk; the user can opt out.
+  const [fetchFirst, setFetchFirst] = useState(true)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [urls, setUrls] = useState('')
@@ -3307,7 +3309,7 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
   }, [sessionId])
 
   useEffect(() => {
-    loadRepos(false)
+    loadRepos(fetchFirst)
   }, [loadRepos])
 
   const branchOptions = (repo: LocalRepository): BranchOption[] =>
@@ -3369,7 +3371,7 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
           <span style={{ fontSize: 12, fontWeight: 600, flex: '1 1 auto' }}>1. 选择仓库</span>
           <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted, fontSize: 11, flex: 'none' }}>
             <input type="checkbox" checked={fetchFirst} onChange={event => setFetchFirst(event.target.checked)} />
-            先 fetch
+            先 fetch（默认）
           </label>
           <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(fetchFirst)}>
             {refreshing ? '刷新中…' : '刷新'}

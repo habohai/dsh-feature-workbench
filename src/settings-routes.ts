@@ -730,7 +730,9 @@ export async function handleSettingsRequest(
         workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repos: (Array.isArray(body.repos) ? body.repos : []) as never,
         refs: (Array.isArray(body.refs) ? body.refs : []) as never,
-        fetch: body.fetch === true,
+        // Fetching is the default: the base should follow the remote trunk unless
+        // the caller explicitly opts out.
+        fetch: body.fetch !== false,
       })
       if (body.enter === true && agent !== undefined) {
         const row = result.repos.find(item => item.status !== 'failed')

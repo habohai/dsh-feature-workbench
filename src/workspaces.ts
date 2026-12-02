@@ -455,7 +455,17 @@ export async function createFeature(
   for (const spec of specs) {
     const branch = spec.branch ?? branchForFeature(workspace, settings.branchPrefix)
     try {
-      const outcome = await ensureRepoWorktree({ workspace, workspaceDir, root, settings, spec, exec, fetch: args.fetch === true })
+      const outcome = await ensureRepoWorktree({
+        workspace,
+        workspaceDir,
+        root,
+        settings,
+        spec,
+        exec,
+        // Fetch by default: a new branch should start from the remote trunk, and
+        // an offline run still proceeds because a failed fetch is non-fatal.
+        fetch: args.fetch !== false,
+      })
       repos.push(spec.kind === undefined ? outcome : { ...outcome, kind: spec.kind })
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)

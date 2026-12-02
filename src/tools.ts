@@ -328,7 +328,7 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
         },
         fetch: {
           type: 'boolean',
-          description: 'Fetch origin before creating, so the base follows the remote trunk. Defaults to false (offline-friendly).',
+          description: 'Fetch origin before creating, so the base follows the remote trunk. Defaults to true; pass false for an offline run (a failed fetch is non-fatal either way).',
         },
       },
       required: ['workspace'],
