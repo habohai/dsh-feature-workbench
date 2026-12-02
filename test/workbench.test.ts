@@ -1741,9 +1741,9 @@ describe('legacy binding migration', () => {
       fakeRequest('GET', `/workspace/settings-api/legacy-bindings?sessionId=${caller}`),
       res.res,
     )
-    const body = JSON.parse(res.read()) as { ok: boolean, value: Array<{ workspace: string, owner: string, needsMigration: boolean }> }
+    const body = JSON.parse(res.read()) as { ok: boolean, value: { bindings: Array<{ workspace: string, owner: string, needsMigration: boolean }> } }
     assert.equal(body.ok, true)
-    const row = body.value.find(entry => entry.workspace === 'feat-legacy')
+    const row = body.value.bindings.find(entry => entry.workspace === 'feat-legacy')
     assert.ok(row !== undefined)
     assert.equal(row.owner, owner)
     assert.equal(row.needsMigration, true)

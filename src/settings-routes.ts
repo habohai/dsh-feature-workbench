@@ -226,6 +226,25 @@ async function buildMigrationDigest(
 }
 
 /**
+ * Give the migrated Session a readable title instead of the digest's first line.
+ * @param ctx - plugin context.
+ * @param sessionId - new Session id.
+ * @param previousTitle - title of the Session it replaces, when known.
+ */
+async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, previousTitle: string): Promise<void> {
+  const session = optionalService(() => ctx.sessions)?.get(sessionId) as
+    | { append?: (type: string, data: unknown) => void }
+    | undefined
+  if (session?.append === undefined) return
+  const title = previousTitle.trim() === '' ? '迁移后的会话' : `${previousTitle.trim()}（迁移）`
+  try {
+    session.append('session/title', { title })
+  } catch {
+    // A title is cosmetic; the migration itself already succeeded.
+  }
+}
+
+/**
  * Append the migration digest to the new Session as its first user message.
  * @param ctx - plugin context.
  * @param sessionId - new Session id.
@@ -771,7 +790,12 @@ export async function handleSettingsRequest(
           needsMigration: headerCwd !== join(root, workspace),
         })
       }
-      writeJson(res, { ok: true, value: rows })
+      const superseded: Array<{ sessionId: string, supersededBy: string, title: string }> = []
+      for (const [sessionId, meta] of Object.entries(metas)) {
+        if (meta.supersededBy === undefined || meta.supersededBy === '') continue
+        superseded.push({ sessionId, supersededBy: meta.supersededBy, title: meta.title ?? '' })
+      }
+      writeJson(res, { ok: true, value: { bindings: rows, superseded } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/migrate-session`) {
@@ -801,9 +825,12 @@ export async function handleSettingsRequest(
       const id = created?.agent?.id ?? ''
       if (id === '') throw new Error('会话已创建但没有返回 id')
       await ensureProject(ctx, target, id)
+      const previousTitle = (await sessionsOf(root))[owner]?.title ?? ''
+      await appendMigrationTitle(ctx, id, previousTitle)
       await appendMigrationDigest(ctx, id, digest)
       await releaseInLedger(root, workspace)
       await rememberInLedger(root, target, id, 'create')
+      await touchSessionInLedger(root, owner, { supersededBy: id })
       writeJson(res, { ok: true, value: { sessionId: id, cwd: target, previous: owner, turns: digest.turns } })
       return true
     }

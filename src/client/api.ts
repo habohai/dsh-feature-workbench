@@ -374,9 +374,22 @@ export interface LegacyBinding {
   needsMigration: boolean
 }
 
+/** A Session that was migrated into another one and can still be archived. */
+export interface SupersededSession {
+  sessionId: string
+  supersededBy: string
+  title: string
+}
+
+/** Legacy bindings plus Sessions left behind by a migration. */
+export interface LegacyReport {
+  bindings: LegacyBinding[]
+  superseded: SupersededSession[]
+}
+
 /** Read the bindings that predate Workspace-created Sessions. */
-export function fetchLegacyBindings(sessionId?: string): Promise<LegacyBinding[]> {
-  return callSettings<LegacyBinding[]>('GET', `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+export function fetchLegacyBindings(sessionId?: string): Promise<LegacyReport> {
+  return callSettings<LegacyReport>('GET', `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
 }
 
 /** Move a bound Session into a Workspace-created Session that keeps a short digest. */

@@ -34,6 +34,8 @@ export interface SessionMeta {
   title?: string
   lastSeenAt: string
   cwd?: string
+  /** Session this one was migrated into, so the old one can still be archived. */
+  supersededBy?: string
 }
 
 /** Bindings for one project root. */
@@ -203,7 +205,7 @@ export async function forgetInLedger(root: string, workspace: string): Promise<v
 export async function touchSessionInLedger(
   root: string,
   sessionId: string,
-  meta: { title?: string, cwd?: string },
+  meta: { title?: string, cwd?: string, supersededBy?: string },
 ): Promise<void> {
   if (sessionId === '') return
   const canonicalRoot = await canonicalPath(root)
@@ -217,6 +219,7 @@ export async function touchSessionInLedger(
       ...(session.cwd !== undefined ? { cwd: session.cwd } : {}),
       ...(meta.title !== undefined && meta.title.trim() !== '' ? { title: meta.title.trim() } : {}),
       ...(meta.cwd !== undefined ? { cwd: meta.cwd } : {}),
+      ...(meta.supersededBy !== undefined ? { supersededBy: meta.supersededBy } : session.supersededBy !== undefined ? { supersededBy: session.supersededBy } : {}),
     }
   })
 }

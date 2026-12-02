@@ -20,7 +20,7 @@ import type {
   PanelSnapshot,
 } from '../panel-types.js'
 import { adoptIntoFeature, archiveSession, assignWorkspace, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
@@ -3395,6 +3395,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
   const [legacyBindings, setLegacyBindings] = useState<LegacyBinding[]>([])
+  const [superseded, setSuperseded] = useState<SupersededSession[]>([])
   const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string }>()
   const [migrated, setMigrated] = useState<{ previous: string, previousTitle: string }>()
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
@@ -3516,11 +3517,13 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
 
   const loadLegacy = useCallback(async (): Promise<void> => {
     try {
-      const rows = await fetchLegacyBindings(sessionId)
+      const report = await fetchLegacyBindings(sessionId)
       // A running Session gets no migration offer: its history is mid-turn.
-      setLegacyBindings(rows.filter(row => row.needsMigration && !row.running))
+      setLegacyBindings(report.bindings.filter(row => row.needsMigration && !row.running))
+      setSuperseded(report.superseded)
     } catch {
       setLegacyBindings([])
+      setSuperseded([])
     }
   }, [sessionId])
 
@@ -4196,6 +4199,43 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           {error}
         </div>
       )}
+      {superseded.filter(row => row.sessionId === sessionId).map(row => (
+        <div key={row.sessionId} style={{
+          margin: '8px 12px 0',
+          padding: '6px 8px',
+          border: `1px solid ${ACCENT}`,
+          background: 'rgba(47,85,232,0.08)',
+          borderRadius: 6,
+          color: TOKEN.text,
+          fontSize: 11.5,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}>
+          <span style={{ flex: '1 1 180px', lineHeight: 1.6 }}>
+            本会话已迁移到新会话；确认那边没问题后可以归档它（可在会话列表恢复）。
+          </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            onClick={() => {
+              void (async () => {
+                try {
+                  await archiveSession(row.sessionId)
+                  flash('本会话已归档：可在会话列表的归档里恢复')
+                  await loadLegacy()
+                  await loadSessions()
+                } catch (reason) {
+                  setError(reason instanceof Error ? reason.message : String(reason))
+                }
+              })()
+            }}
+          >
+            归档本会话
+          </button>
+        </div>
+      ))}
       {migrated !== undefined && (
         <div style={{
           margin: '8px 12px 0',
