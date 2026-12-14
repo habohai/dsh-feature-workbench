@@ -39,10 +39,17 @@ workspace_docs_write.`
 
 /**
  * Register the tools and the convention paragraph.
+ *
+ * Applies only after the startup reconciliation has finished. That pass writes
+ * the plugin home (`sessions.json` and the `bindings.json` ledger) atomically, so
+ * a write left in flight would keep staging a temp file inside a directory the
+ * Host may be about to remove — the plugin must not report itself ready with a
+ * write still running. It used to be a detached `void (async () => …)()`, which
+ * is exactly how such a temp file outlived the test teardown.
  * @param ctx - plugin context carrying the tool, directory, and prompt services.
  * @param config - loader row configuration.
  */
-export function apply(ctx: WorkbenchContext, config?: unknown): void {
+export async function apply(ctx: WorkbenchContext, config?: unknown): Promise<void> {
   const settings = normalizeConfig(config)
   // The cap applies to every Git call, so it is installed before any tool or
   // route can start one.
@@ -65,27 +72,27 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
   // Normalize the remembered cache, then seed the plugin ledger from it and
   // drop Workspaces that no longer exist. Each step is independent so one
-  // failure cannot skip the others.
-  void (async () => {
-    try {
-      await migrateBindings()
-    } catch {
-      // A corrupt cache should not stop the ledger import below.
+  // failure cannot skip the others, and the whole pass is awaited: these steps
+  // write the plugin home, and `apply` returning early let those writes race
+  // whoever removes that directory next.
+  try {
+    await migrateBindings()
+  } catch {
+    // A corrupt cache should not stop the ledger import below.
+  }
+  try {
+    const remembered = await rememberedBySession()
+    for (const [sessionId, record] of Object.entries(remembered)) {
+      await importLegacyBindings(record.projectRoot, { [sessionId]: record.workspaces })
     }
-    try {
-      const remembered = await rememberedBySession()
-      for (const [sessionId, record] of Object.entries(remembered)) {
-        await importLegacyBindings(record.projectRoot, { [sessionId]: record.workspaces })
-      }
-    } catch {
-      // Importing is best effort; live cwd is reconciled on panel reads.
-    }
-    try {
-      await pruneLedger()
-    } catch {
-      // Pruning is best effort.
-    }
-  })()
+  } catch {
+    // Importing is best effort; live cwd is reconciled on panel reads.
+  }
+  try {
+    await pruneLedger()
+  } catch {
+    // Pruning is best effort.
+  }
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
     ctx.inject(['tools', 'workingDirectory', 'userQuestions'], registerInterview)
