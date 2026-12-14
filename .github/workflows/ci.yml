@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Node and pnpm come from mise.toml, the same file a developer reads.
       # No version number belongs in this workflow: mise-action runs
       # `mise install` and puts the pinned tools on PATH for the steps below.
