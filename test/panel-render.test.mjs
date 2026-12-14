@@ -19,6 +19,26 @@ import React from 'react'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(import.meta.url)
 
+/**
+ * Wait until a condition holds, instead of guessing a fixed delay.
+ *
+ * The panel fills in from several independent requests, and this file runs
+ * beside the Workspace suite, which keeps the machine busy with Git processes.
+ * A fixed `setTimeout` that is generous on an idle machine loses that race
+ * under load and fails an assertion about data that was already on its way.
+ * @param predicate - what must become true.
+ * @param what - description used in the timeout message.
+ * @param timeoutMs - how long to wait for it.
+ */
+async function waitFor(predicate, what, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise(resolveNext => setTimeout(resolveNext, 10))
+  }
+  assert.fail(`the panel never reached ${what} within ${timeoutMs}ms`)
+}
+
 /** One envelope-shaped fetch response. */
 function envelope(value, ok = true) {
   return {
@@ -178,7 +198,13 @@ test('the panel renders and opens the create form', async () => {
   console.error = (...args) => { errors.push(args.join(' ')) }
   try {
     rootReact.render(React.createElement(Body))
-    await new Promise(resolveNext => setTimeout(resolveNext, 50))
+    // The title, the detail, and the completeness badge come from three
+    // independent requests; wait for all of them rather than for 50ms.
+    const paint = () => container.textContent ?? ''
+    await waitFor(
+      () => /dcu-mlu 监控/u.test(paint()) && /集成发布：dev/u.test(paint()) && /基本信息 2 项待补/u.test(paint()),
+      'its first fully loaded screen',
+    )
     assert.match(container.textContent, /会话/u, `panel rendered: ${container.textContent?.slice(0, 120)}`)
     // Humans read the title; the raw id stays in the tooltip only.
     assert.match(container.textContent, /dcu-mlu 监控/u)
@@ -804,16 +830,22 @@ test('the open card shows a loading placeholder while its detail is on the way',
         scannedAt: new Date().toISOString(),
       },
     },
-    detailDelayMs: 80,
+    // Generous, so the placeholder is still on screen when the test looks at
+    // it: the wait below is for the card, not for a guessed number of
+    // milliseconds after mount.
+    detailDelayMs: 400,
   })
   try {
-    await panel.settle(25)
+    await waitFor(() => panel.sectionOf('feat-demo') !== undefined, 'the card header')
     const card = panel.sectionOf('feat-demo')
     // The header is already usable from the list, and the body says what it is
     // waiting for — it never claims "0 仓库" while the detail is in flight.
     assert.match(card.textContent, /1 仓库/u)
     assert.match(card.textContent, /正在加载仓库与文档/u)
-    await panel.settle(150)
+    await waitFor(
+      () => /taichu-info/u.test(panel.sectionOf('feat-demo')?.textContent ?? ''),
+      'the loaded card detail',
+    )
     const loaded = panel.sectionOf('feat-demo')
     assert.doesNotMatch(loaded.textContent, /正在加载仓库与文档/u)
     assert.match(loaded.textContent, /taichu-info/u)

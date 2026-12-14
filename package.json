@@ -29,11 +29,14 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.client.json && node scripts/build-client.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json",
-    "test": "tsc -p tsconfig.test.json && node --test \".test-build/test/*.test.js\" test/panel-render.test.mjs",
+    "test": "tsc -p tsconfig.test.json && node --test \".test-build/test/*.test.js\" \"test/*.test.mjs\"",
     "build:client": "tsc -p tsconfig.client.json && node scripts/build-client.mjs",
     "verify:routes": "ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" scripts/verify-host-routes.mjs",
+    "pr-link": "node scripts/pr-link.mjs",
+    "doctor": "node scripts/doctor.mjs",
     "pretest": "pnpm build:client",
-    "check": "pnpm typecheck && pnpm test"
+    "check": "pnpm typecheck && pnpm test",
+    "prepare": "sh scripts/install-hooks.sh || exit 0"
   },
   "dsh": {
     "bundle": {

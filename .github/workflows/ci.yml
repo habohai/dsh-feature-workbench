@@ -1,0 +1,44 @@
+name: CI
+
+# The commit hook and this workflow run the same command on purpose: a red
+# build here means exactly what red means locally, and neither can be quietly
+# weaker than the other.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # Node and pnpm come from mise.toml, the same file a developer reads.
+      # No version number belongs in this workflow: mise-action runs
+      # `mise install` and puts the pinned tools on PATH for the steps below.
+      - uses: jdx/mise-action@v5
+        with:
+          cache: true
+      # `actions/setup-node`'s `cache: pnpm` went away with setup-node. Cache
+      # the pnpm store by its real path instead; the lockfile is the key, so
+      # a dependency change misses the cache and nothing else does.
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Check
+        run: pnpm check

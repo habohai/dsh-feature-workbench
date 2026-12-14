@@ -253,11 +253,41 @@ Workbench（本插件）
 ## 开发
 
 ```bash
+mise install          # 按仓根 mise.toml 装 node 与 pnpm（首次检出、或改了 mise.toml 之后）
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 61 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
+pnpm test             # 249 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
+pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开、正文进剪贴板
+pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
 ```
+
+**工具链**：`node` 与 `pnpm` 的版本只写在仓根 `mise.toml`，本地与 CI 都从这一份读，workflow 和文档里不另写版本号。
+没有 mise 先装（<https://mise.jdx.dev>），之后每次检出先 `mise install` 再 `pnpm install`。**升级版本**只改 `mise.toml`
+里对应工具的那一行，再跑一次 `pnpm check`（它会重建客户端产物、类型检查并跑全部测试）；CI 不需要跟着改。
+
+**Python**：本仓今天没有 Python。需要 Python 的仓在它自己的 `mise.toml` 里同样钉具体的 `python` 与 `uv` 版本，
+虚拟环境一律用 `uv venv` 创建，不要裸 `python -m venv`。
+
+`pnpm pr-link` 是给人用的绕行：**本仓库的 fine-grained PAT 没有 `Pull requests: write`，`gh pr create` 会被 GitHub 拒绝**，
+而补这个权限只能由 token 所有者在 GitHub 设置里做，脚本代劳不了。于是脚本改走 compare 页面——读 `PR_BODY.md`（或第一个参数
+指定的文件），拼 `compare/<base>...<head>?expand=1&quick_pull=1&title=…&body=…`，打印并用 `open`（macOS）/`xdg-open`（Linux）
+打开，同时把正文送进剪贴板（macOS `pbcopy`；Linux `xclip` / `wl-copy`，都没有就跳过并说明）。标题默认取正文第一行（去掉 `#`），
+`--title` 可覆盖；`--base` 默认 `main`，`--head` 默认当前分支。正文编码后超过约 7KB（URL 长度上限所迫）时**降级为只预填标题**，
+正文仍进剪贴板并打印降级原因；`--no-open` / `--no-clipboard` 让脚本在测试里运行而不弹浏览器、不动剪贴板。同一份正文重复执行结果一致，不改任何文件。
+
+`pnpm install` 会顺带跑 `prepare`（`scripts/install-hooks.sh`），把 `scripts/pre-commit` 链成 `.git/hooks/pre-commit`
+与 `.git/hooks/pre-merge-commit`：提交与合并都要过 `pnpm check`。CI 在 `.github/workflows/ci.yml`，
+每次 push 与 PR 都先用 `jdx/mise-action` 按同一份 `mise.toml` 装工具链，再跑同一条
+`pnpm install --frozen-lockfile && pnpm check`。`--no-verify` 能绕过本地钩子，
+但绕过的是唯一挡在假绿前面的检查：红了就修，别静默跳过。
+
+`pnpm run doctor` 检查三件已经真实发生过的事：本地 `main` 是否落后/领先/分叉于 `origin/main`（事故：`main`
+卡在一个会清空 `src/` 的死提交上，存在了一整天）、每个分支的 `branch.<name>.remote` / `.merge` 是否单值
+（事故：`.git/config` 里重复的 `[branch "main"]` 让 `git pull` 报 `Cannot rebase onto multiple branches`）、
+以及 `pre-commit` / `pre-merge-commit` 是否已装、解析到 `scripts/pre-commit` 且内容逐字节一致（Git 对跑不起来
+的钩子静默跳过）。每条一行结论，失败时给出修法并以非零退出；默认离线，只有加 `--fetch` 才会 `git fetch`。
+**必须写 `pnpm run doctor`**：pnpm 自带同名的 `doctor`（检查 pnpm 安装本身），内置命令会先于同名脚本被派发。
 
 在 `main` 之外的 worktree 开发时，DSH 加载的是 profile `link:` 指向的那个检出，记得指过来再构建：
 

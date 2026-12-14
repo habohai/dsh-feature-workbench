@@ -282,7 +282,11 @@ export async function resolveSessionTitles(
       // Ignore a corrupt log.
     }
   }
-  if (Object.keys(titles).length > 0) void rememberTitles(titles)
+  // Awaited: this is the last thing a title resolution does, and a write left
+  // detached is a staging file that can still be on disk after the request is
+  // over. Waiting for it here is what guarantees no `.tmp` outlives the
+  // response.
+  if (Object.keys(titles).length > 0) await rememberTitles(titles)
   return { titles, source }
 }
 

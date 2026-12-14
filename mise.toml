@@ -1,0 +1,7 @@
+# The single source of truth for this repository's toolchain.
+#
+# Local runs and CI both read these pins; CI must not repeat a version number.
+# To upgrade, edit the version here and run `pnpm check`.
+[tools]
+node = "26.13.0"
+pnpm = "12.6.0"
