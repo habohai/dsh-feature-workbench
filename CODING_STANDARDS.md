@@ -113,16 +113,21 @@
 出现的修法」：只断言退出码或「某个修法存在」的话，来源标错、同时给出无效修法都照样是
 绿的。
 
+判断：你是在读外部工具自己的生效值入口，还是自己重算它的 config/env 优先级？测试是从
+真实调用入口进入并断言来源与修法，还是只测了手工拼出来的输入？
+
 现场：`env-guardrails-4`（PR #9）的 `scripts/identity.mjs` 原先按环境变量是否存在判
 `env`，于是 repo-local 占位配置被标成 `env`，修法同时给出无效的 `unset GIT_AUTHOR_EMAIL`
 与正确的 `git config --local --remove-section user`；`git -c user.email=…` 时 author 也
 标 `env`。现有 repo-gate 测试虽然走真实 `git commit`，却只断言配置修法存在、退出码与
 提交没有落地，没断言钩子环境里的来源标签，也没断言「不该出现哪个修法」，所以错误归层没
-被抓到。修于 `2714cec`：改用 `git var` 的生效值与 config/env 归层对比。Prior art 在
-`test/identity.test.mjs`（真实 hook 环境里的 `GIT_AUTHOR_*` 仍归 `repo-local` / `command`，
-`-c` 时断言不含 `unset GIT_AUTHOR_EMAIL`）与 `test/repo-gate.test.ts`（真实 `git commit`，
-断言 `来源：repo-local`、`git config --local --remove-section user`，且断言不出现
-`unset GIT_AUTHOR_EMAIL`）。见 `docs/pr/9/review-rv-eg4-spec.md`。
+被抓到。修于 `2714cec`：改用 `git var` 的生效值与 config/env 归层对比。Prior art：真实
+调用入口在 `test/repo-gate.test.ts`（真实 `git commit` 的 pre-commit 钩子与 `git -c`，
+断言 `来源：repo-local`、`git config --local --remove-section user` 且不出现
+`unset GIT_AUTHOR_EMAIL`；`-c` 用例断言 `email=command` 与 `-c user.email`）；
+`test/identity.test.mjs` 在模块 seam 手工放入 Git 会导出的 `GIT_AUTHOR_*`，并用
+`GIT_CONFIG_COUNT/KEY/VALUE` 模拟 command 作用域，覆盖同样的 env/command 输入。见
+`docs/pr/9/review-rv-eg4-spec.md`。
 
 ## 一条操作规则只在一个权威文件写
 
