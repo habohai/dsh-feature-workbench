@@ -12,9 +12,12 @@
  *    collapses them.
  * 3. A hook that is missing or broken is skipped *silently* by Git. Ticket 01
  *    installs `scripts/pre-commit` as shared relative links, never copies, so
- *    the check resolves the link and compares it byte for byte with the
- *    checkout the script is running in. A copy is already a failure: it is the
- *    drift the links exist to prevent.
+ *    the check asks `scripts/install-hooks.sh --print-source` which file the
+ *    links must resolve to and compares it byte for byte. Asking the installer
+ *    keeps the diagnosis and its repair on one definition of the source: a
+ *    branch that edits `scripts/pre-commit` is not the shared source, so it
+ *    cannot produce a failure whose prescribed fix leaves the failure in place.
+ *    A copy is already a failure: it is the drift the links exist to prevent.
  *
  * The script is offline by default. It trusts the `origin/main` ref that is
  * already on disk and only touches the network with `--fetch`, because a
@@ -27,33 +30,6 @@ import { dirname, join, resolve } from 'node:path'
 
 /** The two hooks the gate owns. Both must be installed. */
 const HOOKS = ['pre-commit', 'pre-merge-commit']
-
-/**
- * Variables a hook exports into everything it starts.
- *
- * Git sets `GIT_DIR`, `GIT_INDEX_FILE` and friends before running a hook, so
- * `git` from here would otherwise ignore its working directory and act on the
- * repository that triggered the hook. `scripts/pre-commit` clears the same set
- * for the same reason.
- */
-const HOOK_ENVIRONMENT = [
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_COMMON_DIR',
-  'GIT_CONFIG',
-  'GIT_CONFIG_COUNT',
-  'GIT_CONFIG_PARAMETERS',
-  'GIT_DIR',
-  'GIT_GRAFT_FILE',
-  'GIT_IMPLICIT_WORK_TREE',
-  'GIT_INDEX_FILE',
-  'GIT_INTERNAL_SUPER_PREFIX',
-  'GIT_NO_REPLACE_OBJECTS',
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_PREFIX',
-  'GIT_REPLACE_REF_BASE',
-  'GIT_SHALLOW_FILE',
-  'GIT_WORK_TREE',
-]
 
 /**
  * Usage text.
@@ -77,21 +53,38 @@ const USAGE = `用法: pnpm run doctor [--fetch] [--json]（pnpm 自带 \`pnpm d
   -h, --help
 `
 
+/**
+ * Environment for every Git command this script runs.
+ *
+ * Git sets `GIT_DIR`, `GIT_INDEX_FILE` and friends before running a hook, so
+ * `git` from here would otherwise ignore its working directory and act on the
+ * repository that triggered the hook. The list comes from
+ * `git rev-parse --local-env-vars` — the same command `scripts/pre-commit`
+ * uses — instead of a second hand-maintained copy. The query itself tolerates
+ * those variables, so it can run before they are removed.
+ * @returns a copy of the environment without Git's repository-local variables.
+ */
+function hookFreeEnvironment() {
+  const environment = { ...process.env }
+  const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' })
+  for (const name of (listing.stdout ?? '').split('\n')) {
+    if (name) delete environment[name]
+  }
+  return environment
+}
+
 /** Environment for every Git command this script runs. */
-const environment = { ...process.env }
-for (const name of HOOK_ENVIRONMENT) delete environment[name]
+const environment = hookFreeEnvironment()
 
 /**
  * Run Git and return its result, never throwing.
  * @param argv - arguments after `git`.
- * @param options - spawn options.
  * @returns the completed result.
  */
-function git(argv, options = {}) {
+function git(argv) {
   const result = spawnSync('git', argv, {
     encoding: 'utf8',
     env: environment,
-    timeout: options.timeout,
   })
   if (result.error) return { status: -1, stdout: '', stderr: result.error.message }
   return { status: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
@@ -202,34 +195,6 @@ function isExecutable(path) {
   } catch {
     return false
   }
-}
-
-/**
- * The same path without macOS's `/private` prefix.
- * @param path - absolute path.
- * @returns the path as `/tmp`, `/var` and friends are usually spelled.
- */
-function withoutPrivate(path) {
-  return path.startsWith('/private/') ? path.slice('/private'.length) : path
-}
-
-/**
- * Whether a path lives under a throwaway directory.
- *
- * A hook that points into one outlives its target: Git then skips the hook
- * silently, which switches the gate off without anyone noticing.
- *
- * macOS reports the same directory two ways — `TMPDIR` says `/var/folders/...`
- * while `realpath` says `/private/var/folders/...` — so both spellings are
- * compared, the way `scripts/install-hooks.sh` already does.
- * @param path - absolute, resolved path.
- * @returns true when the path is temporary.
- */
-function isDisposable(path) {
-  const bases = ['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp']
-  if (process.env.TMPDIR) bases.push(process.env.TMPDIR.replace(/\/+$/, ''))
-  const candidate = withoutPrivate(path)
-  return bases.some((base) => isInside(candidate, withoutPrivate(base)))
 }
 
 /**
@@ -442,22 +407,61 @@ function checkUpstream() {
 }
 
 /**
- * Check 3: both hooks installed, resolving to `scripts/pre-commit`, same bytes.
+ * The source `scripts/install-hooks.sh` would link the hooks to.
  *
- * The link may point at another checkout — that is deliberate, the shared
- * hooks must outlive the worktree they were installed from — so the check
- * compares the bytes with *this* checkout's `scripts/pre-commit`, and only
- * rejects a link target that is itself disposable.
+ * The installer owns the topology rule (the working copy next to `.git`, else
+ * the first surviving worktree), so the check asks it instead of deriving a
+ * second answer. That is what keeps the reported fix effective: running the
+ * installer in the checkout must make the same check pass.
+ * @param repository - located repository.
+ * @returns the absolute source path, or an error message.
+ */
+function hookSource(repository) {
+  const installer = join(repository.root, 'scripts/install-hooks.sh')
+  const result = spawnSync('sh', [installer, '--print-source'], {
+    cwd: repository.root,
+    encoding: 'utf8',
+    env: environment,
+  })
+  if (result.error) return { error: result.error.message }
+  if (result.status !== 0) {
+    return { error: firstLine(result.stderr) || `退出码 ${result.status}` }
+  }
+  const source = result.stdout.trim()
+  if (!source) return { error: 'scripts/install-hooks.sh --print-source 没有输出路径' }
+  return { source }
+}
+
+/**
+ * Check 3: both hooks installed, resolving to `scripts/install-hooks.sh`'s
+ * source, same bytes.
+ *
+ * The source comes from the installer, so a hook that points at a branch
+ * worktree's edited copy fails even when the bytes match — that link dies with
+ * the worktree and silently switches the gate off.
  * @param repository - located repository.
  * @returns the check result.
  */
 function checkHooks(repository) {
   const hooksDir = join(repository.commonDir, 'hooks')
-  const source = join(repository.root, 'scripts/pre-commit')
+  const chosen = hookSource(repository)
+  if (chosen.error !== undefined) {
+    return failed('hooks', `无法确定 install-hooks.sh 会链接到的源：${chosen.error}`, [
+      '在插件仓检出里运行 sh scripts/install-hooks.sh --print-source 看它报什么',
+      '确认仓库拓扑：git worktree list，且至少一个检出存在 scripts/pre-commit',
+    ])
+  }
+  const source = chosen.source
   const sourceBytes = readMaybe(source)
   if (sourceBytes === undefined) {
-    return failed('hooks', `当前工作树没有 scripts/pre-commit（${source}），无法比对`, [
-      '确认检查的是插件仓的检出，且 scripts/pre-commit 存在',
+    return failed('hooks', `install-hooks.sh 会链接到的源不存在（${source}），无法比对`, [
+      '确认该检出的 scripts/pre-commit 存在；它删掉或移走了就要从版本库恢复',
+    ])
+  }
+  if (!isExecutable(source)) {
+    return failed('hooks', `install-hooks.sh 会链接到 ${source}，但它不可执行（安装会被跳过）`, [
+      `chmod +x ${source}`,
+      'sh scripts/install-hooks.sh 重新链接',
     ])
   }
   const sourceReal = realpath(source)
@@ -497,8 +501,8 @@ function checkHooks(repository) {
       problems.push(`${name} 指向 ${resolved}，不是文件`)
       continue
     }
-    if (resolved !== sourceReal && isDisposable(resolved)) {
-      problems.push(`${name} 指向临时目录 ${resolved}：那个检出删掉后链接悬空，而 Git 对悬空钩子是静默跳过`)
+    if (resolved !== sourceReal) {
+      problems.push(`${name} 指向 ${resolved}，不是 scripts/install-hooks.sh 会链接到的 ${sourceReal}`)
       continue
     }
     const bytes = readMaybe(hook)
@@ -511,7 +515,7 @@ function checkHooks(repository) {
 
   if (problems.length > 0) {
     return failed('hooks', problems.join('；'), [
-      'sh scripts/install-hooks.sh 重新链接（它按仓库拓扑挑一个活得比工作树久的检出）',
+      'sh scripts/install-hooks.sh 重新链接（链到它按仓库拓扑选出的源）',
       '改完再跑一次 pnpm doctor 确认三条都通过',
     ])
   }

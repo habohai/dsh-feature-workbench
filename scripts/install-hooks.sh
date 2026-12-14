@@ -16,6 +16,11 @@
 # `pnpm install` runs this through `prepare` on every install. It is quiet when
 # the hooks are already right, and it never fails the install: an image that
 # ships the source without `.git` has nothing to install.
+#
+# `--print-source` prints the absolute path this script would link the hooks to
+# and exits without touching anything. `scripts/doctor.mjs` asks it so that the
+# check and the repair can never disagree about which `scripts/pre-commit` is
+# the source.
 
 set -u
 
@@ -28,6 +33,17 @@ note() {
 skip() {
   printf 'hooks: %s; skipped\n' "$*" >&2
   exit 0
+}
+
+# Report a missing prerequisite. Asking for the source is a query, so a
+# precondition failure is an error the caller can show; installing stays quiet
+# and succeeds because `prepare` must not fail an install.
+unavailable() {
+  if [ "$print_source" = 1 ]; then
+    printf 'hooks: %s\n' "$*" >&2
+    exit 1
+  fi
+  skip "$*"
 }
 
 # Directories that disappear with the worktree that owns them. `/var` and
@@ -103,21 +119,37 @@ relative_to() {
   printf '%s\n' "$up${target#/}"
 }
 
-command -v git >/dev/null 2>&1 || skip 'git not found'
+print_source=0
+case "${1:-}" in
+  '') ;;
+  --print-source) print_source=1 ;;
+  *)
+    printf 'hooks: unknown argument: %s; skipped\n' "$1" >&2
+    exit 0
+    ;;
+esac
+
+command -v git >/dev/null 2>&1 || unavailable 'git not found'
 
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
   || common=$(git rev-parse --git-common-dir 2>/dev/null) \
-  || skip 'not a Git work tree'
-[ -n "$common" ] || skip 'not a Git work tree'
-common=$(cd "$common" 2>/dev/null && pwd -P) || skip 'cannot resolve the Git directory'
+  || unavailable 'not a Git work tree'
+[ -n "$common" ] || unavailable 'not a Git work tree'
+common=$(cd "$common" 2>/dev/null && pwd -P) || unavailable 'cannot resolve the Git directory'
+
+source=$(choose_source)
+[ -n "$source" ] || unavailable 'no checkout with scripts/pre-commit to link to'
+source=$(cd "$(dirname "$source")" && pwd -P)/pre-commit \
+  || unavailable 'cannot resolve scripts/pre-commit'
+
+if [ "$print_source" = 1 ]; then
+  printf '%s\n' "$source"
+  exit 0
+fi
 
 hooks_dir=$common/hooks
 [ -d "$hooks_dir" ] || skip "no hooks directory at $hooks_dir"
 
-source=$(choose_source)
-[ -n "$source" ] || skip 'no checkout with scripts/pre-commit to link to'
-source=$(cd "$(dirname "$source")" && pwd -P)/pre-commit \
-  || skip 'cannot resolve scripts/pre-commit'
 [ -x "$source" ] || skip "$source is not executable"
 
 target=$(relative_to "$source" "$hooks_dir")

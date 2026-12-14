@@ -9,7 +9,9 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
+import { promises as fsPromises } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -538,6 +540,54 @@ async function call(built: Harness, name: string, args: unknown, root: string, c
   assert.ok(definition !== undefined, `tool ${name} should be registered`)
   return definition.execute(args, execution(root, callId))
 }
+
+describe('startup reconciliation', () => {
+  test('apply resolves only after the startup ledger write has landed', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    // A binding whose Workspace no longer exists makes pruneLedger rewrite the
+    // ledger during startup, so there is one write apply must wait for.
+    await bindInLedger(root, 'vanished', 'session-ghost')
+    const target = ledgerFile()
+    let release = (): void => {}
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    let blockedWrite = false
+    const original = fsPromises.writeFile
+    fsPromises.writeFile = (async (file, data, options) => {
+      if (typeof file === 'string' && file.startsWith(`${target}.`) && file.endsWith('.tmp')) {
+        blockedWrite = true
+        await blocked
+      }
+      return await original(file, data, options)
+    }) as typeof original
+    // The source imports `writeFile` from `node:fs/promises`; updating the
+    // builtin exports is what makes that named binding see the barrier.
+    syncBuiltinESMExports()
+    let finished = false
+    let applying: Promise<void> = Promise.resolve()
+    try {
+      applying = apply(harness(root).ctx, {}).then(() => { finished = true })
+      // Let startup reach its ledger write.
+      for (let turn = 0; turn < 200 && !blockedWrite; turn += 1) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      assert.equal(blockedWrite, true, 'startup reconciliation should rewrite the pruned ledger')
+      // While that write is held open, an awaited startup cannot let apply finish.
+      for (let turn = 0; turn < 10; turn += 1) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      assert.equal(finished, false, 'apply resolved while its startup ledger write was still in flight')
+      release()
+      await applying
+      assert.equal(finished, true)
+      assert.equal((await bindingsOf(root)).vanished, undefined, 'the pruned binding is gone once apply resolves')
+    } finally {
+      release()
+      await applying.catch(() => undefined)
+      fsPromises.writeFile = original
+      syncBuiltinESMExports()
+    }
+  })
+})
 
 describe('conventions', () => {
   test('derives the development branch from the workspace name', () => {
@@ -1218,9 +1268,6 @@ describe('panel read path', () => {
     const root = await tempProject()
     const built = await install(root, {})
     const route = panelRouteOf(built)
-    // The plugin prunes the ledger in the background on install; let that land
-    // before seeding the inconsistent entry this test is about.
-    await new Promise(resolve => setTimeout(resolve, 100))
     await bindInLedger(root, 'ghost', 'session-ghost')
     assert.equal((await bindingsOf(root)).ghost?.owner, 'session-ghost')
 
