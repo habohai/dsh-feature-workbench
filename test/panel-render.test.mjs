@@ -50,9 +50,26 @@ test('the panel renders and opens the create form', async () => {
   window.HTMLElement.prototype.scrollIntoView = () => {}
   window.requestAnimationFrame ??= (callback) => setTimeout(callback, 0)
 
+  // The list carries card headers only; the open card asks for its detail.
   const workspaces = {
     root: '/tmp/project',
     workspaces: [{
+      name: 'feat-demo',
+      dir: '/tmp/project/feat-demo',
+      repoCount: 1,
+      branches: ['feat/demo'],
+    }],
+    legacy: [],
+    warnings: [],
+    boundWorkspace: 'feat-demo',
+    boundRepo: 'taichu-info',
+    sessionLabel: 'dcu-mlu 监控',
+    scannedAt: new Date().toISOString(),
+    truncated: false,
+  }
+  const demoDetail = {
+    root: '/tmp/project',
+    workspace: {
       name: 'feat-demo',
       dir: '/tmp/project/feat-demo',
       repos: [{
@@ -64,18 +81,14 @@ test('the panel renders and opens the create form', async () => {
         release: { state: 'pending', branch: 'dev', ahead: 1, behind: 2 },
       }],
       docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
-    }],
-    legacy: [],
+    },
     warnings: [],
-    boundWorkspace: 'feat-demo',
-    boundRepo: 'taichu-info',
-    sessionLabel: 'dcu-mlu 监控',
     scannedAt: new Date().toISOString(),
-    truncated: false,
   }
   const calls = []
   globalThis.fetch = async (url) => {
     calls.push(String(url))
+    if (String(url).includes('detail=feat-demo')) return envelope(demoDetail)
     if (String(url).includes('/repos')) {
       return envelope([{
         name: 'taichu-info',
@@ -370,8 +383,8 @@ test('the two tabs share one request per batch', async () => {
     workspaces: [{
       name: 'feat-demo',
       dir: '/tmp/project/feat-demo',
-      repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
-      docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
+      repoCount: 1,
+      branches: ['feat/demo'],
     }],
     legacy: [],
     warnings: [],
@@ -381,9 +394,21 @@ test('the two tabs share one request per batch', async () => {
     scannedAt: new Date().toISOString(),
     truncated: false,
   }
+  const detail = {
+    root: '/tmp/project',
+    workspace: {
+      name: 'feat-demo',
+      dir: '/tmp/project/feat-demo',
+      repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
+      docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
+    },
+    warnings: [],
+    scannedAt: new Date().toISOString(),
+  }
   const calls = []
   globalThis.fetch = async url => {
     calls.push(String(url))
+    if (String(url).includes('/detail=')) return envelope(detail)
     if (String(url).includes('/bindings')) return envelope({ active: undefined, entries: [] })
     if (String(url).includes('/sessions')) return envelope({ sessions: [] })
     if (String(url).includes('/legacy-bindings')) return envelope({ bindings: [], superseded: [] })
@@ -436,7 +461,9 @@ test('the two tabs share one request per batch', async () => {
     await new Promise(resolveNext => setTimeout(resolveNext, 120))
 
     const count = fragment => calls.filter(url => url.includes(fragment)).length
-    assert.equal(count('/workspace/api/workspaces'), 1, 'switching tabs reuses the loaded list')
+    // The lightweight list is what both tabs share; a detail belongs to one card.
+    const listCalls = calls.filter(url => url.includes('/workspace/api/workspaces') && !url.includes('detail='))
+    assert.equal(listCalls.length, 1, 'switching tabs reuses the loaded list')
     assert.equal(count('/settings-api/bindings'), 1, 'bindings are one batch for both tabs')
     assert.equal(count('/settings-api/sessions'), 1, 'sessions are one batch for both tabs')
     assert.equal(count('/settings-api/legacy-bindings'), 1, 'legacy bindings are one batch for both tabs')
@@ -445,5 +472,329 @@ test('the two tabs share one request per batch', async () => {
     console.error = originalError
     sessionRoot.unmount()
     adminRoot.unmount()
+  }
+})
+
+/** Default replies for the batches that ride behind the list. */
+const BACKGROUND_REPLIES = [
+  ['/settings-api/legacy-bindings', { bindings: [], superseded: [] }],
+  ['/settings-api/bindings', { active: undefined, entries: [] }],
+  ['/settings-api/sessions', { sessions: [] }],
+  ['/settings-api/pulls', { tokenConfigured: false, workspaces: [], notes: [], scannedAt: '' }],
+  ['/cleanup-projects', { removed: [] }],
+]
+
+/**
+ * Mount one built panel body against a stubbed Host.
+ *
+ * The panel's data contract has two requests: a lightweight list and a per-card
+ * detail. This helper answers both and records what the panel actually asked
+ * for, which is how the laziness assertions below are made.
+ * @param options - tab mode, list payload, detail payloads, and extra replies.
+ * @returns the container, the recorded calls, and small DOM helpers.
+ */
+async function mountPanel(options) {
+  const { mode = 'session', list, detail = {}, replies = [], eventSource = false, listDelayMs = 0, detailDelayMs = 0 } = options
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'http://localhost:1234/',
+    pretendToBeVisual: true,
+  })
+  const { window } = dom
+  globalThis.window = window
+  globalThis.document = window.document
+  try {
+    Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true })
+  } catch {
+    // Node's own navigator is getter-only and unused by React.
+  }
+  globalThis.HTMLElement = window.HTMLElement
+  globalThis.Node = window.Node
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window)
+  window.HTMLElement.prototype.scrollIntoView = () => {}
+  window.requestAnimationFrame ??= callback => setTimeout(callback, 0)
+
+  const calls = []
+  const routes = [...replies, ...BACKGROUND_REPLIES]
+  globalThis.fetch = async url => {
+    const target = String(url)
+    calls.push(target)
+    const asked = /[?&]detail=([^&]*)/u.exec(target)
+    if (asked !== null) {
+      const name = decodeURIComponent(asked[1])
+      if (detailDelayMs > 0) await new Promise(resolveNext => setTimeout(resolveNext, detailDelayMs))
+      return detail[name] === undefined ? envelope(`no detail for ${name}`, false) : envelope(detail[name])
+    }
+    if (target.includes('/workspace/api/workspaces')) {
+      if (listDelayMs > 0) await new Promise(resolveNext => setTimeout(resolveNext, listDelayMs))
+      return envelope(list)
+    }
+    for (const [fragment, value] of routes) if (target.includes(fragment)) return envelope(value)
+    return envelope({})
+  }
+  const sources = []
+  if (eventSource) {
+    class FakeEventSource {
+      constructor(url) { sources.push(String(url)) }
+      close() {}
+    }
+    window.EventSource = FakeEventSource
+    globalThis.EventSource = FakeEventSource
+  } else {
+    window.EventSource = undefined
+    delete globalThis.EventSource
+  }
+
+  let loaded
+  window.__ModuleLoader__ = { load(definition) { loaded = definition } }
+  const code = await readFile(resolve(root, 'lib', 'client.js'), 'utf8')
+  new Function('window', 'document', code)(window, window.document)
+  const module = loaded.factory(require)
+
+  const registered = new Map()
+  const ctx = {
+    effect(callback) { callback() },
+    slots: {
+      inject(_name, factory) { return factory() },
+      register(spec, component) {
+        registered.set(`${spec.name}:${spec.key ?? spec.id ?? ''}`, component)
+        return () => {}
+      },
+    },
+    sidebarRightTabs: { register() { return () => {} } },
+    sidebarRight: {
+      mounted: { subscribe() { return () => {} }, getSnapshot() { return 'session-x' } },
+    },
+  }
+  module.apply(ctx)
+  const Body = registered.get(mode === 'admin'
+    ? 'sidebar.right.pane.tab:dsh-feature-workbench-admin'
+    : 'conversation.view:dsh-feature-workbench')
+  assert.ok(Body !== undefined, `${mode} body registered`)
+
+  const { createRoot } = await import('react-dom/client')
+  const container = window.document.getElementById('root')
+  const rootReact = createRoot(container)
+  const errors = []
+  const originalError = console.error
+  console.error = (...args) => { errors.push(args.join(' ')) }
+  rootReact.render(React.createElement(Body))
+  return {
+    window,
+    container,
+    calls,
+    sources,
+    errors,
+    /** Everything currently on screen. */
+    text: () => container.textContent ?? '',
+    /** Requests for the lightweight list, never for a card's detail. */
+    listCalls: () => calls.filter(url => url.includes('/workspace/api/workspaces') && !url.includes('detail=')),
+    /** Workspaces whose detail was requested, in request order. */
+    detailCalls: () => calls
+      .map(url => /[?&]detail=([^&]*)/u.exec(url)?.[1])
+      .filter(name => name !== undefined)
+      .map(name => decodeURIComponent(name)),
+    /** One Workspace's card element, found by the name in its header. */
+    sectionOf: name => [...container.querySelectorAll('section')]
+      .find(section => section.querySelector('strong')?.textContent === name),
+    /** Click the first button under `within` whose label contains `label`. */
+    clickButton(label, within = container) {
+      const button = [...within.querySelectorAll('button')].find(node => node.textContent?.includes(label))
+      assert.ok(button !== undefined, `button ${label}`)
+      button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    },
+    settle: (ms = 80) => new Promise(resolveNext => setTimeout(resolveNext, ms)),
+    unmount() {
+      console.error = originalError
+      rootReact.unmount()
+    },
+  }
+}
+
+test('a card is a header until opened, and only open cards ask for detail', async () => {
+  const list = {
+    root: '/tmp/project',
+    workspaces: [
+      { name: 'feat-demo', dir: '/tmp/project/feat-demo', repoCount: 2, branches: ['feat/demo'], owner: 'session-x', sessions: ['session-x'] },
+      { name: 'feat-other', dir: '/tmp/project/feat-other', repoCount: 1, branches: ['feat/other'] },
+    ],
+    legacy: [],
+    warnings: [],
+    boundWorkspace: 'feat-demo',
+    boundRepo: '',
+    sessionLabel: 'dcu-mlu 监控',
+    scannedAt: new Date().toISOString(),
+    truncated: false,
+  }
+  const demoDetail = {
+    root: '/tmp/project',
+    workspace: {
+      name: 'feat-demo',
+      dir: '/tmp/project/feat-demo',
+      repos: [
+        { name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false },
+        { name: 'taichu-api', path: '/tmp/project/feat-demo/taichu-api', branch: 'feat/demo', dirty: false },
+      ],
+      docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
+    },
+    warnings: [],
+    scannedAt: new Date().toISOString(),
+  }
+  const otherDetail = {
+    root: '/tmp/project',
+    workspace: {
+      name: 'feat-other',
+      dir: '/tmp/project/feat-other',
+      repos: [{ name: 'taichu-other', path: '/tmp/project/feat-other/taichu-other', branch: 'feat/other', dirty: false }],
+      docs: [{ path: 'docs/design.md', kind: 'design', label: '设计' }],
+    },
+    warnings: [],
+    scannedAt: new Date().toISOString(),
+  }
+  const panel = await mountPanel({
+    mode: 'admin',
+    list,
+    detail: { 'feat-demo': demoDetail, 'feat-other': otherDetail },
+  })
+  try {
+    await panel.settle(80)
+    // Both headers are painted from the list alone: name, branch, repo count.
+    assert.match(panel.text(), /feat-demo/u)
+    assert.match(panel.text(), /feat-other/u)
+    assert.match(panel.text(), /2 仓库/u)
+    assert.match(panel.text(), /feat\/other/u)
+    // Only the bound Workspace starts open, so it is the only detail request.
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'])
+    const open = panel.sectionOf('feat-demo')
+    assert.match(open.textContent, /taichu-info/u)
+    assert.match(open.textContent, /PRD/u)
+    // A collapsed card renders no detail-dependent row at all.
+    const collapsed = panel.sectionOf('feat-other')
+    assert.doesNotMatch(collapsed.textContent, /taichu-other/u)
+    assert.doesNotMatch(collapsed.textContent, /设计/u)
+
+    panel.clickButton('feat-other', collapsed)
+    await panel.settle(80)
+    assert.deepEqual(panel.detailCalls().sort(), ['feat-demo', 'feat-other'], 'opening a card loads that card')
+    assert.match(panel.sectionOf('feat-other').textContent, /taichu-other/u)
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('the open card shows a loading placeholder while its detail is on the way', async () => {
+  const panel = await mountPanel({
+    mode: 'session',
+    list: {
+      root: '/tmp/project',
+      workspaces: [{ name: 'feat-demo', dir: '/tmp/project/feat-demo', repoCount: 1, branches: ['feat/demo'], owner: 'session-x' }],
+      legacy: [],
+      warnings: [],
+      boundWorkspace: 'feat-demo',
+      boundRepo: '',
+      scannedAt: new Date().toISOString(),
+      truncated: false,
+    },
+    detail: {
+      'feat-demo': {
+        root: '/tmp/project',
+        workspace: {
+          name: 'feat-demo',
+          dir: '/tmp/project/feat-demo',
+          repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
+          docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
+        },
+        warnings: [],
+        scannedAt: new Date().toISOString(),
+      },
+    },
+    detailDelayMs: 80,
+  })
+  try {
+    await panel.settle(25)
+    const card = panel.sectionOf('feat-demo')
+    // The header is already usable from the list, and the body says what it is
+    // waiting for — it never claims "0 仓库" while the detail is in flight.
+    assert.match(card.textContent, /1 仓库/u)
+    assert.match(card.textContent, /正在加载仓库与文档/u)
+    await panel.settle(150)
+    const loaded = panel.sectionOf('feat-demo')
+    assert.doesNotMatch(loaded.textContent, /正在加载仓库与文档/u)
+    assert.match(loaded.textContent, /taichu-info/u)
+    assert.match(loaded.textContent, /1 文档/u, 'the document count joins once detail arrives')
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('opening a tab issues one list request and one event stream before the rest', async () => {
+  const panel = await mountPanel({
+    mode: 'session',
+    list: {
+      root: '/tmp/project',
+      workspaces: [{ name: 'feat-demo', dir: '/tmp/project/feat-demo', repoCount: 1, branches: ['feat/demo'] }],
+      legacy: [],
+      warnings: [],
+      boundWorkspace: 'feat-demo',
+      boundRepo: '',
+      scannedAt: new Date().toISOString(),
+      truncated: false,
+    },
+    detail: {
+      'feat-demo': {
+        root: '/tmp/project',
+        workspace: { name: 'feat-demo', dir: '/tmp/project/feat-demo', repos: [], docs: [] },
+        warnings: [],
+        scannedAt: new Date().toISOString(),
+      },
+    },
+    eventSource: true,
+    // Slow enough to observe the first paint before the background batches start.
+    listDelayMs: 40,
+  })
+  try {
+    await panel.settle(15)
+    // Before the list has even answered, the only request is the list itself and
+    // the panel already holds one live event stream.
+    assert.equal(panel.calls.length, 1, `opening a tab: ${panel.calls.join(', ')}`)
+    assert.match(panel.calls[0], /\/workspace\/api\/workspaces\?/u)
+    assert.equal(panel.sources.length, 1, 'one SSE stream')
+
+    await panel.settle(150)
+    assert.equal(panel.listCalls().length, 1, 'the list is fetched once')
+    // The PR column and ownership batches ride behind the list, never before it.
+    assert.ok(panel.calls.some(url => url.includes('/settings-api/pulls')), 'PR column loads after the list')
+    assert.equal(panel.sources.length, 1, 'still one SSE stream')
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('a project with no Workspace shows an explicit empty state', async () => {
+  const empty = {
+    root: '/tmp/project',
+    workspaces: [],
+    legacy: [],
+    warnings: [],
+    boundWorkspace: '',
+    boundRepo: '',
+    scannedAt: new Date().toISOString(),
+    truncated: false,
+  }
+  const admin = await mountPanel({ mode: 'admin', list: empty })
+  try {
+    await admin.settle(60)
+    assert.doesNotMatch(admin.text(), /正在扫描项目/u, 'the empty state replaces the spinner')
+    assert.match(admin.text(), /还没有 Workspace/u)
+  } finally {
+    admin.unmount()
+  }
+
+  const session = await mountPanel({ mode: 'session', list: empty })
+  try {
+    await session.settle(60)
+    assert.doesNotMatch(session.text(), /正在扫描项目/u)
+    assert.match(session.text(), /没有绑定 Workspace/u)
+  } finally {
+    session.unmount()
   }
 })

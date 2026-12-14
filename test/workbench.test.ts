@@ -804,12 +804,29 @@ describe('panel data', () => {
       { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1' } as IncomingMessage,
       res,
     )
-    const snapshot = JSON.parse(body) as { ok: boolean; value: { workspaces: Array<{ name: string; repos: unknown[]; docs: Array<{ path: string }> }> } }
+    const snapshot = JSON.parse(body) as {
+      ok: boolean
+      value: { workspaces: Array<{ name: string; repoCount: number; branches: string[] }> }
+    }
     assert.equal(snapshot.ok, true)
     assert.equal(snapshot.value.workspaces.length, 1)
     assert.equal(snapshot.value.workspaces[0].name, 'feat-dcu-mlu')
-    assert.equal(snapshot.value.workspaces[0].repos.length, 1)
-    assert.equal(snapshot.value.workspaces[0].docs.some(doc => doc.path === 'docs/prd.md'), true)
+    // The list carries a card header only; the repository table is a detail read.
+    assert.equal(snapshot.value.workspaces[0].repoCount, 1)
+    assert.deepEqual(snapshot.value.workspaces[0].branches, ['feat/dcu-mlu'])
+
+    body = ''
+    await route.handler(
+      { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1&detail=feat-dcu-mlu' } as IncomingMessage,
+      res,
+    )
+    const detail = JSON.parse(body) as {
+      ok: boolean
+      value: { workspace: { repos: unknown[]; docs: Array<{ path: string }> } }
+    }
+    assert.equal(detail.ok, true)
+    assert.equal(detail.value.workspace.repos.length, 1)
+    assert.equal(detail.value.workspace.docs.some(doc => doc.path === 'docs/prd.md'), true)
 
     body = ''
     await route.handler(
@@ -938,11 +955,12 @@ describe('panel read path', () => {
       assert.equal((await stat(ledgerFile())).ino, info.ino, 'no atomic rewrite happened')
       assert.deepEqual(changes, [])
 
-      // One request's cost is readable per subcommand, which every later slice
-      // asserts against.
+      // A repeat open is the cheap case: the two tabs share one lightweight scan,
+      // so switching between them costs no Git calls and neither ever runs
+      // `git status` — that belongs to the detail query.
       const stats = gitCallStats()
-      assert.ok(stats.total > 0)
-      assert.ok((stats.byCommand['status'] ?? 0) > 0, 'the list still reads status before the lazy split')
+      assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+      assert.equal(stats.total, 0, `a warm list open costs no Git calls: ${JSON.stringify(stats.byCommand)}`)
       assert.equal(
         Object.values(stats.byCommand).reduce((sum, count) => sum + count, 0),
         stats.total,
@@ -991,6 +1009,99 @@ describe('panel read path', () => {
     const debug = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&debug=1')
     assert.equal(debug.ok, true)
     assert.equal(typeof debug.value.titleDebug, 'object', 'the probe is available when asked for')
+  })
+})
+
+describe('panel list and detail', () => {
+  test('the list is a lightweight summary: no repository table, no documents, no git status', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', {
+      workspace: 'feat-one',
+      repos: [{ name: 'taichu-info' }, { name: 'taichu-api' }],
+    }, root)
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'prd',
+      title: 'PRD',
+      content: '## 背景',
+      mode: 'overwrite',
+    }, root)
+    // A dirty worktree must stay invisible to the list: status is a detail concern,
+    // and reading it is what made opening the panel wait for every repository.
+    await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
+    built.addSession('session-worker', join(root, 'feat-one'))
+    const route = panelRouteOf(built)
+
+    for (const legacy of ['0', '1']) {
+      resetGitCallStats()
+      const body = await panelEnvelope(route, `/workspace/api/workspaces?sessionId=s1&legacy=${legacy}`)
+      assert.equal(body.ok, true, body.error ?? '')
+      const row = body.value.workspaces.find((workspace: { name: string }) => workspace.name === 'feat-one')
+      assert.equal(row.name, 'feat-one')
+      assert.equal(row.dir, await canonicalPath(join(root, 'feat-one')))
+      // Name, branch, repository count, binding, and Session attribution: the
+      // fields a card header can paint without any detail request.
+      assert.equal(row.repoCount, 2)
+      assert.deepEqual(row.branches, ['feat/one'])
+      assert.equal(row.owner, 'session-worker')
+      assert.deepEqual(row.sessions, ['session-worker'])
+      // Nothing that belongs to a detail response may ride along.
+      assert.equal('repos' in row, false, 'no repository table in the list')
+      assert.equal('docs' in row, false, 'no document list in the list')
+      assert.equal('references' in row, false, 'no reference repositories in the list')
+      assert.equal('dirty' in row, false, 'no dirty flag in the list')
+      assert.equal('release' in row, false, 'no integration/release state in the list')
+      assert.equal('integrationBranch' in row, false, 'no integration branch in the list')
+
+      const stats = gitCallStats()
+      assert.equal(stats.byCommand['status'] ?? 0, 0, `legacy=${legacy}: the list path must not run git status`)
+      assert.ok(stats.total <= 20, `list git calls: ${stats.total} (${JSON.stringify(stats.byCommand)})`)
+    }
+  })
+
+  test('the detail request describes one workspace, with its repositories, documents and dirty state', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', {
+      workspace: 'feat-one',
+      repos: [{ name: 'taichu-info' }, { name: 'taichu-api' }],
+    }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-two', repos: [] }, root)
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'prd',
+      title: 'PRD',
+      content: '## 背景',
+      mode: 'overwrite',
+    }, root)
+    await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&detail=feat-one')
+    assert.equal(body.ok, true, body.error ?? '')
+    const workspace = body.value.workspace
+    assert.equal(workspace.name, 'feat-one')
+    assert.deepEqual(
+      workspace.repos.map((repo: { name: string }) => repo.name).sort(),
+      ['taichu-api', 'taichu-info'],
+    )
+    assert.equal(workspace.repos.find((repo: { name: string }) => repo.name === 'taichu-info').dirty, true)
+    assert.equal(workspace.repos.find((repo: { name: string }) => repo.name === 'taichu-api').dirty, false)
+    assert.equal(workspace.docs.some((doc: { path: string }) => doc.path === 'docs/prd.md'), true)
+    // The detail is where Git state belongs, so this is the one path that reads it.
+    assert.ok((gitCallStats().byCommand['status'] ?? 0) >= 1, 'the detail request is what runs git status')
+    // One workspace per detail request: no other card's data rides along.
+    assert.equal('workspaces' in body.value, false)
+
+    const missing = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&detail=nope')
+    assert.equal(missing.ok, false)
+    assert.match(missing.error ?? '', /nope/u)
   })
 })
 
@@ -3368,7 +3479,19 @@ describe('session workspace', () => {
     assert.equal(snapshot.value.sessionLabel, '会话标题：dcu-mlu 监控')
     assert.equal(snapshot.value.sessionTitles?.['session-under-test'], '会话标题：dcu-mlu 监控')
     assert.deepEqual(snapshot.value.workspaces[0]?.sessions, ['session-under-test'])
-    assert.deepEqual(snapshot.value.workspaces[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
+
+    // Per-repository Session attribution lives in the detail, not the list.
+    const detailResponse = fakeResponse()
+    await route.handler(
+      { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1&detail=feat-demo' } as IncomingMessage,
+      detailResponse.res,
+    )
+    const detail = JSON.parse(detailResponse.read()) as {
+      ok: boolean
+      value: { workspace: { repos: Array<{ name: string, sessions?: string[] }> } }
+    }
+    assert.equal(detail.ok, true)
+    assert.deepEqual(detail.value.workspace.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
 
     const scoped = await call(built, 'workspace_list', { scope: 'session' }, root)
     assert.deepEqual(scoped.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-demo'])

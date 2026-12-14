@@ -11,7 +11,18 @@ import type { WorkbenchSettings } from './config.js'
 import { canonicalPath, currentBranch, defaultBranch, git, isDirty, isDirectory, pathExists, repositoryRoot, worktreeEntries } from './git.js'
 import { requireWorkspaceName } from './layout.js'
 import type { DocKind } from './layout.js'
-import type { LocalRepository, PanelDoc, PanelDocKind, PanelDocument, PanelWorkspace, PanelRepo, PanelSnapshot } from './panel-types.js'
+import type {
+  LocalRepository,
+  PanelDoc,
+  PanelDocKind,
+  PanelDocument,
+  PanelLegacy,
+  PanelRepo,
+  PanelSnapshot,
+  PanelWorkspace,
+  PanelWorkspaceDetail,
+  PanelWorkspaceSummary,
+} from './panel-types.js'
 import { scanProject } from './workspaces.js'
 import { mapLimit } from './async.js'
 import { isWorkspaceDirectory } from './docs.js'
@@ -26,10 +37,25 @@ const CACHE_TTL_MS = 30_000
 /** Stale window served immediately while a refresh runs behind the request. */
 const STALE_TTL_MS = 10 * 60_000
 
-/** One cached snapshot and the time it was produced. */
+/**
+ * One full project scan: the detail view's input.
+ *
+ * A full scan reads every repository's Git state, so it is never the list
+ * response; `scanPanelList` builds the lightweight one instead.
+ */
+export interface PanelFullScan {
+  root: string
+  workspaces: PanelWorkspace[]
+  legacy: PanelLegacy[]
+  warnings: string[]
+  scannedAt: string
+  truncated: boolean
+}
+
+/** One cached full scan and the time it was produced. */
 interface CacheEntry {
   at: number
-  value: PanelSnapshot
+  value: PanelFullScan
 }
 
 const cache = new Map<string, CacheEntry>()
@@ -51,13 +77,25 @@ const scanInflight = new Map<string, Promise<Awaited<ReturnType<typeof scanProje
 export async function scanProjectCached(
   root: string,
   settings: WorkbenchSettings,
-  options: { includeStatus?: boolean, includeLegacy?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+  options: { includeStatus?: boolean, includeLegacy?: boolean, lightweight?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
 ): Promise<Awaited<ReturnType<typeof scanProject>>> {
   const status = options.includeStatus === true ? 1 : 0
   const legacy = options.includeLegacy === false ? 0 : 1
-  const key = `${root}|${status}|${legacy}`
-  // A scan that already read the extra slices can serve a narrower request.
-  const supersets = [`${root}|1|${legacy}`, ...(legacy === 1 ? [`${root}|${status}|1`] : [])]
+  const light = options.lightweight === true ? 1 : 0
+  const key = `${root}|${status}|${legacy}|${light}`
+  // A scan that already read a superset of the slices can serve a narrower
+  // request: a status read covers a status-less one, a legacy walk covers a list
+  // that skips it, and a full scan covers a lightweight one.
+  const supersets: string[] = []
+  for (const scannedStatus of [0, 1]) {
+    for (const scannedLegacy of [0, 1]) {
+      for (const scannedLight of [0, 1]) {
+        if (scannedStatus < status || scannedLegacy < legacy || scannedLight > light) continue
+        if (scannedStatus === status && scannedLegacy === legacy && scannedLight === light) continue
+        supersets.push(`${root}|${scannedStatus}|${scannedLegacy}|${scannedLight}`)
+      }
+    }
+  }
   let cached = scanCache.get(key)
   if (cached === undefined && options.refresh !== true) {
     for (const candidate of supersets) {
@@ -74,6 +112,7 @@ export async function scanProjectCached(
   const run = scanProject(root, settings, {
     includeStatus: options.includeStatus === true,
     includeLegacy: options.includeLegacy !== false,
+    lightweight: options.lightweight === true,
     signal: options.signal,
   }).then((value) => {
     scanCache.set(key, { at: Date.now(), value })
@@ -121,7 +160,11 @@ export function classifyDoc(settings: WorkbenchSettings, relativePath: string): 
 }
 
 /**
- * Ask Git for one snapshot of a project root.
+ * Ask Git for one full snapshot of a project root.
+ *
+ * This is the detail view: every Workspace with its repository table, documents,
+ * uncommitted state, and integration state. The panel's first paint uses the
+ * lightweight list instead.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
  * @param refresh - whether to bypass the short-lived cache.
@@ -134,7 +177,7 @@ export async function scanPanel(
   refresh = false,
   signal?: AbortSignal,
   options: { includeLegacy?: boolean } = {},
-): Promise<PanelSnapshot> {
+): Promise<PanelFullScan> {
   const includeLegacy = options.includeLegacy !== false
   const cacheKey = `${root}|${includeLegacy ? 1 : 0}`
   const cached = cache.get(cacheKey)
@@ -164,7 +207,50 @@ export async function scanPanel(
       ...(workspace.references === undefined ? {} : { references: workspace.references }),
     }
   })
-  const value: PanelSnapshot = {
+  const value: PanelFullScan = {
+    root,
+    workspaces,
+    legacy: scan.legacy,
+    warnings: scan.warnings,
+    scannedAt: new Date().toISOString(),
+    truncated: scan.warnings.some(warning => warning.includes('truncated')),
+  }
+  cache.set(cacheKey, { at: Date.now(), value })
+  return value
+}
+
+/**
+ * Read the lightweight list the panel paints before anything else.
+ *
+ * Every item is a card header: name, directory, repository count, branches, and
+ * who works there. No documents, no repository table, no `git status`, so the
+ * response does not grow with the amount of uncommitted work in the project.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param options - legacy walk, cache bypass, and cancellation.
+ * @returns the list response served to the panel.
+ */
+export async function scanPanelList(
+  root: string,
+  settings: WorkbenchSettings,
+  options: { includeLegacy?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+): Promise<PanelSnapshot> {
+  const scan = await scanProjectCached(root, settings, {
+    includeStatus: false,
+    includeLegacy: options.includeLegacy !== false,
+    lightweight: true,
+    ...(options.refresh === true ? { refresh: true } : {}),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+  const workspaces: PanelWorkspaceSummary[] = scan.workspaces.map(workspace => ({
+    name: workspace.name,
+    dir: workspace.dir,
+    repoCount: workspace.repos.length,
+    // Several worktrees of one feature usually share a branch; a header needs the
+    // distinct set, not one entry per repository.
+    branches: [...new Set(workspace.repos.map(repo => repo.branch).filter(branch => branch !== ''))],
+  }))
+  return {
     root,
     workspaces,
     legacy: scan.legacy,
@@ -174,8 +260,38 @@ export async function scanPanel(
     scannedAt: new Date().toISOString(),
     truncated: scan.warnings.some(warning => warning.includes('truncated')),
   }
-  cache.set(cacheKey, { at: Date.now(), value })
-  return value
+}
+
+/**
+ * Read one Workspace's detail.
+ *
+ * TEMP(03): ticket 03 owns the detail contract, `GET /workspace/api/workspaces/<slot>`.
+ * Until it lands, the list route answers `?detail=<slot>` and this reuses the
+ * full project scan, filtering to the one Workspace the card asked about. The
+ * scan is still project-wide, so this is a bridge for the lazy client path, not
+ * the permanent detail query — replace it wholesale in 03.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param slot - Workspace directory name.
+ * @param options - cache bypass and cancellation.
+ * @returns the detail payload for that Workspace.
+ * @throws when the project has no Workspace with that name.
+ */
+export async function scanPanelDetail(
+  root: string,
+  settings: WorkbenchSettings,
+  slot: string,
+  options: { refresh?: boolean, signal?: AbortSignal } = {},
+): Promise<PanelWorkspaceDetail> {
+  const snapshot = await scanPanel(root, settings, options.refresh === true, options.signal, { includeLegacy: false })
+  const workspace = snapshot.workspaces.find(candidate => candidate.name === slot)
+  if (workspace === undefined) throw new Error(`没有名为 ${slot} 的 Workspace`)
+  return {
+    root,
+    workspace,
+    warnings: snapshot.warnings,
+    scannedAt: snapshot.scannedAt,
+  }
 }
 
 /**

@@ -555,6 +555,14 @@ export interface ScanOptions {
   includeStatus?: boolean
   /** Whether to look for legacy worktrees parked in the project root (default true). */
   includeLegacy?: boolean
+  /**
+   * Read only what a card header needs: repository names and branches.
+   *
+   * A lightweight scan skips documents, reference repositories, and release
+   * state, and never runs `git status`. The panel list uses it so opening a tab
+   * does not wait for the whole project.
+   */
+  lightweight?: boolean
   signal?: AbortSignal
 }
 
@@ -574,7 +582,8 @@ export interface ScanResult {
  * directly in the root instead of inside a workspace directory.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param options - cancellation, timeout, and whether to include dirty state.
+ * @param options - cancellation, timeout, whether to include dirty state, and
+ *   whether to stop at the lightweight card-header fields.
  * @returns workspaces, legacy worktrees, and warnings.
  */
 export async function scanProject(
@@ -604,6 +613,17 @@ export async function scanProject(
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a workspace.
     if (!(await isWorkspaceDirectory(dir))) return undefined
+    if (options.lightweight === true) {
+      // Repository names and branches only: docs, references, and release state
+      // each cost I/O or Git calls and belong to a detail request.
+      const repos = await describeWorkspaceRepos(dir, settings, { ...describe, includeStatus: false })
+      return {
+        name,
+        dir,
+        repos: repos.map(repo => ({ name: repo.name, repository: repo.repository, path: repo.path, branch: repo.branch })),
+        docs: [],
+      }
+    }
     const [repos, docs, references, manifest] = await Promise.all([
       describeWorkspaceRepos(dir, settings, describe),
       listDocs(dir, settings),
