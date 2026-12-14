@@ -8,6 +8,7 @@
 
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
+import { ensureAgentsMd, writeFileIfMissing } from './agents-md.js'
 import type { WorkbenchSettings } from './config.js'
 import { canonicalPath, checkoutState, pathExists, worktreeEntries } from './git.js'
 import type { WorktreeEntry } from './git.js'
@@ -186,19 +187,6 @@ ${docLines}
 }
 
 /**
- * Write a file only when it is missing.
- * @param target - absolute path.
- * @param content - file content.
- * @returns whether the file was created.
- */
-async function writeIfMissing(target: string, content: string): Promise<boolean> {
-  if (await pathExists(target)) return false
-  await mkdir(dirname(target), { recursive: true })
-  await writeFile(target, content, 'utf8')
-  return true
-}
-
-/**
  * Scaffold the docs tree of a workspace without touching existing files.
  * @param workspaceDir - workspace directory.
  * @param settings - normalized plugin settings.
@@ -214,8 +202,11 @@ export async function ensureDocsTree(
   await mkdir(join(docsDir, 'pr'), { recursive: true })
   await mkdir(join(docsDir, 'bugs'), { recursive: true })
   await mkdir(join(docsDir, 'notes'), { recursive: true })
-  await writeIfMissing(join(docsDir, 'README.md'), DOCS_GUIDE)
-  await writeIfMissing(join(docsDir, 'prd.md'), prdTemplate(workspace))
+  await writeFileIfMissing(join(docsDir, 'README.md'), DOCS_GUIDE)
+  await writeFileIfMissing(join(docsDir, 'prd.md'), prdTemplate(workspace))
+  // The workspace entry file lives at the root, not in the docs directory: this
+  // is the file DSH injects into a Session opened at the workspace root.
+  await ensureAgentsMd(workspaceDir, settings, workspace)
   return listDocs(workspaceDir, settings)
 }
 
