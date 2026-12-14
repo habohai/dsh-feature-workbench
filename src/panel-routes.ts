@@ -14,7 +14,7 @@ import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanelDetail, scanPanelList } from './panel-data.js'
 import { scanLegacyWorktrees } from './legacy-scan.js'
 import type { PanelWorkspace, PanelWorkspaceSummary } from './panel-types.js'
-import { createPerfTimer } from './perf.js'
+import { createPerfTimer, noteStages, recordRequest, takeStages } from './perf.js'
 import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
 import { readSessionProjections } from './session-state.js'
@@ -531,7 +531,36 @@ async function readOwnership(
   return { sessionCwds, bindings, projectsByPath, bound }
 }
 
+/**
+ * Answer one panel request, recording its cost.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param req - incoming request.
+ * @param res - response to write.
+ * @returns whether this route owned the request.
+ */
 export async function handlePanelRequest(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const started = performance.now()
+  const url = (req.url ?? '/').split('?')[0]
+  const before = gitCallStats().total
+  try {
+    return await handlePanelRequestInner(ctx, settings, req, res)
+  } finally {
+    const stages = takeStages()
+    await recordRequest('panel', performance.now() - started, {
+      url,
+      git: gitCallStats().total - before,
+      ...(stages === undefined ? {} : { stages }),
+    })
+  }
+}
+
+async function handlePanelRequestInner(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
   req: IncomingMessage,
@@ -555,7 +584,10 @@ export async function handlePanelRequest(
   try {
     // One timer per request. It stays disabled unless the caller asks for
     // timings, in which case each stage is reported back inside the response.
-    const timer = createPerfTimer(url.searchParams.get('perf') === '1')
+    const wantsPerf = url.searchParams.get('perf') === '1'
+    // Stages are always measured so the perf file can answer "why was that
+    // slow" without a browser; the payload still only ships when asked.
+    const timer = createPerfTimer(true)
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
     if (pathname === `${PANEL_API_PATH}/events`) {
@@ -650,7 +682,9 @@ export async function handlePanelRequest(
         scannedAt: detail.scannedAt,
         pluginVersion: await pluginVersion(),
       }
-      if (timer.enabled) value.perf = timer.report({ ok: true, value })
+      const report = timer.report({ ok: true, value })
+      noteStages(report.stagesMs)
+      if (wantsPerf) value.perf = report
       writeJson(res, { ok: true, value })
       return true
     }
@@ -746,7 +780,9 @@ export async function handlePanelRequest(
         boundWorkspace: ownership.bound?.workspace ?? '',
         boundRepo: ownership.bound?.repo ?? '',
       }
-      if (timer.enabled) value.perf = timer.report({ ok: true, value })
+      const report = timer.report({ ok: true, value })
+      noteStages(report.stagesMs)
+      if (wantsPerf) value.perf = report
       writeJson(res, { ok: true, value })
       return true
     }

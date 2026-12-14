@@ -25,6 +25,7 @@ import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
 import { canonicalPath, git, gitCallStats, isDirectory, repositoryRoot } from './git.js'
+import { recordRequest } from './perf.js'
 import { branchForFeature, requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
 import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'
@@ -631,7 +632,36 @@ async function claimDirectory(
   await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
 }
 
+/**
+ * Answer one settings request, recording its cost.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param options - route options such as the credential store.
+ * @param req - incoming request.
+ * @param res - response to write.
+ * @returns whether this route owned the request.
+ */
 export async function handleSettingsRequest(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  options: SettingsRouteOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const started = performance.now()
+  const url = (req.url ?? '/').split('?')[0]
+  const before = gitCallStats().total
+  try {
+    return await handleSettingsRequestInner(ctx, settings, options, req, res)
+  } finally {
+    await recordRequest('settings', performance.now() - started, {
+      url,
+      git: gitCallStats().total - before,
+    })
+  }
+}
+
+async function handleSettingsRequestInner(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
   options: SettingsRouteOptions,

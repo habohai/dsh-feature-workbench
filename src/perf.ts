@@ -10,6 +10,16 @@
  * clock reads and no extra serialization, and the answer never depends on them.
  */
 
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pluginHomeDir } from './plugin-home.js'
+
+/** Keep this many lines; the file is a debugging aid, not a history. */
+const MAX_LINES = 200
+
+/** Size at which the file is rewritten; about 240 rows. */
+const MAX_BYTES = 32 * 1024
+
 /** One measured stage of a panel request. */
 export type PerfStage = 'scan' | 'titles' | 'projection' | 'serialize'
 
@@ -79,4 +89,80 @@ export function createPerfTimer(enabled: boolean): PerfTimer {
       return { totalMs: elapsed(started), stagesMs: { ...stagesMs } }
     },
   }
+}
+
+/**
+ * Append one request's timing to the plugin's own perf file.
+ *
+ * A first paint that waits is the hardest kind of bug to see from the outside:
+ * the surface looks idle while one stage holds the event loop. Every request
+ * therefore leaves one line behind, so "why was that slow" is a file read
+ * instead of a guessing round.
+ *
+ * Never throws: a request must not fail because its measurement did.
+ * @param what - which surface was measured, such as `panel` or `settings`.
+ * @param ms - wall time in milliseconds.
+ * @param detail - optional url, Git call count, and stage split.
+ */
+export async function recordRequest(
+  what: string,
+  ms: number,
+  detail: { url?: string, git?: number, stages?: Record<PerfStage, number> } = {},
+): Promise<void> {
+  try {
+    const dir = pluginHomeDir()
+    await mkdir(dir, { recursive: true })
+    const entry = {
+      at: new Date().toISOString(),
+      what,
+      ms: Math.round(ms),
+      ...(detail.url === undefined ? {} : { url: detail.url }),
+      ...(detail.git === undefined ? {} : { git: detail.git }),
+      ...(detail.stages === undefined ? {} : { stages: detail.stages }),
+    }
+    const target = perfFile()
+    await appendFile(target, `${JSON.stringify(entry)}\n`, 'utf8')
+    // Counting lines means reading the file, so the trim is decided from its
+    // size: one stat is cheap, and a timing recorder must stay cheaper than the
+    // thing it measures.
+    const { size } = await stat(target)
+    if (size <= MAX_BYTES) return
+    const body = await readFile(target, 'utf8')
+    const lines = body.split('\n').filter(line => line !== '')
+    if (lines.length > MAX_LINES) {
+      await writeFile(target, `${lines.slice(-MAX_LINES).join('\n')}\n`, 'utf8')
+    }
+  } catch {
+    // Measurement is optional; the request is not.
+  }
+}
+
+/** Stage split of the request currently being answered. */
+let pendingStages: Record<PerfStage, number> | undefined
+
+/**
+ * Hold one request's stage split for the wrapper to record.
+ *
+ * Concurrent requests can overwrite each other here. This is a debugging file,
+ * so the occasional crossed row is a fair trade for not threading a recorder
+ * through every route; the wall time and url on each line stay correct.
+ * @param stages - the stage split just produced.
+ */
+export function noteStages(stages: Record<PerfStage, number>): void {
+  pendingStages = stages
+}
+
+/**
+ * Take the stage split held for the request being finished.
+ * @returns the split, or undefined when the route measured none.
+ */
+export function takeStages(): Record<PerfStage, number> | undefined {
+  const stages = pendingStages
+  pendingStages = undefined
+  return stages
+}
+
+/** Absolute path of the timing file inside the plugin's own directory. */
+export function perfFile(): string {
+  return join(pluginHomeDir(), 'perf.jsonl')
 }

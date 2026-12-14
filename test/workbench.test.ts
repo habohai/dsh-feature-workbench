@@ -36,6 +36,7 @@ import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import { listDocs } from '../src/docs.js'
 import { pluginHomeDir } from '../src/plugin-home.js'
+import { perfFile } from '../src/perf.js'
 import { legacyScanFile } from '../src/legacy-scan.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
@@ -2288,6 +2289,64 @@ describe('stale projection ownership', () => {
     await handlePanelRequest(built.ctx, normalizeConfig({ root }), req as never, res as never)
     const value = (JSON.parse(body) as { value: { workspaces: Array<{ name: string, owner?: string }> } }).value
     assert.equal(value.workspaces.find(row => row.name === 'faq-token')?.owner, undefined)
+  })
+})
+
+describe('request timings', () => {
+  test('a panel request leaves one timing line behind', async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-timed', repos: [{ name: 'taichu-info' }] }, root)
+    built.addSession('session-timed', join(root, 'feat-timed'))
+    await rm(perfFile(), { force: true })
+    const res = fakeResponse()
+    const route = built.routes.find(candidate => candidate.path === '/workspace/api')
+    assert.ok(route !== undefined)
+    await route.handler(
+      { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-timed' } as IncomingMessage,
+      res.res,
+    )
+    const lines = (await readFile(perfFile(), 'utf8')).split('\n').filter(line => line !== '')
+    const entry = JSON.parse(lines[lines.length - 1]!) as {
+      what: string
+      ms: number
+      url: string
+      git: number
+      stages?: Record<string, number>
+    }
+    assert.equal(entry.what, 'panel')
+    assert.equal(entry.url, '/workspace/api/workspaces')
+    assert.ok(entry.ms >= 0, 'a timing must carry a duration')
+    assert.ok(entry.git >= 1, 'a list reads Git for its bound Workspace')
+    // The stage split is what makes the line useful without a browser.
+    assert.ok(entry.stages !== undefined && entry.stages.scan >= 0)
+  })
+
+  test('the timing file keeps only recent requests', async () => {
+    // Shaped like a real row: url, Git count, and a stage split.
+    const filler = Array.from({ length: 300 }, (_, index) => JSON.stringify({
+      at: new Date().toISOString(),
+      what: 'panel',
+      ms: index,
+      url: '/workspace/api/workspaces',
+      git: index % 5,
+      stages: { scan: index, titles: index, projection: index, serialize: 0 },
+    })).join('\n')
+    await mkdir(pluginHomeDir(), { recursive: true })
+    await writeFile(perfFile(), `${filler}\n`, 'utf8')
+    const root = await tempProject()
+    const built = install(root, {})
+    const route = built.routes.find(candidate => candidate.path === '/workspace/api')
+    assert.ok(route !== undefined)
+    await route.handler(
+      { method: 'GET', url: '/workspace/api/workspaces' } as IncomingMessage,
+      fakeResponse().res,
+    )
+    const lines = (await readFile(perfFile(), 'utf8')).split('\n').filter(line => line !== '')
+    // The file is rewritten once it passes its size budget, so a visit always
+    // brings it back near the cap.
+    assert.ok(lines.length <= 240, `the file kept ${lines.length} lines`)
   })
 })
 
