@@ -17,6 +17,7 @@ import type {
   SettingsSnapshot,
   WorkbenchConfigValues,
 } from '../panel-types.js'
+import { createReadCache } from '../read-cache.js'
 
 /** Route prefix of the read-only panel data. */
 const BASE = '/workspace/api'
@@ -24,12 +25,16 @@ const BASE = '/workspace/api'
 /** Route prefix of the routes that need configuration and credentials. */
 const SETTINGS_BASE = '/workspace/settings-api'
 
-/** How long a batch read stays shared between the two mounted panel tabs. */
-const SHARED_READ_TTL_MS = 30_000
+/**
+ * How long a batch or a detail stays fresh.
+ *
+ * The Host caches a scan for the same window, so asking sooner would only return
+ * the same value; a visible tab catches up once the window passes.
+ */
+const READ_TTL_MS = 30_000
 
-/** One response kept for the other tab; the key is the request URL. */
-const sharedReads = new Map<string, { at: number; value: unknown }>()
-const sharedInflight = new Map<string, Promise<unknown>>()
+/** Batch reads shared by every mounted panel surface, keyed by request URL. */
+const sharedReads = createReadCache<unknown>(READ_TTL_MS)
 
 /**
  * Serve one batch read from a cache shared by every mounted panel surface.
@@ -42,35 +47,14 @@ const sharedInflight = new Map<string, Promise<unknown>>()
  * @returns the response, possibly an earlier one issued by the other tab.
  */
 function sharedGet<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const cached = sharedReads.get(key)
-  if (cached !== undefined && Date.now() - cached.at < SHARED_READ_TTL_MS) return Promise.resolve(cached.value as T)
-  const pending = sharedInflight.get(key)
-  if (pending !== undefined) return pending as Promise<T>
-  const task = run().then((value) => {
-    sharedReads.set(key, { at: Date.now(), value })
-    return value
-  }).finally(() => {
-    sharedInflight.delete(key)
-  })
-  sharedInflight.set(key, task)
-  return task
+  return sharedReads.load(key, run) as Promise<T>
 }
 
 /** One list response kept for the other tab. */
-interface FeatureRead {
-  at: number
-  value: PanelSnapshot
-}
-
-const featureReads = new Map<string, FeatureRead>()
-const featureInflight = new Map<string, Promise<PanelSnapshot>>()
-
-/** How long one Workspace's detail stays fresh for a remount. */
-const DETAIL_TTL_MS = 30_000
+const featureReads = createReadCache<PanelSnapshot>(READ_TTL_MS)
 
 /** Details the panel already fetched, keyed by Session and Workspace. */
-const detailReads = new Map<string, { at: number; value: PanelWorkspaceDetail }>()
-const detailInflight = new Map<string, Promise<PanelWorkspaceDetail>>()
+const detailReads = createReadCache<PanelWorkspaceDetail>(READ_TTL_MS)
 
 /** Self-heal runs already triggered per Session, so two tabs do not repeat one. */
 const cleanupRuns = new Map<string, Promise<{ removed: string[] }>>()
@@ -84,12 +68,10 @@ const cleanupRuns = new Map<string, Promise<{ removed: string[] }>>()
 export function invalidateSharedReads(): void {
   sharedReads.clear()
   featureReads.clear()
-  featureInflight.clear()
   // A Workspace's repository table and documents change as often as the list:
   // dropping the list but keeping a detail would show a card that disagrees with
   // the header above it.
   detailReads.clear()
-  detailInflight.clear()
 }
 
 /**
@@ -126,23 +108,14 @@ export function fetchFeatures(
   refresh: boolean,
 ): Promise<PanelSnapshot> {
   const key = sessionId ?? ''
-  if (!refresh) {
-    const cached = featureReads.get(key)
-    if (cached !== undefined && Date.now() - cached.at < SHARED_READ_TTL_MS) return Promise.resolve(cached.value)
-    const pending = featureInflight.get(key)
-    if (pending !== undefined) return pending
-  }
-  const request = callRoute<PanelSnapshot>('workspaces', {
-    sessionId,
-    refresh: refresh ? '1' : undefined,
-  }).then((value) => {
-    featureReads.set(key, { at: Date.now(), value })
-    return value
-  }).finally(() => {
-    if (featureInflight.get(key) === request) featureInflight.delete(key)
-  })
-  featureInflight.set(key, request)
-  return request
+  return featureReads.load(
+    key,
+    () => callRoute<PanelSnapshot>('workspaces', {
+      sessionId,
+      refresh: refresh ? '1' : undefined,
+    }),
+    { refresh },
+  )
 }
 
 /**
@@ -173,23 +146,14 @@ export function fetchWorkspaceDetail(
   refresh = false,
 ): Promise<PanelWorkspaceDetail> {
   const key = `${sessionId ?? ''}|${workspace}`
-  if (!refresh) {
-    const cached = detailReads.get(key)
-    if (cached !== undefined && Date.now() - cached.at < DETAIL_TTL_MS) return Promise.resolve(cached.value)
-    const pending = detailInflight.get(key)
-    if (pending !== undefined) return pending
-  }
-  const request = callRoute<PanelWorkspaceDetail>(`workspaces/${encodeURIComponent(workspace)}`, {
-    sessionId,
-    refresh: refresh ? '1' : undefined,
-  }).then((value) => {
-    detailReads.set(key, { at: Date.now(), value })
-    return value
-  }).finally(() => {
-    if (detailInflight.get(key) === request) detailInflight.delete(key)
-  })
-  detailInflight.set(key, request)
-  return request
+  return detailReads.load(
+    key,
+    () => callRoute<PanelWorkspaceDetail>(`workspaces/${encodeURIComponent(workspace)}`, {
+      sessionId,
+      refresh: refresh ? '1' : undefined,
+    }),
+    { refresh },
+  )
 }
 
 /**

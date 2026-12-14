@@ -46,6 +46,35 @@ export interface SessionMeta {
   supersededBy?: string
 }
 
+/**
+ * Tombstone left behind when a Workspace loses its owner.
+ *
+ * The entry stays in the ledger owned by nobody: a Session's stored header still
+ * names the directory, and the panel rebuilds ownership from those projections,
+ * so a deleted binding came straight back on the next load. Explicit releases
+ * and the read-path reconciliation both use this constructor, so the two cannot
+ * disagree about what a released Workspace looks like.
+ * @param previous - binding being released, when the ledger had one.
+ * @param now - ISO timestamp of the release.
+ * @returns the released binding.
+ */
+export function releasedBinding(
+  previous: WorkspaceBinding | undefined,
+  now = new Date().toISOString(),
+): WorkspaceBinding {
+  const releasedFrom = previous === undefined
+    ? undefined
+    : previous.owner !== '' ? previous.owner : previous.releasedFrom
+  return {
+    owner: '',
+    boundAt: previous?.boundAt ?? now,
+    ...(releasedFrom === undefined ? {} : { releasedFrom }),
+    releasedAt: now,
+    updatedAt: now,
+    source: 'bind',
+  }
+}
+
 /** Bindings for one project root. */
 export interface ProjectLedger {
   workspaces: Record<string, WorkspaceBinding>
@@ -204,18 +233,7 @@ export async function releaseInLedger(root: string, workspace: string): Promise<
     if (project === undefined) return
     previous = project.workspaces[workspace]?.owner
     if (previous === undefined) return
-    // Keep a tombstone instead of deleting the entry: a Session's stored header
-    // still names this directory, and the panel rebuilds ownership from those
-    // projections, so a deleted binding came straight back on the next load.
-    const now = new Date().toISOString()
-    project.workspaces[workspace] = {
-      owner: '',
-      boundAt: project.workspaces[workspace]?.boundAt ?? now,
-      releasedFrom: previous,
-      releasedAt: now,
-      updatedAt: now,
-      source: 'bind',
-    }
+    project.workspaces[workspace] = releasedBinding(project.workspaces[workspace])
   })
   if (previous !== undefined) publishWorkbenchChange({ kind: 'panel', root: canonicalRoot })
   return previous
@@ -413,16 +431,7 @@ export async function reconcileInLedger(root: string, plan: LedgerReconciliation
     for (const workspace of plan.forget) {
       const binding = project.workspaces[workspace]
       if (binding === undefined || binding.owner === '') continue
-      // A tombstone, not a deletion: the old owner's stored header still names
-      // the directory, so deleting the entry lets the next load claim it back.
-      project.workspaces[workspace] = {
-        owner: '',
-        boundAt: binding.boundAt ?? now,
-        releasedFrom: binding.releasedFrom ?? binding.owner,
-        releasedAt: now,
-        updatedAt: now,
-        source: 'bind',
-      }
+      project.workspaces[workspace] = releasedBinding(binding, now)
       changed = true
     }
     for (const row of plan.bind) {

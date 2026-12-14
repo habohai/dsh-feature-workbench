@@ -71,7 +71,7 @@ import { boundWorkspaceOf } from './bound.js'
 import type { BoundWorkspace } from './bound.js'
 import { workspaceNameOf } from './ledger.js'
 import type { LedgerBindPlan, WorkspaceBinding } from './ledger.js'
-import { bindingsOf, reconcileInLedger } from './ledger.js'
+import { bindingsOf, reconcileInLedger, releasedBinding } from './ledger.js'
 
 /** Prefix of every route this bundle serves. */
 export const PANEL_API_PATH = '/workspace/api'
@@ -362,6 +362,63 @@ async function sessionsIn(sessionCwds: readonly { id: string, cwd: string }[], p
     .filter(id => id !== '')
 }
 
+/** The ownership fields a card header and a detail both carry. */
+interface OwnershipFields {
+  /** Live Sessions working in the directory. */
+  sessions?: string[]
+  /** Session that owns the Workspace, when another live Session has it bound. */
+  owner?: string
+  /** Sessions of the DSH project registered for the directory. */
+  projectSessions?: string[]
+}
+
+/**
+ * Overlay who works in a directory onto a card.
+ *
+ * A list header and a detail ask exactly the same question, so both answer it
+ * through this one function; writing the overlay twice is how the two shapes
+ * drifted apart.
+ * @param ownership - this request's ownership view.
+ * @param dir - Workspace directory.
+ * @param binding - the Workspace's ledger binding, when any.
+ * @param projectSessions - Sessions of the DSH project registered for `dir`.
+ * @returns the fields to spread onto the header or the detail.
+ */
+async function ownershipFields(
+  ownership: OwnershipView,
+  dir: string,
+  binding: WorkspaceBinding | undefined,
+  projectSessions: readonly string[] | undefined,
+): Promise<OwnershipFields> {
+  const sessions = await sessionsIn(ownership.sessionCwds, dir)
+  return {
+    ...(sessions.length === 0 ? {} : { sessions }),
+    ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
+    ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
+  }
+}
+
+/**
+ * Name owners the title sources could not name.
+ *
+ * A closed Session has no live title, but the ledger kept the one it had when it
+ * bound the Workspace; a card must still be able to label whose it is.
+ * @param bindings - the project's bindings.
+ * @param sessionTitles - resolved titles, extended in place.
+ * @param names - Workspaces this response mentions.
+ */
+function fillOwnerTitles(
+  bindings: Record<string, WorkspaceBinding>,
+  sessionTitles: Record<string, string>,
+  names: ReadonlySet<string>,
+): void {
+  for (const [name, binding] of Object.entries(bindings)) {
+    if (!names.has(name)) continue
+    if (binding.ownerTitle === undefined || binding.owner === '' || sessionTitles[binding.owner] !== undefined) continue
+    sessionTitles[binding.owner] = binding.ownerTitle
+  }
+}
+
 /**
  * Read who owns which Workspace and where every live Session works.
  *
@@ -430,14 +487,9 @@ async function readOwnership(
       if (previous !== undefined && previous.owner !== '') {
         const now = new Date().toISOString()
         reconciliation.forget.push(name)
-        bindings[name] = {
-          owner: '',
-          boundAt: previous.boundAt,
-          releasedFrom: previous.owner,
-          releasedAt: now,
-          updatedAt: now,
-          source: 'bind',
-        }
+        // The read path shows what the ledger will hold once the plan is applied,
+        // using the same constructor the write itself uses.
+        bindings[name] = releasedBinding(previous, now)
       }
     }
   }
@@ -556,7 +608,6 @@ export async function handlePanelRequest(
         'projection',
         () => readOwnership(ctx, root, session, [detail.workspace.name], { reconcile: false }),
       )
-      const sessionsHere = await sessionsIn(ownership.sessionCwds, detail.workspace.dir)
       const repos = await timer.time('projection', () => Promise.all(detail.workspace.repos.map(async (repo) => {
         const inside = await sessionsIn(ownership.sessionCwds, repo.path)
         return inside.length === 0 ? repo : { ...repo, sessions: inside }
@@ -566,20 +617,19 @@ export async function handlePanelRequest(
       const workspace: PanelWorkspace = {
         ...detail.workspace,
         repos,
-        ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
-        ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
-        ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
+        ...(await timer.time(
+          'projection',
+          () => ownershipFields(ownership, detail.workspace.dir, binding, projectSessions),
+        )),
       }
       const related = [...new Set([
-        ...sessionsHere,
+        ...(workspace.sessions ?? []),
         ...(workspace.owner === undefined ? [] : [workspace.owner]),
         ...(workspace.projectSessions ?? []),
         ...repos.flatMap(repo => repo.sessions ?? []),
       ])]
       const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, related))).titles
-      if (binding?.ownerTitle !== undefined && sessionTitles[binding.owner] === undefined) {
-        sessionTitles[binding.owner] = binding.ownerTitle
-      }
+      fillOwnerTitles(ownership.bindings, sessionTitles, new Set([detail.workspace.name]))
       const value: Record<string, unknown> = {
         root,
         workspace,
@@ -644,14 +694,14 @@ export async function handlePanelRequest(
       // it; the repository table (and its per-repository Sessions) is detail.
       const workspaces: PanelWorkspaceSummary[] = await timer.time('projection', () => Promise.all(
         snapshot.workspaces.map(async (summary) => {
-          const sessionsHere = await sessionsIn(ownership.sessionCwds, summary.dir)
-          const binding = ownership.bindings[summary.name]
-          const projectSessions = ownership.projectsByPath.get(summary.dir)
           return {
             ...summary,
-            ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
-            ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
-            ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
+            ...(await ownershipFields(
+              ownership,
+              summary.dir,
+              ownership.bindings[summary.name],
+              ownership.projectsByPath.get(summary.dir),
+            )),
           }
         }),
       ))
@@ -664,10 +714,7 @@ export async function handlePanelRequest(
         ]),
       ])]
       const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, liveIds))).titles
-      for (const [name, binding] of Object.entries(ownership.bindings)) {
-        if (binding.ownerTitle === undefined || sessionTitles[binding.owner] !== undefined) continue
-        if (workspaces.some(workspace => workspace.name === name)) sessionTitles[binding.owner] = binding.ownerTitle
-      }
+      fillOwnerTitles(ownership.bindings, sessionTitles, new Set(workspaces.map(workspace => workspace.name)))
       const value: Record<string, unknown> = {
         ...snapshot,
         workspaces,
