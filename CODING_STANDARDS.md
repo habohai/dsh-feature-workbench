@@ -73,3 +73,19 @@ append 保历史。
 
 现场：写这条之前 `docs/pr/` 是空的——PR #4 与 #5 的两轴评审只留在对话和 `.scratch` 的票里，
 这条标准就是为它们补的。
+
+## 证据引用优先稳定标识，票号要带 feature
+
+引用证据时优先写能独立定位的东西：提交哈希、PR 号、测试名、文件路径（需要时带行号）。
+票号只在各自 feature 的 `.scratch/<feature>/issues/` 下唯一，跨轮、跨 PR 甚至同一工作区
+并行几轮时，裸「票 03」会指到别的票。确实要写票号时写清是哪个 feature 的票：
+`env-guardrails/票 03` 或 `env-guardrails 的票 03`，不写裸「票 NN」。引述旧文可以保留
+引文原样，但要在旁边补上真实出处。
+
+判断：这个标识离开这份对话、这一轮，还能找到同一处证据吗？能就只用它；只剩票号时才
+补 feature 前缀。
+
+现场：`CODING_STANDARDS.md` 原来的「现场」写「票 03」「票 07」——本轮
+`env-guardrails-2` 的票号也覆盖 03/04 且没有 07，Spec 轴评审指出会指错；真实出处是上一轮
+`env-guardrails` 的票 03 与票 07（`1b8f5fc`、`docs/notes/2026-12-14-env-guardrails-retro.md`
+第 1 条）。
