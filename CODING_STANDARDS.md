@@ -33,12 +33,10 @@
 判断：这个等待等的是某个状态成立（首屏、数据到达、元素出现），还是必须有一段时间
 过去？前者写条件并有界超时；后者写注释说明原因。
 
-现场：票 03 之前 `test/panel-render.test.mjs` 用 50ms / 25ms 的固定 sleep 等三路独立
-请求的首屏，机器一忙就在数据到达前断言；票 07 的启动对账回归测试用 `for (200 次)
-await setImmediate()` 空转等一次启动写，本机连跑 5 次全绿，GitHub 的 PR 运行
-`49284791265` 却红了（`startup reconciliation should rewrite the pruned ledger`，
-`false !== true`），修于 `ffd5236`。同一次 retro 复查还在 `panel-render` 里数出 27 处
-固定 sleep 等异步状态。
+现场：上一轮 env-guardrails 的票 03 与票 07 都栽在等待方式上——固定 sleep 等三路请求的
+首屏、空转 `setImmediate` 等一次启动写，后者本机连跑 5 次全绿却在 GitHub 上红（修于
+`ffd5236`）。证据与同次复查数出的 27 处固定 sleep 见
+`docs/notes/2026-12-14-env-guardrails-retro.md` 第 1 条。
 
 ## 持久化 UI 状态按界面分区
 
