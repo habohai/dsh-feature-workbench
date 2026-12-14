@@ -2013,8 +2013,10 @@ function FeatureCard(props: {
   /** Whether the card body is open; the surface owns this so it can persist it. */
   open: boolean
   onToggleOpen: () => void
+  /** Ask the Host for this card's detail again after a failed load. */
+  onRetryDetail?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onDevBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions, open, onToggleOpen } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onDevBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions, open, onToggleOpen, onRetryDetail } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   /** Sessions of the DSH project registered for this directory, when it has one. */
@@ -2370,8 +2372,11 @@ function FeatureCard(props: {
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
           {!workspace.detailLoaded && (
-            <div style={{ color: workspace.detailError === undefined ? TOKEN.muted : TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '2px 0 4px' }}>
-              {workspace.detailError === undefined ? '正在加载仓库与文档…' : `加载失败：${workspace.detailError}`}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: workspace.detailError === undefined ? TOKEN.muted : TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '2px 0 4px' }}>
+              <span>{workspace.detailError === undefined ? '正在加载仓库与文档…' : `加载失败：${workspace.detailError}`}</span>
+              {workspace.detailError !== undefined && onRetryDetail !== undefined && (
+                <button type="button" style={ghostButton()} onClick={() => onRetryDetail()}>重试</button>
+              )}
             </div>
           )}
           {workspace.detailLoaded && workspace.repos.length > 0 && (
@@ -3798,6 +3803,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [expanded, details, detailErrors, loadDetail])
 
+  const retryDetail = useCallback((name: string): void => {
+    // Clearing the recorded failure is what lets the effect above ask again;
+    // keeping it would make the retry a no-op that looks like a hang.
+    setDetailErrors(current => {
+      if (current[name] === undefined) return current
+      const next = { ...current }
+      delete next[name]
+      return next
+    })
+  }, [])
+
   // Ownership changes in another Session: keep the usage hints reasonably fresh
   // while the tab is visible, and refresh immediately when it becomes visible.
   useEffect(() => {
@@ -4665,6 +4681,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 pulls={pullsOf(workspace)}
                 open={expanded.has(workspace.name)}
                 onToggleOpen={() => toggleWorkspace(workspace.name)}
+                onRetryDetail={() => retryDetail(workspace.name)}
                 badge={isActive ? (occupied ? '被占用' : '当前') : '本会话'}
                 warning={occupied
                   ? `当前目录在这个 Workspace 里，但它归属「${sessionName(workspace.owner ?? '')}」；点「接管到本会话」或先把目录移出去。`
@@ -4729,6 +4746,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   pulls={pullsOf(workspace)}
                   open={expanded.has(workspace.name)}
                   onToggleOpen={() => toggleWorkspace(workspace.name)}
+                  onRetryDetail={() => retryDetail(workspace.name)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => openDocNative(row, doc)}
                   onAdd={() => addWorktree(workspace)}

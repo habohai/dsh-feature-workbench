@@ -108,8 +108,8 @@ export interface PanelWorkspaceSummary {
 /**
  * One Workspace's detail: the repository table, documents, and Git state.
  *
- * TEMP(03): ticket 03 serves this from `GET /workspace/api/workspaces/<slot>`.
- * Until then the list route answers a `detail=<slot>` query with it.
+ * Served by `GET /workspace/api/workspaces/<slot>`, the request a card makes
+ * when it is expanded.
  */
 export interface PanelWorkspaceDetail {
   root: string

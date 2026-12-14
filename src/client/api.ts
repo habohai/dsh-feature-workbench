@@ -174,11 +174,8 @@ export function fetchWorkspaceDetail(
     const pending = detailInflight.get(key)
     if (pending !== undefined) return pending
   }
-  const request = callRoute<PanelWorkspaceDetail>('workspaces', {
+  const request = callRoute<PanelWorkspaceDetail>(`workspaces/${encodeURIComponent(workspace)}`, {
     sessionId,
-    // TEMP(03): the detail contract becomes `GET /workspace/api/workspaces/<slot>`
-    // in ticket 03; this query parameter is the bridge until then.
-    detail: workspace,
     refresh: refresh ? '1' : undefined,
   }).then((value) => {
     detailReads.set(key, { at: Date.now(), value })

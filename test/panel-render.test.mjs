@@ -88,7 +88,7 @@ test('the panel renders and opens the create form', async () => {
   const calls = []
   globalThis.fetch = async (url) => {
     calls.push(String(url))
-    if (String(url).includes('detail=feat-demo')) return envelope(demoDetail)
+    if (/\/workspace\/api\/workspaces\/feat-demo(?:\?|$)/u.test(String(url))) return envelope(demoDetail)
     if (String(url).includes('/repos')) {
       return envelope([{
         name: 'taichu-info',
@@ -408,7 +408,7 @@ test('the two tabs share one request per batch', async () => {
   const calls = []
   globalThis.fetch = async url => {
     calls.push(String(url))
-    if (String(url).includes('/detail=')) return envelope(detail)
+    if (/\/workspace\/api\/workspaces\/feat-demo(?:\?|$)/u.test(String(url))) return envelope(detail)
     if (String(url).includes('/bindings')) return envelope({ active: undefined, entries: [] })
     if (String(url).includes('/sessions')) return envelope({ sessions: [] })
     if (String(url).includes('/legacy-bindings')) return envelope({ bindings: [], superseded: [] })
@@ -462,7 +462,10 @@ test('the two tabs share one request per batch', async () => {
 
     const count = fragment => calls.filter(url => url.includes(fragment)).length
     // The lightweight list is what both tabs share; a detail belongs to one card.
-    const listCalls = calls.filter(url => url.includes('/workspace/api/workspaces') && !url.includes('detail='))
+    const listCalls = calls.filter(url => (
+      url.includes('/workspace/api/workspaces')
+      && !/\/workspace\/api\/workspaces\/[^/?#]+/u.test(url)
+    ))
     assert.equal(listCalls.length, 1, 'switching tabs reuses the loaded list')
     assert.equal(count('/settings-api/bindings'), 1, 'bindings are one batch for both tabs')
     assert.equal(count('/settings-api/sessions'), 1, 'sessions are one batch for both tabs')
@@ -490,11 +493,22 @@ const BACKGROUND_REPLIES = [
  * The panel's data contract has two requests: a lightweight list and a per-card
  * detail. This helper answers both and records what the panel actually asked
  * for, which is how the laziness assertions below are made.
- * @param options - tab mode, list payload, detail payloads, and extra replies.
+ * @param options - tab mode, list payload, detail payloads, extra replies,
+ *   detail failures, and local-storage values seeded before the mount.
  * @returns the container, the recorded calls, and small DOM helpers.
  */
 async function mountPanel(options) {
-  const { mode = 'session', list, detail = {}, replies = [], eventSource = false, listDelayMs = 0, detailDelayMs = 0 } = options
+  const {
+    mode = 'session',
+    list,
+    detail = {},
+    replies = [],
+    eventSource = false,
+    listDelayMs = 0,
+    detailDelayMs = 0,
+    detailFailures = {},
+    stored = {},
+  } = options
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'http://localhost:1234/',
     pretendToBeVisual: true,
@@ -515,13 +529,21 @@ async function mountPanel(options) {
 
   const calls = []
   const routes = [...replies, ...BACKGROUND_REPLIES]
+  // The first N reads of a Workspace fail, so a retry has something to retry.
+  const failuresLeft = { ...detailFailures }
   globalThis.fetch = async url => {
     const target = String(url)
     calls.push(target)
-    const asked = /[?&]detail=([^&]*)/u.exec(target)
+    // A card's detail is `GET /workspace/api/workspaces/<slot>`; the list is the
+    // bare `/workspaces` route without a trailing segment.
+    const asked = /\/workspace\/api\/workspaces\/([^/?#]+)/u.exec(target)
     if (asked !== null) {
       const name = decodeURIComponent(asked[1])
       if (detailDelayMs > 0) await new Promise(resolveNext => setTimeout(resolveNext, detailDelayMs))
+      if ((failuresLeft[name] ?? 0) > 0) {
+        failuresLeft[name] -= 1
+        return envelope(`详情读取失败：${name}`, false)
+      }
       return detail[name] === undefined ? envelope(`no detail for ${name}`, false) : envelope(detail[name])
     }
     if (target.includes('/workspace/api/workspaces')) {
@@ -573,6 +595,9 @@ async function mountPanel(options) {
 
   const { createRoot } = await import('react-dom/client')
   const container = window.document.getElementById('root')
+  // Seed before the first render: the panel reads its remembered expansion state
+  // as soon as the list arrives.
+  for (const [key, value] of Object.entries(stored)) window.localStorage.setItem(key, value)
   const rootReact = createRoot(container)
   const errors = []
   const originalError = console.error
@@ -587,10 +612,13 @@ async function mountPanel(options) {
     /** Everything currently on screen. */
     text: () => container.textContent ?? '',
     /** Requests for the lightweight list, never for a card's detail. */
-    listCalls: () => calls.filter(url => url.includes('/workspace/api/workspaces') && !url.includes('detail=')),
+    listCalls: () => calls.filter(url => (
+      url.includes('/workspace/api/workspaces')
+      && !/\/workspace\/api\/workspaces\/[^/?#]+/u.test(url)
+    )),
     /** Workspaces whose detail was requested, in request order. */
     detailCalls: () => calls
-      .map(url => /[?&]detail=([^&]*)/u.exec(url)?.[1])
+      .map(url => /\/workspace\/api\/workspaces\/([^/?#]+)/u.exec(url)?.[1])
       .filter(name => name !== undefined)
       .map(name => decodeURIComponent(name)),
     /** One Workspace's card element, found by the name in its header. */
@@ -721,6 +749,144 @@ test('the open card shows a loading placeholder while its detail is on the way',
     assert.doesNotMatch(loaded.textContent, /正在加载仓库与文档/u)
     assert.match(loaded.textContent, /taichu-info/u)
     assert.match(loaded.textContent, /1 文档/u, 'the document count joins once detail arrives')
+  } finally {
+    panel.unmount()
+  }
+})
+
+/** The two-card project the laziness tests drive. */
+function twoCardProject() {
+  const list = {
+    root: '/tmp/project',
+    workspaces: [
+      { name: 'feat-demo', dir: '/tmp/project/feat-demo', repoCount: 2, branches: ['feat/demo'], owner: 'session-x' },
+      { name: 'feat-other', dir: '/tmp/project/feat-other', repoCount: 1, branches: ['feat/other'] },
+    ],
+    legacy: [],
+    warnings: [],
+    boundWorkspace: 'feat-demo',
+    boundRepo: '',
+    sessionLabel: 'dcu-mlu 监控',
+    scannedAt: new Date().toISOString(),
+    truncated: false,
+  }
+  const detail = {
+    'feat-demo': {
+      root: '/tmp/project',
+      workspace: {
+        name: 'feat-demo',
+        dir: '/tmp/project/feat-demo',
+        repos: [
+          { name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false },
+          { name: 'taichu-api', path: '/tmp/project/feat-demo/taichu-api', branch: 'feat/demo', dirty: false },
+        ],
+        docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
+      },
+      warnings: [],
+      scannedAt: new Date().toISOString(),
+    },
+    'feat-other': {
+      root: '/tmp/project',
+      workspace: {
+        name: 'feat-other',
+        dir: '/tmp/project/feat-other',
+        repos: [{ name: 'taichu-other', path: '/tmp/project/feat-other/taichu-other', branch: 'feat/other', dirty: false }],
+        docs: [{ path: 'docs/design.md', kind: 'design', label: '设计' }],
+      },
+      warnings: [],
+      scannedAt: new Date().toISOString(),
+    },
+  }
+  return { list, detail }
+}
+
+test('collapsing a card asks for nothing, and re-expanding reuses the loaded detail', async () => {
+  const { list, detail } = twoCardProject()
+  const panel = await mountPanel({ mode: 'admin', list, detail })
+  try {
+    await panel.settle(80)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'only the bound Workspace starts open')
+
+    // Collapsing drops the body without asking the Host anything.
+    panel.clickButton('feat-demo', panel.sectionOf('feat-demo'))
+    await panel.settle(60)
+    assert.doesNotMatch(panel.sectionOf('feat-demo').textContent, /taichu-info/u)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'collapsing issues no request')
+
+    // Re-expanding reads nothing new: the detail is still on hand.
+    panel.clickButton('feat-demo', panel.sectionOf('feat-demo'))
+    await panel.settle(60)
+    assert.match(panel.sectionOf('feat-demo').textContent, /taichu-info/u)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'a loaded detail is reused, not refetched')
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('the expansion state is remembered when the panel is opened again', async () => {
+  const { list, detail } = twoCardProject()
+  const key = 'dsh-feature-workbench.expanded'
+  const first = await mountPanel({ mode: 'admin', list, detail })
+  let remembered
+  try {
+    await first.settle(80)
+    assert.deepEqual(first.detailCalls(), ['feat-demo'], 'the bound Workspace is the default open card')
+    // Leave the panel with a different card open than the default.
+    first.clickButton('feat-other', first.sectionOf('feat-other'))
+    await first.settle(60)
+    first.clickButton('feat-demo', first.sectionOf('feat-demo'))
+    await first.settle(60)
+    remembered = first.window.localStorage.getItem(key)
+    assert.equal(remembered, JSON.stringify(['feat-other']), 'the user\'s own expansion is written to local storage')
+  } finally {
+    first.unmount()
+  }
+
+  // The next open restores it instead of falling back to the bound Workspace.
+  const second = await mountPanel({
+    mode: 'admin',
+    list,
+    detail,
+    stored: { [key]: remembered ?? '[]' },
+  })
+  try {
+    await second.settle(80)
+    assert.deepEqual(second.detailCalls(), ['feat-other'], 'the remembered card opens, the rest stay collapsed')
+    assert.match(second.sectionOf('feat-other').textContent, /taichu-other/u)
+    assert.doesNotMatch(second.sectionOf('feat-demo').textContent, /taichu-info/u)
+  } finally {
+    second.unmount()
+  }
+})
+
+test('a failed detail load says so, can be retried, and leaves the list usable', async () => {
+  const { list, detail } = twoCardProject()
+  const panel = await mountPanel({
+    mode: 'admin',
+    list,
+    detail,
+    // The first read of the open card fails; the retry succeeds.
+    detailFailures: { 'feat-demo': 1 },
+  })
+  try {
+    await panel.settle(100)
+    const failed = panel.sectionOf('feat-demo')
+    assert.match(failed.textContent, /加载失败/u)
+    // The list itself is untouched: both headers still paint from the summary.
+    assert.match(panel.text(), /feat-other/u)
+    assert.match(failed.textContent, /2 仓库/u)
+    assert.equal(panel.detailCalls().filter(name => name === 'feat-demo').length, 1)
+
+    panel.clickButton('重试', panel.sectionOf('feat-demo'))
+    await panel.settle(120)
+    const recovered = panel.sectionOf('feat-demo')
+    assert.doesNotMatch(recovered.textContent, /加载失败/u)
+    assert.match(recovered.textContent, /taichu-info/u)
+    assert.equal(
+      panel.detailCalls().filter(name => name === 'feat-demo').length,
+      2,
+      'retrying asks the Host again',
+    )
   } finally {
     panel.unmount()
   }
