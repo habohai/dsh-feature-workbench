@@ -121,10 +121,66 @@ export interface AgentLike {
   readonly session: SessionLike
 }
 
+/** One selectable answer offered to the human. */
+export interface AskUserQuestionOption {
+  label: string
+  description?: string
+}
+
+/** One question in a structured request, as the Host displays it. */
+export interface AskUserQuestionItem {
+  /** Stable caller-provided id, echoed in the answer. */
+  id: string
+  question: string
+  /** Supporting detail shown with the question but kept out of the options. */
+  detail?: string
+  /** Short heading or group label. */
+  header?: string
+  /** Choices the UI can render as a menu. */
+  options?: AskUserQuestionOption[]
+  /** Whether more than one option may be selected; defaults to single-select. */
+  multiSelect?: boolean
+}
+
+/** One answered question. Empty `selected` and no `custom` means the human skipped it. */
+export interface AskUserQuestionAnswerItem {
+  id: string
+  selected: string[]
+  custom?: string
+}
+
+/** A complete answer batch, one item per asked question. */
+export interface AskUserQuestionAnswer {
+  answers: AskUserQuestionAnswerItem[]
+}
+
+/** A structured question request bound to the live agent asking it. */
+export interface AskUserQuestionRequest {
+  questions: AskUserQuestionItem[]
+  agent: AgentLike
+  signal?: AbortSignal
+}
+
+/** Answer when the human replied inside the window, otherwise the unanswered wait. */
+export type TimedUserQuestionResult = AskUserQuestionAnswer | { pending: true, callId: string }
+
+/**
+ * Host structured-question service (`userQuestions`).
+ *
+ * Only the timed form is modelled: the panel never asks, and a question that
+ * outlives the window stays answerable as a later message rather than as this
+ * call's return value.
+ */
+export interface UserQuestionsServiceLike {
+  askTimed(request: AskUserQuestionRequest, callId: string, timeoutMs: number): Promise<TimedUserQuestionResult>
+}
+
 /** Execution identity handed to one tool body. */
 export interface ToolRunContext {
   readonly signal: AbortSignal
   readonly agent?: AgentLike
+  /** Tool call identity the Host needs to key a timed question wait. */
+  readonly callId?: string
 }
 
 /** Tool definition shape the registry accepts. */
@@ -278,6 +334,8 @@ export interface WorkbenchContext {
   readonly credentials?: CredentialsServiceLike
   /** Live agents; the migration tool re-points their working directories. */
   readonly agents?: AgentsServiceLike
+  /** Structured questions; absent in profiles without a connected answerer. */
+  readonly userQuestions?: UserQuestionsServiceLike
   /** Read an optional service without declaring it as a dependency. */
   readonly get?: (name: string) => unknown
   /** Cordis effect scope; registrations are removed with the plugin. */
