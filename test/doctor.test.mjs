@@ -45,6 +45,9 @@ function cleanEnvironment() {
   for (const name of (listing.stdout ?? '').split('\n')) {
     if (name) delete environment[name]
   }
+  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) {
+    delete environment[name]
+  }
   return environment
 }
 
@@ -203,7 +206,10 @@ describe('a healthy checkout', () => {
     assert.match(result.stdout, /^upstream\s+OK\b/m)
     assert.match(result.stdout, /^hooks\s+OK\s+pre-commit、pre-merge-commit -> \.\.\/\.\.\/scripts\/pre-commit/m)
     assert.match(result.stdout, /内容与 scripts\/pre-commit 一致/)
-    assert.match(result.stdout, /^identity\s+OK\s+doctor <doctor@fixture\.dev>（来源：repo-local，覆盖 global）$/m)
+    assert.match(
+      result.stdout,
+      /^identity\s+OK\s+author doctor <doctor@fixture\.dev>（来源：repo-local，覆盖 global）；committer doctor <doctor@fixture\.dev>（来源：repo-local，覆盖 global）$/m,
+    )
     assert.match(result.stdout, /doctor: 4 项检查全部通过/)
   })
 
@@ -218,7 +224,10 @@ describe('a healthy checkout', () => {
     assert.deepEqual(report.checks.map((check) => check.name), ['main', 'upstream', 'hooks', 'identity'])
     assert.ok(report.checks.every((check) => check.status === 'ok'))
     const identity = report.checks.find((check) => check.name === 'identity')
-    assert.equal(identity.summary, 'doctor <doctor@fixture.dev>（来源：repo-local，覆盖 global）')
+    assert.equal(
+      identity.summary,
+      'author doctor <doctor@fixture.dev>（来源：repo-local，覆盖 global）；committer doctor <doctor@fixture.dev>（来源：repo-local，覆盖 global）',
+    )
   })
 
   test('a checkout with core.bare=true is still checked normally', () => {
@@ -519,7 +528,10 @@ describe('commit identity', () => {
     const result = runDoctor(repo)
 
     assert.equal(result.status, 0, output(result))
-    assert.match(result.stdout, /^identity\s+OK\s+doctor <override@fixture\.dev>（来源：repo-local，覆盖 global）$/m)
+    assert.match(
+      result.stdout,
+      /^identity\s+OK\s+author doctor <override@fixture\.dev>（来源：repo-local，覆盖 global）；committer doctor <override@fixture\.dev>（来源：repo-local，覆盖 global）$/m,
+    )
   })
 
   test('a placeholder repo-local email fails with the remove-section fix, and following it passes', () => {
@@ -532,7 +544,7 @@ describe('commit identity', () => {
     assert.equal(result.status, 1, output(result))
     assert.match(
       result.stdout,
-      /^identity\s+FAIL\s+占位邮箱不会被 GitHub 归属到你的账号：test <test@example\.com>（来源：repo-local，覆盖 global）$/m,
+      /^identity\s+FAIL\s+占位邮箱不会被 GitHub 归属到你的账号：author test <test@example\.com>（来源：repo-local，覆盖 global）；committer test <test@example\.com>（来源：repo-local，覆盖 global）$/m,
     )
     assert.match(result.stdout, /git config --local --remove-section user/)
     assert.match(result.stdout, /doctor: 1\/4 项未通过/)
@@ -540,7 +552,10 @@ describe('commit identity', () => {
     git(repo, ['config', '--local', '--remove-section', 'user'])
     const repaired = runDoctor(repo)
     assert.equal(repaired.status, 0, output(repaired))
-    assert.match(repaired.stdout, /^identity\s+OK\s+Global Doctor <global-doctor@fixture\.dev>（来源：global）$/m)
+    assert.match(
+      repaired.stdout,
+      /^identity\s+OK\s+author Global Doctor <global-doctor@fixture\.dev>（来源：global）；committer Global Doctor <global-doctor@fixture\.dev>（来源：global）$/m,
+    )
   })
 
   test('a placeholder global email fails with the global fix instead of the repo-local one', () => {
@@ -551,7 +566,10 @@ describe('commit identity', () => {
     const result = runDoctor(repo, [], { ...environment, GIT_CONFIG_GLOBAL: globalConfig })
 
     assert.equal(result.status, 1, output(result))
-    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*Test <test@example\.invalid>（来源：global）$/m)
+    assert.match(
+      result.stdout,
+      /^identity\s+FAIL\s+占位邮箱.*author Test <test@example\.invalid>（来源：global）；committer Test <test@example\.invalid>（来源：global）$/m,
+    )
     assert.match(result.stdout, /git config --global user\.email/)
     assert.doesNotMatch(result.stdout, /--remove-section user/m)
   })
@@ -569,7 +587,10 @@ describe('commit identity', () => {
     const result = runDoctor(repo, [], systemEnvironment)
 
     assert.equal(result.status, 1, output(result))
-    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*System Placeholder <system@example\.com>（来源：system）$/m)
+    assert.match(
+      result.stdout,
+      /^identity\s+FAIL\s+占位邮箱.*author System Placeholder <system@example\.com>（来源：system）；committer System Placeholder <system@example\.com>（来源：system）$/m,
+    )
     assert.match(result.stdout, /git config --system user\.email/)
     assert.doesNotMatch(result.stdout, /--remove-section user/m)
   })
@@ -583,7 +604,10 @@ describe('commit identity', () => {
     const result = runDoctor(repo, [], { ...environment, GIT_CONFIG_GLOBAL: emptyGlobal })
 
     assert.equal(result.status, 0, output(result))
-    assert.match(result.stdout, /^identity\s+OK\s+\(未设置\) <\(未设置\)>（来源：未配置）$/m)
+    assert.match(
+      result.stdout,
+      /^identity\s+OK\s+author \(未设置\) <\(未设置\)>（来源：未配置）；committer \(未设置\) <\(未设置\)>（来源：未配置）$/m,
+    )
     assert.doesNotMatch(result.stdout, /修法:/u)
   })
 
@@ -599,8 +623,115 @@ describe('commit identity', () => {
     assert.deepEqual(report.checks.map((check) => check.name), ['main', 'upstream', 'hooks', 'identity'])
     const identity = report.checks.find((check) => check.name === 'identity')
     assert.equal(identity.status, 'fail')
-    assert.match(identity.summary, /^占位邮箱不会被 GitHub 归属到你的账号：doctor <test@example\.com>/)
+    assert.match(
+      identity.summary,
+      /^占位邮箱不会被 GitHub 归属到你的账号：author doctor <test@example\.com>/,
+    )
     assert.ok(identity.fixes.includes('git config --local --remove-section user'))
+  })
+
+  test('a GIT_AUTHOR_EMAIL placeholder fails and names the env repair', () => {
+    const repo = repository()
+
+    const result = runDoctor(repo, [], {
+      ...environment,
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+    })
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(
+      result.stdout,
+      /^identity\s+FAIL\s+占位邮箱不会被 GitHub 归属到你的账号：author test <test@example\.com>（来源：env）$/m,
+    )
+    assert.match(result.stdout, /unset GIT_AUTHOR_EMAIL/)
+    assert.doesNotMatch(result.stdout, /--remove-section user/m)
+    assert.match(result.stdout, /doctor: 1\/4 项未通过/)
+  })
+
+  test('a GIT_COMMITTER_EMAIL placeholder fails and names the committer', () => {
+    const repo = repository()
+
+    const result = runDoctor(repo, [], {
+      ...environment,
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    })
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(
+      result.stdout,
+      /^identity\s+FAIL\s+占位邮箱不会被 GitHub 归属到你的账号：committer test <test@example\.invalid>（来源：env）$/m,
+    )
+    assert.match(result.stdout, /unset GIT_COMMITTER_EMAIL/)
+  })
+
+  test('a real env identity passes while the configured identity is a placeholder', () => {
+    const repo = repository()
+    git(repo, ['config', 'user.email', 'test@example.com'])
+    git(repo, ['config', 'user.name', 'test'])
+
+    const result = runDoctor(repo, [], {
+      ...environment,
+      GIT_AUTHOR_NAME: 'Real Author',
+      GIT_AUTHOR_EMAIL: 'author@fixture.dev',
+      GIT_COMMITTER_NAME: 'Real Committer',
+      GIT_COMMITTER_EMAIL: 'committer@fixture.dev',
+    })
+
+    assert.equal(result.status, 0, output(result))
+    assert.match(
+      result.stdout,
+      /^identity\s+OK\s+author Real Author <author@fixture\.dev>（来源：env）；committer Real Committer <committer@fixture\.dev>（来源：env）$/m,
+    )
+  })
+
+  test('a command-scope config override is shown as command and fails on a placeholder', () => {
+    const repo = repository()
+
+    const result = runDoctor(repo, [], {
+      ...environment,
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'user.email',
+      GIT_CONFIG_VALUE_0: 'cmd@example.com',
+    })
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*email=command/m)
+    assert.match(result.stdout, /-c user\.email/u)
+    assert.match(result.stdout, /GIT_CONFIG_COUNT/u)
+  })
+
+  test('a worktree-level placeholder is shown as worktree and repaired there', () => {
+    const repo = repository()
+    git(repo, ['config', 'extensions.worktreeConfig', 'true'])
+    git(repo, ['config', '--worktree', 'user.email', 'worktree@example.com'])
+
+    const result = runDoctor(repo)
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*email=worktree/m)
+    assert.match(result.stdout, /git config --worktree user\.email/)
+    assert.doesNotMatch(result.stdout, /--remove-section user/m)
+  })
+
+  test('--json carries the effective author and committer with their sources', () => {
+    const repo = repository()
+
+    const result = runDoctor(repo, ['--json'], {
+      ...environment,
+      GIT_AUTHOR_NAME: 'Env Author',
+      GIT_AUTHOR_EMAIL: 'author@fixture.dev',
+    })
+
+    assert.equal(result.status, 0, output(result))
+    const report = JSON.parse(result.stdout)
+    const identity = report.checks.find((check) => check.name === 'identity')
+    assert.match(identity.summary, /author Env Author <author@fixture\.dev>（来源：env）/u)
+    assert.match(identity.summary, /committer doctor <doctor@fixture\.dev>（来源：repo-local，覆盖 global）/u)
+    assert.deepEqual(identity.identity.author.name, { value: 'Env Author', source: 'env' })
+    assert.deepEqual(identity.identity.author.email, { value: 'author@fixture.dev', source: 'env' })
+    assert.deepEqual(identity.identity.committer.email, { value: 'doctor@fixture.dev', source: 'repo-local' })
   })
 })
 
@@ -623,5 +754,19 @@ describe('documentation', () => {
     assert.match(usage, /identity/u)
     assert.match(usage, /system \/ global \/ repo-local \/ worktree/u)
     assert.match(usage, /\(未设置\)/u)
+  })
+
+  test('README and USAGE describe the effective ident and the --author limit', () => {
+    const readme = readFileSync(join(root, 'README.md'), 'utf8')
+    const usage = readFileSync(join(root, 'docs/USAGE.md'), 'utf8')
+
+    for (const [file, text] of [['README.md', readme], ['docs/USAGE.md', usage]]) {
+      assert.match(text, /GIT_AUTHOR_IDENT/u, `${file} does not name the author ident source`)
+      assert.match(text, /GIT_COMMITTER_IDENT/u, `${file} does not name the committer ident source`)
+      assert.match(text, /GIT_AUTHOR_EMAIL/u, `${file} does not name the author env override`)
+      assert.match(text, /GIT_COMMITTER_EMAIL/u, `${file} does not name the committer env override`)
+      assert.match(text, /--author/u, `${file} does not state the single-command --author limit`)
+      assert.match(text, /pre-commit|提交前/u, `${file} does not say where the limit applies`)
+    }
   })
 })

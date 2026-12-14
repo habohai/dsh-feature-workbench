@@ -21,10 +21,12 @@
  * 4. A shared `.git/config` carried a repo-local `[user]` override to a
  *    placeholder address, so every local gate stayed green while the commits
  *    landed outside the author's account. `identity` prints the effective
- *    `name <email>` and its source (system / global / repo-local / worktree),
- *    shows a repo-local override of global, and fails on a placeholder address
- *    using the same rule as the pre-commit hook (`scripts/identity.mjs`). An
- *    unset identity is reported as `(未设置)` and passes, as it does in the hook.
+ *    author and committer `name <email>` Git will use (`git var
+ *    GIT_AUTHOR_IDENT` / `GIT_COMMITTER_IDENT`) and the source of each field
+ *    (system / global / repo-local / worktree / env / command), shows a
+ *    repo-local override of global, and fails on a placeholder address using
+ *    the same rule as the pre-commit hook (`scripts/identity.mjs`). An unset
+ *    identity is reported as `(未设置)` and passes, as it does in the hook.
  *
  * The script is offline by default. It trusts the `origin/main` ref that is
  * already on disk and only touches the network with `--fetch`, because a
@@ -53,7 +55,8 @@ const USAGE = `用法: pnpm run doctor [--fetch] [--json]（pnpm 自带 \`pnpm d
   main      本地 main 不落后、不领先 origin/main（分叉也算漂移）
   upstream  每个本地分支的 branch.<name>.remote / .merge 是单值
   hooks     pre-commit / pre-merge-commit 已装、解析到 scripts/pre-commit 且内容一致
-  identity  生效的提交身份 name <email> 与来源（system / global / repo-local / worktree）；占位邮箱直接失败
+  identity  生效的 author / committer 身份 name <email> 与来源
+            （system / global / repo-local / worktree / env / command）；占位邮箱直接失败
 
 默认离线：用本地已有的 origin/main 比较，不联网。
 
@@ -519,8 +522,20 @@ function checkHooks(repository) {
  * @returns the check result.
  */
 function checkIdentity() {
-  const verdict = evaluateIdentity(readIdentity(git))
-  return verdict.ok ? ok('identity', verdict.summary) : failed('identity', verdict.summary, verdict.fixes)
+  const identity = readIdentity(git)
+  const verdict = evaluateIdentity(identity)
+  const check = verdict.ok ? ok('identity', verdict.summary) : failed('identity', verdict.summary, verdict.fixes)
+  check.identity = {
+    author: {
+      name: { value: identity.author.name.value ?? null, source: identity.author.name.source ?? null },
+      email: { value: identity.author.email.value ?? null, source: identity.author.email.source ?? null },
+    },
+    committer: {
+      name: { value: identity.committer.name.value ?? null, source: identity.committer.name.source ?? null },
+      email: { value: identity.committer.email.value ?? null, source: identity.committer.email.source ?? null },
+    },
+  }
+  return check
 }
 
 /**
