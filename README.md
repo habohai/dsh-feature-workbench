@@ -88,6 +88,7 @@ Workbench（本插件）
   - 每个 PR 记住选中的文件、滚动位置、视图模式与点击行，切走再切回即时恢复；
   - PR 行右键菜单仍是：在 DSH 浏览器打开 PR / 在系统浏览器打开 / 复制链接；
 - **会话标题**：来自 `ctx.sessionTitle`；没有该服务时读会话日志里的 `session/title` 事件，仍没有则显示「未命名会话」。
+- **基本信息角标**：卡片上「基本信息 N 项待补」，展开后是缺项清单与「在会话里说『补全这个需求的基本信息』」。只读提示，点击不发起问答；每次请求现场读 `AGENTS.md` 与 `WORKSPACE.md` 推导，不存状态、不碰 Git。
 
 ## 工具
 
@@ -95,7 +96,8 @@ Workbench（本插件）
 
 | 工具 | 作用 |
 | --- | --- |
-| `workspace_create` | 建 Workspace 和每个仓库的工作树；`repos` 可省略/传空 = 只建 docs（调查用），之后可再调一次补仓库；分支不存在则新建（默认 `feat/<需求>`），存在则直接挂上 |
+| `workspace_create` | 建 Workspace 和每个仓库的工作树，并落 `AGENTS.md` / `GLOSSARY.md`；`repos` 可省略/传空 = 只建 docs（调查用），之后可再调一次补仓库；分支不存在则新建（默认 `feat/<需求>`），存在则直接挂上；默认建完就问基本信息，`interview: false` 关掉 |
+| `workspace_interview` | 问还缺的基本信息并回填 `<Workspace>/AGENTS.md` 的槽位；只在 Agent 回合内可调，5 条人答 + 1 条启动命令确认共一次 10 分钟等待，超时什么都不写 |
 | `workspace_list` | 列出 Workspace、各仓库工作树与文档；也能列项目根目录遗留的 worktree |
 | `workspace_docs_write` | 按 kind 写到固定位置，默认追加并刷新 `WORKSPACE.md` |
 | `workspace_configure` | 参考仓库增删/刷新；集成发布分支设置/清除/批量应用/刷新远端 |
@@ -129,6 +131,8 @@ Workbench（本插件）
 
 ```text
 <项目>/feat-dcu-mlu/
+├── AGENTS.md             # 需求入口：5 段 + 基本信息槽位（由问答回填，手改有效）
+├── GLOSSARY.md           # 词汇表：只定义容易被说岔的词
 ├── WORKSPACE.md          # 自动生成：仓库 / 分支 / 文档索引
 ├── taichu-info/          # git worktree，分支 feat/dcu-mlu
 ├── taichu-info-api/      # git worktree，分支 feat/dcu-mlu
@@ -141,6 +145,9 @@ Workbench（本插件）
     └── bugs/20261124-pool-leak.md
 ```
 
+`AGENTS.md` 会随会话自动进入上下文，所以只放**只有它才知道的事**：这是什么、去哪连、怎么起、别碰什么。
+仓库表与文档索引只此一处（`WORKSPACE.md` / `docs/`），它顶部只有一行指针——两份清单抄进来会各自漂移，而且每轮都占上下文。
+
 | 层 | 名字 | 出现在 |
 | --- | --- | --- |
 | 插件 | **Workbench** | 包名 `dsh-feature-workbench`、配置行 `feature-workbench`、页签「工作台」、设置分区「工作台」 |
@@ -148,6 +155,23 @@ Workbench（本插件）
 | 单仓库检出 | **git worktree** | `<Workspace>/<仓库>`、「移除工作树」 |
 
 仍保留 `feature` 字样的只有产品标识（包名/配置行）、旧索引 `FEATURE.md`（读取旧目录）和旧缓存字段（读兼容）。
+
+## 基本信息问答与 AGENTS.md
+
+新 Workspace 根目录会出现 `AGENTS.md` 与 `GLOSSARY.md`；已存在的 `AGENTS.md` 不会被覆盖。
+
+| 段 | 槽位键 | 谁回答 |
+| --- | --- | --- |
+| 产品原型 | `proto.link` | 人 |
+| 测试环境 · 前端 / 后端 / 账号 | `test.env.front` / `test.env.back` / `test.env.creds` | 人 |
+| 怎么启动 | `repo.start` | Agent 先探测候选（`package.json` 脚本 / `Makefile` / Compose），人确认 |
+| 约定与禁忌 | `conventions` | 人 |
+
+- 问答只在 Agent 回合内由 `workspace_interview` 发起，面板不发起；`workspace_create` 建完默认接着问，`interview: false` 跳过。
+- 一次 10 分钟等待覆盖整批；超时什么都不写，迟到的答案不会自动回填——要重答先删掉对应槽位的值再让 Agent 重跑。
+- 只问还会被填的槽位：空槽，或值后面仍带 `<!-- TODO -->` 的槽位。已有值不动；把 `<!-- wb:key -->` 标记删掉即视为「这块归人管」，之后不再问也不写。
+- 回填前会重新读一次文件再填，所以等待期间你手写的值不会被覆盖、删掉的标记不会复活。同一份答案填两次，文件不变。
+- 面板只读地显示「基本信息 N 项待补」与缺项清单（`AGENTS.md` 槽位 + `WORKSPACE.md` 的仓库表；prd/design 不计），角标本身不提供写入口。
 
 ## 绑定账本与缓存
 

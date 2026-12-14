@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { promisify } from 'node:util'
 import { normalizeConfig } from '../src/config.js'
@@ -492,13 +492,13 @@ interface RecordedQuestionCall {
  * @returns the fake service and the calls it recorded.
  */
 function fakeUserQuestions(
-  answer: (questions: readonly AskUserQuestionItem[]) => TimedUserQuestionResult,
+  answer: (questions: readonly AskUserQuestionItem[]) => TimedUserQuestionResult | Promise<TimedUserQuestionResult>,
 ): { service: UserQuestionsServiceLike, calls: RecordedQuestionCall[] } {
   const calls: RecordedQuestionCall[] = []
   const service: UserQuestionsServiceLike = {
     async askTimed(request, callId, timeoutMs) {
       calls.push({ ids: request.questions.map(item => item.id), questions: [...request.questions], callId, timeoutMs })
-      return answer(request.questions)
+      return await answer(request.questions)
     },
   }
   return { service, calls }
@@ -4622,6 +4622,91 @@ describe('workspace_interview', () => {
     const slots = new Map(readSlots(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8')).map(slot => [slot.key, slot.value]))
     assert.equal(slots.get('test.env.front'), 'http://old.example.com')
     assert.equal(slots.get('proto.link'), '答案-proto.link')
+  })
+
+  test('asks a slot the filler may replace, even when it already carries a draft', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    // `待确认 <!-- TODO -->` is still an open slot: filling would replace it, so
+    // leaving it unasked would keep the badge on with no way to follow its advice.
+    const drafted = agentsTemplate('feat-demo', 'docs')
+      .replace('<!-- wb:proto.link --> <!-- TODO -->', '<!-- wb:proto.link --> 待确认 <!-- TODO -->')
+    await writeFile(join(workspaceDir, AGENTS_FILE), drafted, 'utf8')
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-s2')
+
+    const recorded = fake.calls[0] as RecordedQuestionCall
+    assert.ok(recorded.ids.includes('proto.link'), 'a slot carrying a placeholder is still open')
+    assert.equal(result.asked, SLOT_KEYS.length)
+    assert.ok(result.filled.includes('proto.link'))
+    const slots = readSlots(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'))
+    assert.equal(slots.find(slot => slot.key === 'proto.link')?.value, '答案-proto.link')
+    assert.equal(slots.every(slot => !slot.todo), true, 'no placeholder survives a full answer set')
+  })
+
+  test('keeps what the human edits by hand while the questions are on screen', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const template = agentsTemplate('feat-demo', 'docs')
+    await writeFile(join(workspaceDir, AGENTS_FILE), template, 'utf8')
+    // The wait can last ten minutes, and the file is the user's to edit. Here they
+    // fill one slot by hand and delete another marker during it; writing the
+    // snapshot taken before the wait back would overwrite the first and
+    // resurrect the second.
+    const handEdited = fillSlots(template, { 'test.env.front': 'http://hand.example.com' })
+      .replace(/- 账号：<!-- wb:test\.env\.creds --> <!-- TODO -->/u, '- 账号：见共享文档')
+    const fake = fakeUserQuestions(async (questions) => {
+      await writeFile(join(workspaceDir, AGENTS_FILE), handEdited, 'utf8')
+      return { answers: questions.map(item => ({ id: item.id, selected: [], custom: `答案-${item.id}` })) }
+    })
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-s1')
+
+    const content = await readFile(join(workspaceDir, AGENTS_FILE), 'utf8')
+    const slots = new Map(readSlots(content).map(slot => [slot.key, slot.value]))
+    assert.equal(slots.get('test.env.front'), 'http://hand.example.com', 'a hand-written value is never overwritten')
+    assert.equal(slots.has('test.env.creds'), false, 'a marker deleted during the wait stays deleted')
+    assert.doesNotMatch(content, /答案-test\.env\.front/u)
+    assert.doesNotMatch(content, /答案-test\.env\.creds/u)
+    assert.equal(slots.get('proto.link'), '答案-proto.link', 'the untouched slots still take their answers')
+    assert.equal(result.filled.includes('test.env.front'), false, 'a refused slot is not reported as filled')
+  })
+
+  test('refuses a workspace name that could point outside the project root', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+    const parent = dirname(root)
+    const before = (await readdir(parent)).sort()
+
+    await assert.rejects(
+      call(built, 'workspace_interview', { workspace: '../escape' }, root, 'call-interview-h1'),
+      /workspace must be one directory name without separators/u,
+    )
+
+    assert.equal(fake.calls.length, 0, 'nothing is asked for a name that cannot be a Workspace')
+    assert.deepEqual((await readdir(parent)).sort(), before, 'nothing is written outside the project root')
+  })
+
+  test('refuses to scaffold a Workspace that is not there', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    // A typo is a legal directory name, so name validation alone would create a
+    // phantom Workspace holding only a template; the interview answers an
+    // existing Workspace, it does not create one.
+    await assert.rejects(
+      call(built, 'workspace_interview', { workspace: 'feat-typo' }, root, 'call-interview-ghost'),
+      /没有名为 feat-typo 的 Workspace/u,
+    )
+    assert.equal(fake.calls.length, 0)
+    await assert.rejects(stat(join(root, 'feat-typo')))
   })
 
   test('does not ask again until a value is deleted, and re-running changes nothing', { timeout: 30_000 }, async () => {

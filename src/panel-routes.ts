@@ -652,7 +652,7 @@ async function handlePanelRequestInner(
       // Basic information is derived from two files on every request, so the
       // badge agrees with what the Agent just wrote without an invalidation hook.
       const value: Record<string, unknown> = {
-        ...(await timer.time('scan', () => scanCompleteness(root, settings, detailSlot))),
+        ...(await timer.time('scan', () => scanCompleteness(root, detailSlot))),
       }
       const report = timer.report({ ok: true, value })
       noteStages(report.stagesMs)

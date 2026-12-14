@@ -112,16 +112,47 @@ function markerKey(line: string): SlotKey | undefined {
 
 /**
  * Collapse an answer onto the single line that holds its slot.
+ *
+ * This is the only folding rule: the interview normalizes what it asks back the
+ * same way, so "the value read from the file equals the value that was written"
+ * stays true instead of silently reporting `filled: []`.
  * @param value - raw answer, possibly multi-line.
  * @returns one trimmed line; empty when nothing was answered.
  */
-function singleLine(value: string | undefined): string {
+export function singleLine(value: string | undefined): string {
   if (value === undefined) return ''
   return value
     .split('\n')
     .map(line => line.trim())
     .filter(line => line !== '')
     .join(' ')
+}
+
+/**
+ * State of a slot from the text that follows its marker.
+ * @param key - slot the marker names.
+ * @param rest - the rest of that line, marker included in what came before.
+ * @returns the slot's value and whether it still carries the placeholder.
+ */
+function slotStateOf(key: SlotKey, rest: string): SlotState {
+  return {
+    key,
+    value: rest.replace(TODO, '').trim(),
+    todo: rest.includes(TODO),
+  }
+}
+
+/**
+ * Whether a slot still wants an answer, which is also whether filling may replace it.
+ *
+ * A hand-written value is the user's; an empty slot and one still carrying the
+ * placeholder are open. Asking and filling must agree on this, or a slot the
+ * filler would overwrite is never asked about and its badge never clears.
+ * @param slot - current state of one slot.
+ * @returns whether the slot is open.
+ */
+export function isSlotFillable(slot: SlotState): boolean {
+  return slot.value === '' || slot.todo
 }
 
 /**
@@ -138,12 +169,7 @@ export function readSlots(content: string): SlotState[] {
     if (key === undefined) continue
     const match = MARKER.exec(line)
     const end = match === null ? 0 : (match.index ?? 0) + match[0].length
-    const rest = line.slice(end)
-    found.set(key, {
-      key,
-      value: rest.replace(TODO, '').trim(),
-      todo: rest.includes(TODO),
-    })
+    found.set(key, slotStateOf(key, line.slice(end)))
   }
   return SLOT_KEYS
     .filter(key => found.has(key))
@@ -165,7 +191,7 @@ function fillOne(content: string, key: SlotKey, answer: string): string {
   const lineEnd = content.indexOf('\n', markerEnd)
   const rest = content.slice(markerEnd, lineEnd === -1 ? content.length : lineEnd)
   // Anything already written by hand wins; a leftover placeholder may be replaced.
-  if (rest.trim() !== '' && !rest.includes(TODO)) return content
+  if (!isSlotFillable(slotStateOf(key, rest))) return content
   const tail = lineEnd === -1 ? '' : content.slice(lineEnd)
   return `${content.slice(0, markerEnd)} ${answer}${tail}`
 }
@@ -206,15 +232,12 @@ export async function writeFileIfMissing(target: string, content: string): Promi
  * @param workspaceDir - absolute workspace directory.
  * @param settings - normalized plugin settings.
  * @param workspace - workspace name.
- * @returns which files were created.
  */
 export async function ensureAgentsMd(
   workspaceDir: string,
   settings: WorkbenchSettings,
   workspace: string,
-): Promise<{ agents: boolean; glossary: boolean }> {
-  return {
-    agents: await writeFileIfMissing(join(workspaceDir, AGENTS_FILE), agentsTemplate(workspace, settings.docsDir)),
-    glossary: await writeFileIfMissing(join(workspaceDir, GLOSSARY_FILE), GLOSSARY_TEMPLATE),
-  }
+): Promise<void> {
+  await writeFileIfMissing(join(workspaceDir, AGENTS_FILE), agentsTemplate(workspace, settings.docsDir))
+  await writeFileIfMissing(join(workspaceDir, GLOSSARY_FILE), GLOSSARY_TEMPLATE)
 }

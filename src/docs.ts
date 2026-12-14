@@ -134,6 +134,86 @@ function prdTemplate(workspace: string): string {
 }
 
 /**
+ * Heading that owns the repository table in the generated index.
+ *
+ * The badge derivation reads the table back, so both sides take the heading and
+ * the columns from here: a change made on one side alone would otherwise leave
+ * the reader silently wrong.
+ */
+export const REPOSITORY_TABLE_HEADING = '## 仓库工作树'
+
+/** Column labels of the repository table, in order. */
+export const REPOSITORY_TABLE_COLUMNS = ['Worktree', '真实仓库', '分支', '目录'] as const
+
+/** One repository table row, as both the renderer and the parser see it. */
+export interface RepoTableRow {
+  /** Worktree slot / directory name. */
+  slot: string
+  /** Real repository name the slot checks out. */
+  repository: string
+  /** Branch the worktree is on; empty for a detached (contract) worktree. */
+  branch: string
+}
+
+/** A repository row's first cell: the worktree slot, in backticks. */
+const REPOSITORY_ROW = /^\|\s*`([^`]+)`\s*\|/u
+
+/**
+ * Render the repository table.
+ * @param rows - one row per worktree.
+ * @returns the table, header included; an empty placeholder row when there is none.
+ */
+export function renderRepositoryTable(rows: readonly RepoTableRow[]): string {
+  const header = [
+    `| ${REPOSITORY_TABLE_COLUMNS.join(' | ')} |`,
+    `| ${REPOSITORY_TABLE_COLUMNS.map(() => '---').join(' | ')} |`,
+  ].join('\n')
+  const body = rows.length === 0
+    ? '| — | — | — | — |'
+    : rows
+      .map(row => `| \`${row.slot}\` | \`${row.repository}\` | \`${row.branch === '' ? '(detached)' : row.branch}\` | \`${row.slot}\` |`)
+      .join('\n')
+  return `${header}\n${body}`
+}
+
+/** What the repository table of one index looks like. */
+export interface RepositoryTable {
+  /** Whether the document carries the table at all. */
+  present: boolean
+  /** Worktree slots listed, in document order. */
+  slots: string[]
+}
+
+/**
+ * Read the repository table back from a generated index.
+ *
+ * Reading stops at the next heading, which is what keeps the reference
+ * repositories — a different, three-column table — out of the result.
+ * @param content - whole `WORKSPACE.md`.
+ * @returns whether the table is there, and which slots it lists.
+ */
+export function parseRepoTable(content: string): RepositoryTable {
+  const header = `| ${REPOSITORY_TABLE_COLUMNS.join(' | ')} |`
+  const slots: string[] = []
+  let present = false
+  let inSection = false
+  for (const line of content.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('## ')) {
+      inSection = trimmed === REPOSITORY_TABLE_HEADING
+      continue
+    }
+    if (!inSection) continue
+    if (trimmed === header) present = true
+    const match = REPOSITORY_ROW.exec(trimmed)
+    if (match === null) continue
+    slots.push(match[1] as string)
+    present = true
+  }
+  return { present, slots }
+}
+
+/**
  * Render the generated workspace index.
  * @param workspace - workspace name.
  * @param repos - repository table rows.
@@ -148,9 +228,11 @@ function workspaceIndex(
   docsDir: string,
   references: Array<{ slot: string, branch: string, ref: string, present?: boolean }> = [],
 ): string {
-  const repoRows = repos.length === 0
-    ? '| — | — | — | — |'
-    : repos.map(repo => `| \`${repo.name}\` | \`${repo.repository ?? repo.name}\` | \`${repo.branch === '' ? '(detached)' : repo.branch}\` | \`${repo.name}\` |`).join('\n')
+  const table = renderRepositoryTable(repos.map(repo => ({
+    slot: repo.name,
+    repository: repo.repository ?? repo.name,
+    branch: repo.branch,
+  })))
   const docLines = docs.length === 0
     ? '- （尚未写入文档）'
     : docs.map(path => `- [\`${path}\`](${path.split(sep).join('/')})`).join('\n')
@@ -161,11 +243,9 @@ function workspaceIndex(
 > 一个需求一个目录：\`${workspace}/<worktree-slot>\` 是各仓库的工作树；同一真实仓库可以有多个 slot，分支与仓库名保持不变；
 > 文档统一放在 \`${docsDir}/\`，评审与提问、Bug 详情都能从这里查到。
 
-## 仓库工作树
+${REPOSITORY_TABLE_HEADING}
 
-| Worktree | 真实仓库 | 分支 | 目录 |
-| --- | --- | --- | --- |
-${repoRows}
+${table}
 ${references.length === 0 ? '' : `
 ## 参考仓库（只读）
 

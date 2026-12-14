@@ -6,14 +6,15 @@
  * answers land in the `<!-- wb:key -->` slots of the workspace `AGENTS.md`,
  * where the user also writes by hand, so the write rules — ask only what is
  * still empty, never touch a value, never resurrect a deleted marker — matter
- * more than the ask itself.
+ * more than the ask itself. The file is read again right before the write,
+ * because the wait can last ten minutes and the user edits it meanwhile.
  *
  * A timed wait that expires writes nothing. That is the whole of "late answers
  * are not backfilled": the Host delivers a late reply as a new Session message,
  * not as this call's return value, and nothing here listens for it.
  */
 
-import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AskUserQuestionItem, ToolRunContext, UserQuestionsServiceLike, WorkbenchContext } from './dsh.js'
 import type { WorkbenchSettings } from './config.js'
@@ -22,14 +23,16 @@ import {
   SLOT_KEYS,
   ensureAgentsMd,
   fillSlots,
+  isSlotFillable,
   readSlots,
+  singleLine,
   type SlotAnswers,
   type SlotKey,
 } from './agents-md.js'
 import { boundWorkspaceName } from './bound.js'
-import { pathExists } from './git.js'
-import { workspacePath } from './layout.js'
-import { resolveRoot } from './workspaces.js'
+import { isDirectory, pathExists } from './git.js'
+import { requireWorkspaceName, workspacePath } from './layout.js'
+import { listRepositoryDirs, resolveRoot } from './workspaces.js'
 
 /** Foreground wait for the whole question batch: ten minutes (design decision 8). */
 export const INTERVIEW_TIMEOUT_MS = 10 * 60 * 1000
@@ -185,18 +188,7 @@ export async function detectStartCommands(
   workspaceDir: string,
   settings: WorkbenchSettings,
 ): Promise<string[]> {
-  let entries: Array<{ name: string, directory: boolean }> = []
-  try {
-    entries = (await readdir(workspaceDir, { withFileTypes: true }))
-      .filter(entry => !entry.name.startsWith('.'))
-      .map(entry => ({ name: entry.name, directory: entry.isDirectory() }))
-  } catch {
-    return []
-  }
-  const repos = entries
-    .filter(entry => entry.directory && entry.name !== settings.docsDir && entry.name !== 'refs')
-    .map(entry => entry.name)
-    .sort()
+  const repos = await listRepositoryDirs(workspaceDir, settings)
   const candidates: string[] = []
   for (const repo of repos) {
     if (candidates.length >= MAX_START_CANDIDATES) break
@@ -287,17 +279,19 @@ function answerValue(answer: { selected: string[], custom?: string }): string {
   const raw = custom !== ''
     ? custom
     : answer.selected.map(label => label.trim()).filter(label => label !== '').join(' / ')
-  // A slot lives on one line; collapse here so the read-back comparison below
-  // sees exactly what was written.
-  return raw.split('\n').map(line => line.trim()).filter(line => line !== '').join(' ')
+  // A slot lives on one line, and folding happens in exactly one place: the same
+  // helper `fillSlots` applies, so the read-back comparison sees what was written.
+  return singleLine(raw)
 }
 
 /**
  * Ask the missing basic-info questions and write the answers into `AGENTS.md`.
  *
- * Only empty slots are asked, so a filled value is never overwritten and
- * re-answering means deleting the value first. A deleted marker is absent from
- * {@link readSlots} and therefore never asked or written.
+ * Only the slots filling would replace are asked, so a value written by hand is
+ * never overwritten and re-answering means deleting it first. A deleted marker
+ * is absent from {@link readSlots} and is therefore neither asked nor written.
+ * The file is re-read after the wait, so edits made while the questions were on
+ * screen survive the write-back.
  * @param ctx - plugin context carrying the question service.
  * @param settings - normalized plugin settings.
  * @param exec - Agent turn asking the questions.
@@ -317,21 +311,34 @@ export async function runInterview(
   const agent = exec.agent
   if (agent === undefined) throw new Error('workspace_interview 需要 Agent 会话')
 
+  // An explicit name is model-supplied and must be one safe path segment, exactly
+  // as every other entry point treats it: `../x` would otherwise scaffold a file
+  // outside the project root.
+  const explicit = options.workspace === undefined || options.workspace.trim() === ''
+    ? undefined
+    : requireWorkspaceName(options.workspace)
   const root = options.root ?? await resolveRoot(ctx, settings, exec)
-  const workspace = options.workspace ?? await boundWorkspaceName(ctx, root, agent)
+  const workspace = explicit ?? await boundWorkspaceName(ctx, root, agent)
   if (workspace === undefined) {
     throw new Error('无法确定 Workspace：传入 workspace，或先用 working_directory 进入 <Workspace>/<repo> 目录')
   }
   const workspaceDir = options.workspaceDir ?? workspacePath(root, workspace)
   const agentsFile = join(workspaceDir, AGENTS_FILE)
 
+  // Interviewing answers an existing Workspace; it must not create one. A typo in
+  // a legal name would otherwise leave a phantom directory holding only a
+  // template, which no other entry point would ever have created.
+  if (!(await isDirectory(workspaceDir))) throw new Error(`没有名为 ${workspace} 的 Workspace`)
+
   // An old Workspace may predate the entry file. Scaffold it first, otherwise
   // answered slots would be silently dropped: filling a missing marker is a no-op.
   await ensureAgentsMd(workspaceDir, settings, workspace)
   const content = await readFile(agentsFile, 'utf8')
   const slots = readSlots(content)
-  const askable = slots.filter(slot => slot.value === '').map(slot => slot.key)
-  const answered = slots.filter(slot => slot.value !== '').map(slot => slot.key)
+  // Ask exactly what filling would replace, so a slot that carries a leftover
+  // placeholder is asked about instead of keeping the badge on for ever.
+  const askable = slots.filter(slot => isSlotFillable(slot)).map(slot => slot.key)
+  const answered = slots.filter(slot => !isSlotFillable(slot)).map(slot => slot.key)
 
   const candidates = askable.includes('repo.start') ? await detectStartCommands(workspaceDir, settings) : []
   const questions = askable.map(key => questionFor(key, candidates))
@@ -384,12 +391,24 @@ export async function runInterview(
     if (value === '') skipped.push(key)
     else answers[key] = value
   }
-  const next = fillSlots(content, answers)
+  // The human edits this file by hand, and the wait above can last ten minutes:
+  // fill the content that is on disk now, not the snapshot taken before asking.
+  // A value written during the wait is then kept, and a marker deleted during it
+  // is not resurrected — the write rules apply to the file as the user left it.
+  let current: string | undefined
+  try {
+    current = await readFile(agentsFile, 'utf8')
+  } catch {
+    // The file vanished while the questions were open: there is nothing to fill,
+    // and rewriting it would undo the deletion.
+    current = undefined
+  }
+  const next = current === undefined ? undefined : fillSlots(current, answers)
   const filled: SlotKey[] = []
-  if (next !== content) {
+  if (next !== undefined && next !== current) {
     await writeFile(agentsFile, next, 'utf8')
-    // Read back rather than assume: a slot can be refused if its marker vanished
-    // between the read and the write.
+    // Read back rather than assume: a slot is refused when its marker vanished
+    // from the fresh content, so it must not be reported as filled.
     const written = new Map(readSlots(next).map(slot => [slot.key, slot.value]))
     for (const key of askable) {
       const value = answers[key]

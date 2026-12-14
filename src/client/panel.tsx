@@ -2149,6 +2149,8 @@ function FeatureCard(props: {
     return map
   }, [pulls])
   const hasDocs = workspace.docs.length > 0
+  /** The badge's item labels, joined once for the tooltip and the list below. */
+  const missingLabels = (workspace.completeness?.missing ?? []).map(item => item.label).join('、')
   const duplicateRepos = new Set(
     workspace.repos
       .map(repo => repo.repository ?? repo.name)
@@ -2212,7 +2214,7 @@ function FeatureCard(props: {
                 Agent turn, so a click here may only toggle the card. */}
             {workspace.completeness !== undefined && workspace.completeness.count > 0 && (
               <span
-                title={workspace.completeness.missing.map(item => item.label).join('、')}
+                title={missingLabels}
                 style={{ color: TOKEN.muted, fontSize: 10, border: `1px solid ${TOKEN.border}`, borderRadius: 999, padding: '0 6px', flex: 'none' }}
               >
                 基本信息 {workspace.completeness.count} 项待补
@@ -2258,10 +2260,10 @@ function FeatureCard(props: {
           </span>
           {workspace.completeness !== undefined && workspace.completeness.count > 0 && (
             <span
-              title={workspace.completeness.missing.map(item => item.label).join('、')}
+              title={missingLabels}
               style={{ color: TOKEN.muted, fontSize: 10.5, flexBasis: '100%', lineHeight: 1.7 }}
             >
-              缺项：{workspace.completeness.missing.map(item => item.label).join('、')}
+              缺项：{missingLabels}
               {' · '}在会话里说「补全这个需求的基本信息」。
             </span>
           )}

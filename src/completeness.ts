@@ -11,32 +11,26 @@
  *   A marker the user deleted means they took that section over, and a badge
  *   that kept counting it could never be cleared. A missing `AGENTS.md` owes all
  *   of them: none of the answers exists.
- * - The repository table counts as one item when it disagrees with the worktree
- *   directories that are really there. Comparing against the filesystem (a
- *   directory holding a `.git` entry is a registered worktree) keeps this read
- *   free of Git processes, which is what lets the badge be a separate cheap
- *   request instead of a field on the list.
+ * - The repository table counts as one item when it is not there: no
+ *   `WORKSPACE.md`, or no table in it. That is the one table problem a
+ *   regenerate or a re-record fixes. Whether the table agrees with the worktrees
+ *   on disk is deliberately not asked — a half-created worktree or a lagging
+ *   list would then hold the badge on with nothing the interview can answer,
+ *   while an empty table is simply a docs-only Workspace.
  * - `prd` and `design` are documents, not basic information. They never count.
  */
 
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AGENTS_FILE, SLOT_KEYS, readSlots } from './agents-md.js'
 import type { SlotKey } from './agents-md.js'
-import type { WorkbenchSettings } from './config.js'
-import { WORKSPACE_INDEX } from './docs.js'
-import { isDirectory, pathExists } from './git.js'
+import { WORKSPACE_INDEX, parseRepoTable } from './docs.js'
+import { isDirectory } from './git.js'
 import { requireWorkspaceName } from './layout.js'
 import type { PanelCompleteness, PanelCompletenessItem } from './panel-types.js'
 
 /** Item key of the repository table in `WORKSPACE.md`. */
 export const REPOSITORY_TABLE_KEY = 'workspace.repos'
-
-/** Heading that owns the repository table. */
-const REPOSITORY_HEADING = '## 仓库工作树'
-
-/** A repository row's first cell: the worktree slot, in backticks. */
-const REPOSITORY_ROW = /^\|\s*`([^`]+)`\s*\|/u
 
 /** Human labels of the answer slots, matching the template's sections. */
 const SLOT_LABELS: Readonly<Record<SlotKey, string>> = {
@@ -60,52 +54,21 @@ export interface CompletenessSource {
   agents?: string
   /** `WORKSPACE.md` content, or undefined when the file is missing. */
   index?: string
-  /** Worktree directory names the Workspace actually holds. */
-  worktrees: string[]
 }
 
 /**
- * Worktree slots the generated index lists.
- *
- * The reference-repository table is a different section with three columns, so
- * reading stops at the next heading and leaves it out.
- * @param content - whole `WORKSPACE.md`.
- * @returns slots in document order.
- */
-export function readRepositorySlots(content: string): string[] {
-  const slots: string[] = []
-  let inSection = false
-  for (const line of content.split('\n')) {
-    if (line.startsWith('## ')) {
-      inSection = line.trim() === REPOSITORY_HEADING
-      continue
-    }
-    if (!inSection) continue
-    const match = REPOSITORY_ROW.exec(line.trim())
-    if (match === null) continue
-    slots.push(match[1] as string)
-  }
-  return slots
-}
-
-/**
- * Whether the repository table agrees with the worktrees on disk.
+ * Whether `WORKSPACE.md` carries the repository table at all.
  * @param content - `WORKSPACE.md` content, when the file exists.
- * @param worktrees - worktree directory names actually present.
- * @returns whether every worktree is listed and no listed row is stale.
+ * @returns false when the file or its table is missing.
  */
-function repositoryTableMatches(content: string | undefined, worktrees: string[]): boolean {
-  if (content === undefined) return false
-  const listed = readRepositorySlots(content).sort()
-  const present = [...worktrees].sort()
-  if (listed.length !== present.length) return false
-  return listed.every((slot, index) => slot === present[index])
+function hasRepositoryTable(content: string | undefined): boolean {
+  return content !== undefined && parseRepoTable(content).present
 }
 
 /**
- * Derive the missing items from file contents and the worktrees on disk.
+ * Derive the missing items from the two documents.
  * @param workspace - Workspace directory name.
- * @param source - the two documents and the worktree slots.
+ * @param source - the two documents.
  * @returns the missing items, slots first in template order, then the table.
  */
 export function deriveCompleteness(workspace: string, source: CompletenessSource): PanelCompleteness {
@@ -119,43 +82,13 @@ export function deriveCompleteness(workspace: string, source: CompletenessSource
       missing.push({ key: slot.key, label: SLOT_LABELS[slot.key] })
     }
   }
-  if (!repositoryTableMatches(source.index, source.worktrees)) missing.push(REPOSITORY_ITEM)
+  if (!hasRepositoryTable(source.index)) missing.push(REPOSITORY_ITEM)
   return {
     workspace,
     count: missing.length,
     missing,
     scannedAt: new Date().toISOString(),
   }
-}
-
-/**
- * Worktree slots present in a Workspace directory.
- *
- * A worktree carries a `.git` entry whether it is a linked worktree (a file) or
- * a full checkout (a directory), so this says "registered worktree" without
- * starting a Git process. The docs directory, the reference repositories, and
- * dot directories are not development worktrees.
- * @param workspaceDir - absolute Workspace directory.
- * @param settings - normalized plugin settings.
- * @returns the worktree slot names, sorted.
- */
-export async function scanWorktreeSlots(
-  workspaceDir: string,
-  settings: WorkbenchSettings,
-): Promise<string[]> {
-  let entries
-  try {
-    entries = await readdir(workspaceDir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-  const slots: string[] = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    if (entry.name.startsWith('.') || entry.name === settings.docsDir || entry.name === 'refs') continue
-    if (await pathExists(join(workspaceDir, entry.name, '.git'))) slots.push(entry.name)
-  }
-  return slots.sort()
 }
 
 /**
@@ -174,30 +107,26 @@ async function readText(path: string): Promise<string | undefined> {
 /**
  * Scan one Workspace and derive what is still missing.
  *
- * Reads `AGENTS.md`, `WORKSPACE.md`, and the Workspace's directory entries. It
- * runs no Git and writes nothing, so the panel can call it per card.
+ * Reads `AGENTS.md` and `WORKSPACE.md`. It runs no Git and writes nothing, so
+ * the panel can call it per card.
  * @param root - canonical project root.
- * @param settings - normalized plugin settings.
  * @param slot - Workspace directory name.
  * @returns the missing items for that Workspace.
  * @throws when the project has no Workspace with that name.
  */
 export async function scanCompleteness(
   root: string,
-  settings: WorkbenchSettings,
   slot: string,
 ): Promise<PanelCompleteness> {
   const workspace = requireWorkspaceName(slot)
   const workspaceDir = join(root, workspace)
   if (!(await isDirectory(workspaceDir))) throw new Error(`没有名为 ${workspace} 的 Workspace`)
-  const [agents, index, worktrees] = await Promise.all([
+  const [agents, index] = await Promise.all([
     readText(join(workspaceDir, AGENTS_FILE)),
     readText(join(workspaceDir, WORKSPACE_INDEX)),
-    scanWorktreeSlots(workspaceDir, settings),
   ])
   return deriveCompleteness(workspace, {
     ...(agents === undefined ? {} : { agents }),
     ...(index === undefined ? {} : { index }),
-    worktrees,
   })
 }
