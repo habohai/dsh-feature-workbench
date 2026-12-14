@@ -1527,7 +1527,7 @@ test('opening a tab issues one list request and one event stream before the rest
   }
 })
 
-test('a project with no Workspace shows an explicit empty state', async () => {
+test('a project with no Workspace shows an explicit empty state only after the first list', async () => {
   const empty = {
     root: '/tmp/project',
     workspaces: [],
@@ -1538,48 +1538,36 @@ test('a project with no Workspace shows an explicit empty state', async () => {
     scannedAt: new Date().toISOString(),
     truncated: false,
   }
-  const admin = await mountPanel({ mode: 'admin', list: empty })
+  // Hold the list until the first paint is observed: the empty state is only
+  // correct once the list has answered, so it must not be on screen while the
+  // panel is still loading.
+  let releaseAdmin = () => {}
+  const adminGate = new Promise(resolve => { releaseAdmin = resolve })
+  const admin = await mountPanel({ mode: 'admin', list: empty, listGate: adminGate })
   try {
-    await waitFor(() => /还没有 Workspace/u.test(admin.text()), 'the empty state')
+    await waitFor(() => /正在扫描项目/u.test(admin.text()), 'the admin first-paint spinner')
+    assert.doesNotMatch(admin.text(), /还没有 Workspace/u, 'the empty state must not paint before the list answers')
+    releaseAdmin()
+    await waitFor(() => /还没有 Workspace/u.test(admin.text()), 'the admin empty state')
     assert.doesNotMatch(admin.text(), /正在扫描项目/u, 'the empty state replaces the spinner')
     assert.match(admin.text(), /还没有 Workspace/u)
   } finally {
+    releaseAdmin()
     admin.unmount()
   }
 
-  const session = await mountPanel({ mode: 'session', list: empty })
+  let releaseSession = () => {}
+  const sessionGate = new Promise(resolve => { releaseSession = resolve })
+  const session = await mountPanel({ mode: 'session', list: empty, listGate: sessionGate })
   try {
-    await waitFor(() => /没有绑定 Workspace/u.test(session.text()), 'the empty state')
+    await waitFor(() => /正在扫描项目/u.test(session.text()), 'the session first-paint spinner')
+    assert.doesNotMatch(session.text(), /没有绑定 Workspace/u, 'the empty state must not paint before the list answers')
+    releaseSession()
+    await waitFor(() => /没有绑定 Workspace/u.test(session.text()), 'the session empty state')
     assert.doesNotMatch(session.text(), /正在扫描项目/u)
     assert.match(session.text(), /没有绑定 Workspace/u)
   } finally {
+    releaseSession()
     session.unmount()
-  }
-})
-
-test('the admin empty state waits for the first list before replacing the spinner', async () => {
-  let releaseList = () => {}
-  const listGate = new Promise(resolve => { releaseList = resolve })
-  const empty = {
-    root: '/tmp/project',
-    workspaces: [],
-    legacy: [],
-    warnings: [],
-    boundWorkspace: '',
-    boundRepo: '',
-    scannedAt: new Date().toISOString(),
-    truncated: false,
-  }
-  const admin = await mountPanel({ mode: 'admin', list: empty, listGate })
-  try {
-    await waitFor(() => /正在扫描项目/u.test(admin.text()), 'the first-paint spinner')
-    assert.doesNotMatch(admin.text(), /还没有 Workspace/u, 'the empty state must not paint before the list answers')
-
-    releaseList()
-    await waitFor(() => /还没有 Workspace/u.test(admin.text()), 'the empty state')
-    assert.doesNotMatch(admin.text(), /正在扫描项目/u, 'the empty state replaces the spinner')
-  } finally {
-    releaseList()
-    admin.unmount()
   }
 })

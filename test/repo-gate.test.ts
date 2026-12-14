@@ -251,8 +251,9 @@ describe('commit identity gate', () => {
 
     assert.notEqual(result.status, 0)
     const output = `${result.stdout}${result.stderr}`
-    assert.match(output, /test <test@example\.com>/)
+    assert.match(output, /author test <test@example\.com>（来源：repo-local/u)
     assert.match(output, /git config --local --remove-section user/)
+    assert.doesNotMatch(output, /unset GIT_AUTHOR_EMAIL/u, 'the placeholder came from config, not env')
     assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
   })
 
@@ -353,9 +354,43 @@ describe('commit identity gate', () => {
 
     assert.notEqual(result.status, 0)
     const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /author dev <test@example\.com>（来源：[^）]*email=command/u)
     assert.match(output, /email=command/u)
     assert.match(output, /-c user\.email/u)
+    assert.doesNotMatch(output, /unset GIT_AUTHOR_EMAIL/u)
     assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('a real committer env override does not hide the placeholder author config fix', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    succeed(repo, 'git', ['config', 'user.email', 'test@example.com'])
+    succeed(repo, 'git', ['config', 'user.name', 'test'])
+    const globalConfig = join(scratch('hook-global-'), 'gitconfig')
+    writeFileSync(globalConfig, '[user]\n\tname = Global Real\n\temail = global@fixture.dev\n')
+    const overrides = {
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_COMMITTER_NAME: 'Real Committer',
+      GIT_COMMITTER_EMAIL: 'real@fixture.dev',
+    }
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const rejected = commit(repo, stubPnpm(), 'placeholder author with real committer env', overrides)
+
+    assert.notEqual(rejected.status, 0)
+    const output = `${rejected.stdout}${rejected.stderr}`
+    assert.match(output, /author test <test@example\.com>（来源：repo-local/u)
+    assert.doesNotMatch(output, /committer .*占位邮箱|占位邮箱.*committer/u)
+    assert.match(output, /git config --local --remove-section user/)
+    assert.doesNotMatch(output, /unset GIT_AUTHOR_EMAIL/u)
+    assert.doesNotMatch(output, /unset GIT_COMMITTER_EMAIL/u)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+
+    succeed(repo, 'git', ['config', '--local', '--remove-section', 'user'])
+    const repaired = commit(repo, stubPnpm(), 'after the config repair', overrides)
+    assert.equal(repaired.status, 0, `${repaired.stdout}${repaired.stderr}`)
+    assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%s']).stdout.trim(), 'after the config repair')
   })
 
   test('the hook refuses the commit when scripts/identity.mjs is missing', () => {
