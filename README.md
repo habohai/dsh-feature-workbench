@@ -283,8 +283,9 @@ pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值�
 同一份正文重复执行结果一致，不改任何文件。
 
 `pnpm install` 会顺带跑 `prepare`（`scripts/install-hooks.sh`），把 `scripts/pre-commit` 链成 `.git/hooks/pre-commit`
-与 `.git/hooks/pre-merge-commit`：提交与合并先过提交身份检查（占位邮箱拒绝，并给出清掉 repo-local `[user]` 的修法），
-再跑 `pnpm check`。身份检查只在本地钩子里，CI 不跑钩子、不受影响。CI 在 `.github/workflows/ci.yml`，
+与 `.git/hooks/pre-merge-commit`：提交与合并先过提交身份检查（占位邮箱拒绝，并按生效层给出修法：repo-local 清掉
+`[user]`，global / system / worktree 改对应作用域），再跑 `pnpm check`。钩子找不到 `node` 或
+`scripts/identity.mjs` 时报错并拒绝提交，不会静默跳过身份检查。身份检查只在本地钩子里，CI 不跑钩子、不受影响。CI 在 `.github/workflows/ci.yml`，
 每次 push 与 PR 都先用 `jdx/mise-action` 按同一份 `mise.toml` 装工具链，再跑同一条
 `pnpm install --frozen-lockfile && pnpm check`。`--no-verify` 能绕过本地钩子，
 但绕过的是唯一挡在假绿前面的检查：红了就修，别静默跳过。
@@ -293,9 +294,11 @@ pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值�
 卡在一个会清空 `src/` 的死提交上，存在了一整天）、每个分支的 `branch.<name>.remote` / `.merge` 是否单值
 （事故：`.git/config` 里重复的 `[branch "main"]` 让 `git pull` 报 `Cannot rebase onto multiple branches`）、
 `pre-commit` / `pre-merge-commit` 是否已装、解析到 `scripts/pre-commit` 且内容逐字节一致（Git 对跑不起来
-的钩子静默跳过），以及生效的提交身份 `name <email>` 与来源（global / repo-local）：repo-local `[user]` 覆盖
-global 时会在来源里标出，占位邮箱（`example.com`、`.invalid` 等保留示例/测试域，判定与钩子共用
-`scripts/identity.mjs`）直接失败并给出修法（事故：共享 `.git/config` 的 repo-local `[user]` 覆盖成
+的钩子静默跳过），以及生效的提交身份 `name <email>` 与来源（system / global / repo-local / worktree）：repo-local `[user]` 覆盖
+global 时会在来源里标出；未设置时显示 `(未设置)` / `未配置` 并判通过（钩子同样留给 Git），占位邮箱
+（`example.com`、`.invalid` 等保留示例/测试域，判定与钩子共用 `scripts/identity.mjs`）直接失败并给出按生效层
+（system / global / repo-local / worktree）的修法，来源未知时用 `git config --show-origin --get user.email` 定位
+（事故：共享 `.git/config` 的 repo-local `[user]` 覆盖成
 `test <test@example.com>`，一批提交落在本人账号之外，而本地门禁与 CI 全绿）。每条一行结论，失败时给出修法并以非零退出；默认离线，只有加 `--fetch` 才会 `git fetch`。
 **必须写 `pnpm run doctor`**：pnpm 自带同名的 `doctor`（检查 pnpm 安装本身），内置命令会先于同名脚本被派发。
 

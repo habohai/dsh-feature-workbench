@@ -298,150 +298,142 @@ async function repoWithBody(body) {
   return directory
 }
 
+/**
+ * Run one attempt against a fixture repository and fake desktop tools, removing
+ * both afterwards.
+ * @param body - contents of PR_BODY.md.
+ * @param toolsOptions - exit status the fake opener and clipboard tools report.
+ * @param attempt - receives the CLI runner and the fake tools' log directory.
+ */
+async function withPrLinkTools(body, toolsOptions, attempt) {
+  const directory = await repoWithBody(body)
+  const tools = await fakeShellTools(toolsOptions)
+  try {
+    await attempt(args => runCliWithEnv(directory, args, tools.env), tools.log)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+    await rm(tools.root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Split a command's stdout into its lines.
+ * @param result - finished child process.
+ * @returns trimmed lines.
+ */
+function stdoutLines(result) {
+  return result.stdout.trim().split('\n')
+}
+
 test('a successful open and copy prints one confirmation instead of the URL', { skip: !FAKES_SUPPORTED }, async () => {
   const body = '# Demo change\n\n中文正文。\n'
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools()
-  try {
-    const result = runCliWithEnv(directory, [], tools.env)
+  await withPrLinkTools(body, {}, async (run, log) => {
+    const result = run([])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.equal(lines.length, 1, `expected one confirmation line, got:\n${result.stdout}`)
     assert.doesNotMatch(result.stdout, /https:\/\/github\.com/u, 'the full compare URL stays out of stdout')
     assert.match(lines[0], /^pr-link: opened the compare page with .+ and copied the body to the clipboard with /u)
     assert.equal(result.stderr, '')
 
-    const invoked = await fakeInvocations(tools.log)
+    const invoked = await fakeInvocations(log)
     assert.match(invoked.openedUrl, new RegExp(`^https://github\\.com/${REPOSITORY}/compare/main\\.\\.\\.feat/demo\\?`, 'u'))
     assert.equal(parameter(invoked.openedUrl, 'body'), body, 'the browser still got the whole body')
     assert.equal(invoked.clipboard, body, 'the clipboard still got the whole body')
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('--print-url prints the full link even when open and copy succeed', { skip: !FAKES_SUPPORTED }, async () => {
   const body = '# Demo change\n\nBody.\n'
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools()
-  try {
-    const result = runCliWithEnv(directory, ['--print-url'], tools.env)
+  await withPrLinkTools(body, {}, async (run, log) => {
+    const result = run(['--print-url'])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.equal(lines.length, 2, `expected the link and one confirmation, got:\n${result.stdout}`)
     assert.match(lines[0], new RegExp(`^https://github\\.com/${REPOSITORY}/compare/main\\.\\.\\.feat/demo\\?`, 'u'))
     assert.equal(parameter(lines[0], 'body'), body)
     assert.match(lines[1], /^pr-link: opened the compare page with .+ and copied the body to the clipboard with /u)
-    const invoked = await fakeInvocations(tools.log)
+    const invoked = await fakeInvocations(log)
     assert.equal(parameter(invoked.openedUrl, 'body'), body)
     assert.equal(invoked.clipboard, body)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('--no-open still prints the link and copies the body', { skip: !FAKES_SUPPORTED }, async () => {
   const body = '# Demo change\n\nBody.\n'
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools()
-  try {
-    const result = runCliWithEnv(directory, ['--no-open'], tools.env)
+  await withPrLinkTools(body, {}, async (run, log) => {
+    const result = run(['--no-open'])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.equal(lines.length, 2, `expected the link and the copy confirmation, got:\n${result.stdout}`)
     assert.match(lines[0], new RegExp(`^https://github\\.com/${REPOSITORY}/compare/main\\.\\.\\.feat/demo\\?`, 'u'))
     assert.equal(parameter(lines[0], 'body'), body)
     assert.match(lines[1], /^pr-link: body copied to the clipboard with /u)
-    const invoked = await fakeInvocations(tools.log)
+    const invoked = await fakeInvocations(log)
     assert.equal(invoked.openedUrl, undefined, 'no browser was opened')
     assert.equal(invoked.clipboard, body)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('--no-clipboard still prints the link and opens the browser', { skip: !FAKES_SUPPORTED }, async () => {
   const body = '# Demo change\n\nBody.\n'
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools()
-  try {
-    const result = runCliWithEnv(directory, ['--no-clipboard'], tools.env)
+  await withPrLinkTools(body, {}, async (run, log) => {
+    const result = run(['--no-clipboard'])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.equal(lines.length, 2, `expected the link and the open confirmation, got:\n${result.stdout}`)
     assert.match(lines[0], new RegExp(`^https://github\\.com/${REPOSITORY}/compare/main\\.\\.\\.feat/demo\\?`, 'u'))
     assert.equal(parameter(lines[0], 'body'), body)
     assert.match(lines[1], /^pr-link: opened the compare page with /u)
-    const invoked = await fakeInvocations(tools.log)
+    const invoked = await fakeInvocations(log)
     assert.equal(parameter(invoked.openedUrl, 'body'), body)
     assert.equal(invoked.clipboard, undefined, 'the clipboard was left alone')
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('a browser that fails to open prints the link and keeps the failure notice', { skip: !FAKES_SUPPORTED }, async () => {
   const body = '# Demo change\n\nBody.\n'
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools({ openStatus: 1 })
-  try {
-    const result = runCliWithEnv(directory, [], tools.env)
+  await withPrLinkTools(body, { openStatus: 1 }, async (run, log) => {
+    const result = run([])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.match(lines[0], new RegExp(`^https://github\\.com/${REPOSITORY}/compare/main\\.\\.\\.feat/demo\\?`, 'u'))
     assert.equal(parameter(lines[0], 'body'), body)
     assert.match(result.stdout, /^pr-link: body copied to the clipboard with .+$/mu)
     assert.match(result.stderr, /^pr-link: (open|xdg-open) exited with 1$/mu)
-    const invoked = await fakeInvocations(tools.log)
+    const invoked = await fakeInvocations(log)
     assert.equal(invoked.clipboard, body)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('a clipboard that fails prints the link and keeps the failure notice', { skip: !FAKES_SUPPORTED }, async () => {
   const body = '# Demo change\n\nBody.\n'
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools({ clipboardStatus: 1 })
-  try {
-    const result = runCliWithEnv(directory, [], tools.env)
+  await withPrLinkTools(body, { clipboardStatus: 1 }, async (run) => {
+    const result = run([])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.match(lines[0], new RegExp(`^https://github\\.com/${REPOSITORY}/compare/main\\.\\.\\.feat/demo\\?`, 'u'))
     assert.equal(parameter(lines[0], 'body'), body)
     assert.match(result.stdout, /^pr-link: opened the compare page with .+$/mu)
     assert.match(result.stderr, /^pr-link: (pbcopy|xclip|wl-copy) exited with 1$/mu)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('a body over the URL budget still says it downgraded while staying quiet', { skip: !FAKES_SUPPORTED }, async () => {
   const body = `# Big\n\n${'a'.repeat(MAX_ENCODED_BODY)}\n`
-  const directory = await repoWithBody(body)
-  const tools = await fakeShellTools()
-  try {
-    const result = runCliWithEnv(directory, [], tools.env)
+  await withPrLinkTools(body, {}, async (run, log) => {
+    const result = run([])
     assert.equal(result.status, 0, result.stderr)
-    const lines = result.stdout.trim().split('\n')
+    const lines = stdoutLines(result)
     assert.equal(lines.length, 2, `expected the downgrade notice and one confirmation, got:\n${result.stdout}`)
     assert.match(lines[0], /over the 7000-byte URL budget; the link prefills the title only/u)
     assert.match(lines[1], /^pr-link: opened the compare page with .+ and copied the body to the clipboard with /u)
     assert.doesNotMatch(result.stdout, /https:\/\/github\.com/u)
-    const invoked = await fakeInvocations(tools.log)
+    const invoked = await fakeInvocations(log)
     assert.equal(parameter(invoked.openedUrl, 'body'), undefined, 'the link carries the title only')
     assert.equal(parameter(invoked.openedUrl, 'title'), 'Big')
     assert.equal(invoked.clipboard, body, 'the clipboard still carries the whole body')
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-    await rm(tools.root, { recursive: true, force: true })
-  }
+  })
 })
 
 test('help names --print-url and the quiet output', () => {

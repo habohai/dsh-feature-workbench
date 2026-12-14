@@ -1556,3 +1556,30 @@ test('a project with no Workspace shows an explicit empty state', async () => {
     session.unmount()
   }
 })
+
+test('the admin empty state waits for the first list before replacing the spinner', async () => {
+  let releaseList = () => {}
+  const listGate = new Promise(resolve => { releaseList = resolve })
+  const empty = {
+    root: '/tmp/project',
+    workspaces: [],
+    legacy: [],
+    warnings: [],
+    boundWorkspace: '',
+    boundRepo: '',
+    scannedAt: new Date().toISOString(),
+    truncated: false,
+  }
+  const admin = await mountPanel({ mode: 'admin', list: empty, listGate })
+  try {
+    await waitFor(() => /正在扫描项目/u.test(admin.text()), 'the first-paint spinner')
+    assert.doesNotMatch(admin.text(), /还没有 Workspace/u, 'the empty state must not paint before the list answers')
+
+    releaseList()
+    await waitFor(() => /还没有 Workspace/u.test(admin.text()), 'the empty state')
+    assert.doesNotMatch(admin.text(), /正在扫描项目/u, 'the empty state replaces the spinner')
+  } finally {
+    releaseList()
+    admin.unmount()
+  }
+})

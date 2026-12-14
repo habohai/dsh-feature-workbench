@@ -21,9 +21,10 @@
  * 4. A shared `.git/config` carried a repo-local `[user]` override to a
  *    placeholder address, so every local gate stayed green while the commits
  *    landed outside the author's account. `identity` prints the effective
- *    `name <email>` and its source (repo-local / global), shows a repo-local
- *    override of global, and fails on a placeholder address using the same
- *    rule as the pre-commit hook (`scripts/identity.mjs`).
+ *    `name <email>` and its source (system / global / repo-local / worktree),
+ *    shows a repo-local override of global, and fails on a placeholder address
+ *    using the same rule as the pre-commit hook (`scripts/identity.mjs`). An
+ *    unset identity is reported as `(未设置)` and passes, as it does in the hook.
  *
  * The script is offline by default. It trusts the `origin/main` ref that is
  * already on disk and only touches the network with `--fetch`, because a
@@ -33,7 +34,7 @@
 import { spawnSync } from 'node:child_process'
 import { accessSync, constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { evaluateIdentity, readIdentity } from './identity.mjs'
+import { createGitRunner, evaluateIdentity, hookFreeEnvironment, readIdentity } from './identity.mjs'
 
 /** The two hooks the gate owns. Both must be installed. */
 const HOOKS = ['pre-commit', 'pre-merge-commit']
@@ -52,7 +53,7 @@ const USAGE = `用法: pnpm run doctor [--fetch] [--json]（pnpm 自带 \`pnpm d
   main      本地 main 不落后、不领先 origin/main（分叉也算漂移）
   upstream  每个本地分支的 branch.<name>.remote / .merge 是单值
   hooks     pre-commit / pre-merge-commit 已装、解析到 scripts/pre-commit 且内容一致
-  identity  生效的提交身份 name <email> 与来源（global / repo-local）；占位邮箱直接失败
+  identity  生效的提交身份 name <email> 与来源（system / global / repo-local / worktree）；占位邮箱直接失败
 
 默认离线：用本地已有的 origin/main 比较，不联网。
 
@@ -62,41 +63,15 @@ const USAGE = `用法: pnpm run doctor [--fetch] [--json]（pnpm 自带 \`pnpm d
 `
 
 /**
- * Environment for every Git command this script runs.
+ * Environment and runner for every Git command this script runs.
  *
  * Git sets `GIT_DIR`, `GIT_INDEX_FILE` and friends before running a hook, so
  * `git` from here would otherwise ignore its working directory and act on the
- * repository that triggered the hook. The list comes from
- * `git rev-parse --local-env-vars` — the same command `scripts/pre-commit`
- * uses — instead of a second hand-maintained copy. The query itself tolerates
- * those variables, so it can run before they are removed.
- * @returns a copy of the environment without Git's repository-local variables.
+ * repository that triggered the hook. The stripping lives in
+ * `scripts/identity.mjs`, shared with the hook's own gate.
  */
-function hookFreeEnvironment() {
-  const environment = { ...process.env }
-  const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' })
-  for (const name of (listing.stdout ?? '').split('\n')) {
-    if (name) delete environment[name]
-  }
-  return environment
-}
-
-/** Environment for every Git command this script runs. */
 const environment = hookFreeEnvironment()
-
-/**
- * Run Git and return its result, never throwing.
- * @param argv - arguments after `git`.
- * @returns the completed result.
- */
-function git(argv) {
-  const result = spawnSync('git', argv, {
-    encoding: 'utf8',
-    env: environment,
-  })
-  if (result.error) return { status: -1, stdout: '', stderr: result.error.message }
-  return { status: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
-}
+const git = createGitRunner(environment)
 
 /**
  * First non-empty line of a command's error output.
@@ -326,7 +301,7 @@ function checkMain(fetched) {
       ? '没有 origin/main（从未 fetch 过？）'
       : '这个仓库没有 origin 远端'
     return failed('main', `无法判断：${reason}`, [
-      remotes.includes('origin') ? 'git fetch origin（或 pnpm doctor --fetch）' : 'git remote add origin <url> 后再 git fetch origin',
+      remotes.includes('origin') ? 'git fetch origin（或 pnpm run doctor --fetch）' : 'git remote add origin <url> 后再 git fetch origin',
     ])
   }
 
@@ -524,7 +499,7 @@ function checkHooks(repository) {
   if (problems.length > 0) {
     return failed('hooks', problems.join('；'), [
       'sh scripts/install-hooks.sh 重新链接（链到它按仓库拓扑选出的源）',
-      '改完再跑一次 pnpm doctor 确认三条都通过',
+      '改完再跑一次 pnpm run doctor 确认四项都通过',
     ])
   }
 

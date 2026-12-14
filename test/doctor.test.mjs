@@ -556,7 +556,25 @@ describe('commit identity', () => {
     assert.doesNotMatch(result.stdout, /--remove-section user/m)
   })
 
-  test('a missing identity fails and names both keys', () => {
+  test('a placeholder from the system config fails with the system fix', () => {
+    const repo = repository()
+    git(repo, ['config', '--local', '--remove-section', 'user'])
+    const emptyGlobal = join(scratch('doctor-global-empty-'), 'gitconfig')
+    writeFileSync(emptyGlobal, '')
+    const systemConfig = join(scratch('doctor-system-'), 'gitconfig')
+    writeFileSync(systemConfig, '[user]\n\tname = System Placeholder\n\temail = system@example.com\n')
+    const systemEnvironment = { ...environment, GIT_CONFIG_GLOBAL: emptyGlobal, GIT_CONFIG_SYSTEM: systemConfig }
+    delete systemEnvironment.GIT_CONFIG_NOSYSTEM
+
+    const result = runDoctor(repo, [], systemEnvironment)
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*System Placeholder <system@example\.com>（来源：system）$/m)
+    assert.match(result.stdout, /git config --system user\.email/)
+    assert.doesNotMatch(result.stdout, /--remove-section user/m)
+  })
+
+  test('a missing identity is reported without failing, matching the hook', () => {
     const repo = repository()
     git(repo, ['config', '--local', '--remove-section', 'user'])
     const emptyGlobal = join(scratch('doctor-global-empty-'), 'gitconfig')
@@ -564,10 +582,9 @@ describe('commit identity', () => {
 
     const result = runDoctor(repo, [], { ...environment, GIT_CONFIG_GLOBAL: emptyGlobal })
 
-    assert.equal(result.status, 1, output(result))
-    assert.match(result.stdout, /^identity\s+FAIL\s+无法确定提交身份：\(未设置\) <\(未设置\)>（来源：未配置）$/m)
-    assert.match(result.stdout, /git config --global user\.name/)
-    assert.match(result.stdout, /git config --global user\.email/)
+    assert.equal(result.status, 0, output(result))
+    assert.match(result.stdout, /^identity\s+OK\s+\(未设置\) <\(未设置\)>（来源：未配置）$/m)
+    assert.doesNotMatch(result.stdout, /修法:/u)
   })
 
   test('--json carries the identity check, its summary and its fixes', () => {
@@ -588,6 +605,11 @@ describe('commit identity', () => {
 })
 
 describe('documentation', () => {
+  test('no doctor text still counts three checks', () => {
+    const source = readFileSync(join(root, 'scripts/doctor.mjs'), 'utf8')
+    assert.doesNotMatch(source, /三条|三项|三件/u)
+  })
+
   test('README and USAGE describe the identity check alongside the others', () => {
     const readme = readFileSync(join(root, 'README.md'), 'utf8')
     const usage = readFileSync(join(root, 'docs/USAGE.md'), 'utf8')
@@ -595,7 +617,11 @@ describe('documentation', () => {
     assert.match(readme, /检查四件/u, 'README still counts three doctor checks')
     assert.doesNotMatch(readme, /检查三件/u)
     assert.match(readme, /提交身份/u)
+    assert.match(readme, /system \/ global \/ repo-local \/ worktree/u)
+    assert.match(readme, /\(未设置\)/u)
     assert.match(usage, /提交身份/u)
     assert.match(usage, /identity/u)
+    assert.match(usage, /system \/ global \/ repo-local \/ worktree/u)
+    assert.match(usage, /\(未设置\)/u)
   })
 })
