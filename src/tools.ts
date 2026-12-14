@@ -19,6 +19,8 @@ import type {
 } from './dsh.js'
 import { migrateLegacyWorktrees } from './migrate.js'
 import type { MigrateArgs, MigrateResult } from './migrate.js'
+import { runInterview, summarizeInterview, userQuestionsOf } from './interview.js'
+import type { InterviewResult } from './interview.js'
 import { ensureDocsTree, syncWorkspaceIndex, writeDoc } from './docs.js'
 import { DOC_KINDS, requireWorkspaceName, workspacePath } from './layout.js'
 import { invalidatePanel } from './panel-data.js'
@@ -160,6 +162,11 @@ function renderCreate(value: CreateResult): string {
   }
   lines.push(`docs: ${value.docs.files.length} file(s) under ${value.docs.dir}`)
   lines.push(`index: ${value.workspaceFile}`)
+  if (value.interview !== undefined) {
+    lines.push(value.interview.pending
+      ? 'interview: 问答超时（10 分钟），本次未回填'
+      : `interview: 问了 ${String(value.interview.asked)} 项，回填 ${String(value.interview.filled.length)} 项`)
+  }
   if (value.entered !== '') lines.push(`entered: ${value.entered}`)
   for (const warning of value.warnings) lines.push(`warning: ${warning}`)
   return lines.join('\n')
@@ -206,6 +213,12 @@ function renderList(value: ListResult): string {
   }
   for (const warning of value.warnings) lines.push(`warning: ${warning}`)
   return lines.join('\n')
+}
+
+/** Arguments of `workspace_create`: the create call plus the interview switch. */
+interface CreateToolArgs extends CreateArgs {
+  /** Ask the basic-info questions after creating; defaults to true. */
+  interview?: boolean
 }
 
 /** Arguments of `workspace_docs_write`. */
@@ -265,7 +278,7 @@ interface ListArgs {
  * @param settings - normalized plugin settings.
  */
 export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings): void {
-  ctx.tools.register(tool<CreateArgs, CreateResult>({
+  ctx.tools.register(tool<CreateToolArgs, CreateResult>({
     name: 'workspace_create',
     description:
       'Create one Workspace directory for a requirement that needs its own branch or spans several repositories, '
@@ -276,7 +289,8 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL without a local '
       + 'checkout is cloned to <project>/<repo> first. Pass repos: [] to create a docs-only Workspace for an '
       + 'investigation, then add repositories later with the same tool. Entering a worktree binds this Session to '
-      + 'the Workspace. Returns each worktree path and branch.',
+      + 'the Workspace. By default it then asks the basic-info questions that fill the Workspace AGENTS.md, so the '
+      + 'human answers once; pass interview: false to skip that. Returns each worktree path and branch.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -330,6 +344,10 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           type: 'boolean',
           description: 'Fetch origin before creating, so the base follows the remote trunk. Defaults to true; pass false for an offline run (a failed fetch is non-fatal either way).',
         },
+        interview: {
+          type: 'boolean',
+          description: 'Ask the basic-info questions (AGENTS.md slots) right after creating. Defaults to true; pass false to skip.',
+        },
       },
       required: ['workspace'],
     },
@@ -346,6 +364,19 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
           repos: { type: 'array', items: REPO_SCHEMA },
           references: { type: 'array', items: REFERENCE_SCHEMA },
           docs: DOCS_SCHEMA,
+          interview: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              asked: { type: 'number' },
+              pending: { type: 'boolean' },
+              filled: { type: 'array', items: { type: 'string' } },
+              skipped: { type: 'array', items: { type: 'string' } },
+              answered: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['asked', 'pending', 'filled', 'skipped', 'answered'],
+            description: 'Create-time basic-info interview; absent when it was skipped or unavailable.',
+          },
           entered: { type: 'string' },
           warnings: { type: 'array', items: { type: 'string' } },
         },
@@ -356,7 +387,22 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
     execute: async (args, exec) => {
       const result = await createFeature(ctx, settings, exec, args)
       invalidatePanel(result.root)
-      return result
+      if (args.interview === false || userQuestionsOf(ctx) === undefined) return result
+      if (exec.callId === undefined || exec.agent === undefined) {
+        return { ...result, warnings: [...result.warnings, '问答需要工具调用 id（callId），本次未发起'] }
+      }
+      try {
+        const outcome = await runInterview(ctx, settings, exec, {
+          root: result.root,
+          workspace: result.workspace,
+          workspaceDir: result.workspaceDir,
+        })
+        invalidatePanel(result.root)
+        return { ...result, interview: summarizeInterview(outcome) }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return { ...result, warnings: [...result.warnings, `问答未完成：${message}`] }
+      }
     },
   }))
 
@@ -907,5 +953,98 @@ export function registerMigrationTool(
       render: renderMigrate,
     },
     execute: (args, exec) => migrateLegacyWorktrees(ctx, settings, exec, agents, args),
+  }))
+}
+
+/** Arguments of `workspace_interview`. */
+interface InterviewArgs {
+  workspace?: string
+}
+
+/** Result of `workspace_interview`: the run plus the tool-level verdict. */
+interface InterviewToolResult extends InterviewResult {
+  ok: boolean
+}
+
+/**
+ * Format an interview result for the transcript.
+ * @param value - canonical tool result.
+ * @returns readable summary text.
+ */
+function renderInterview(value: InterviewToolResult): string {
+  if (value.pending) {
+    return `workspace ${value.workspace}：问答超时（${String(Math.round(value.timeoutMs / 1000))} 秒），本次未回填\n`
+      + '迟到的答案不会自动写入；要重答先删掉对应槽位的值再重跑'
+  }
+  if (value.asked === 0) return `workspace ${value.workspace}：基本信息已齐，没有需要问的槽位`
+  const lines = [`workspace ${value.workspace}：问了 ${String(value.asked)} 项，回填 ${String(value.filled.length)} 项`]
+  if (value.filled.length > 0) lines.push(`filled: ${value.filled.join(', ')}`)
+  if (value.skipped.length > 0) lines.push(`skipped: ${value.skipped.join(', ')}`)
+  lines.push(`AGENTS.md: ${value.agentsFile}`)
+  return lines.join('\n')
+}
+
+/**
+ * Register `workspace_interview` where structured questions are available.
+ *
+ * The tool is registered only in a context that can actually reach a human:
+ * without `userQuestions` there is nothing to ask, and a registered tool that
+ * always fails is worse than an absent one. Panel routes never run tools, so
+ * this path is the only caller.
+ * @param ctx - plugin context carrying the question service.
+ * @param settings - normalized plugin settings.
+ */
+export function registerInterviewTool(ctx: WorkbenchContext, settings: WorkbenchSettings): void {
+  if (userQuestionsOf(ctx) === undefined) return
+  ctx.tools.register(tool<InterviewArgs, InterviewToolResult>({
+    name: 'workspace_interview',
+    description:
+      'Ask the human the basic info a Workspace AGENTS.md is for: the prototype link, the front and back test '
+      + 'environment addresses, where test accounts come from, the command that starts the services, and this '
+      + 'requirement\'s conventions. The start command is offered as detected candidates to confirm. One ten-minute '
+      + 'wait covers the batch; answers land in the empty slots of <workspace>/AGENTS.md, and a timeout writes '
+      + 'nothing (a late answer arrives as a new message and is not backfilled). Only empty slots are asked, so a '
+      + 'filled value is never overwritten: to re-answer one, delete that value first. Only callable inside an Agent '
+      + 'turn; the panel cannot ask questions.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        workspace: {
+          type: 'string',
+          description: 'Workspace name. Omit to use the Workspace this Session is working in.',
+        },
+      },
+      required: [],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          root: { type: 'string' },
+          workspace: { type: 'string' },
+          workspaceDir: { type: 'string' },
+          agentsFile: { type: 'string' },
+          asked: { type: 'number' },
+          pending: { type: 'boolean' },
+          filled: { type: 'array', items: { type: 'string' }, description: 'Slot keys written in this run.' },
+          skipped: { type: 'array', items: { type: 'string' }, description: 'Asked slots the human skipped.' },
+          answered: { type: 'array', items: { type: 'string' }, description: 'Slots that already had a value.' },
+          timeoutMs: { type: 'number' },
+        },
+        required: [
+          'ok', 'root', 'workspace', 'workspaceDir', 'agentsFile', 'asked', 'pending',
+          'filled', 'skipped', 'answered', 'timeoutMs',
+        ],
+      },
+      render: renderInterview,
+    },
+    execute: async (args, exec) => {
+      const result = await runInterview(ctx, settings, exec, { workspace: args.workspace })
+      invalidatePanel(result.root)
+      return { ok: !result.pending, ...result }
+    },
   }))
 }
