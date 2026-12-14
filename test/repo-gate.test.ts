@@ -80,15 +80,45 @@ function scratch(prefix: string): string {
 function repository(): string {
   const directory = scratch('hook-fixture-')
   mkdirSync(join(directory, 'scripts'), { recursive: true })
-  const source = join(directory, 'scripts/pre-commit')
-  writeFileSync(source, readFileSync(join(root, 'scripts/pre-commit')), { mode: 0o755 })
-  chmodSync(source, 0o755)
+  for (const name of ['pre-commit', 'identity.mjs']) {
+    const source = join(directory, 'scripts', name)
+    writeFileSync(source, readFileSync(join(root, 'scripts', name)), { mode: 0o755 })
+    chmodSync(source, 0o755)
+  }
   succeed(directory, 'git', ['init', '-q', '-b', 'main'])
-  succeed(directory, 'git', ['config', 'user.email', 'test@example.com'])
-  succeed(directory, 'git', ['config', 'user.name', 'test'])
+  succeed(directory, 'git', ['config', 'user.email', 'dev@fixture.dev'])
+  succeed(directory, 'git', ['config', 'user.name', 'dev'])
   succeed(directory, 'git', ['add', '.'])
   succeed(directory, 'git', ['commit', '-qm', 'init'])
   return directory
+}
+
+/**
+ * Put a stand-in `pnpm` on PATH so a fixture commit stops after the identity
+ * gate instead of running the real checks.
+ * @returns the directory to prepend to PATH.
+ */
+function stubPnpm(): string {
+  const bin = scratch('hook-bin-')
+  const pnpm = join(bin, 'pnpm')
+  writeFileSync(pnpm, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  chmodSync(pnpm, 0o755)
+  return bin
+}
+
+/**
+ * Attempt an empty commit through the installed gate.
+ * @param repo - absolute repository path.
+ * @param bin - directory with the stand-in `pnpm`.
+ * @param subject - commit subject.
+ * @returns the completed result, whatever its exit status.
+ */
+function commit(repo: string, bin: string, subject: string) {
+  return spawnSync('git', ['commit', '-q', '--allow-empty', '-m', subject], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+  })
 }
 
 describe('install-hooks.sh', () => {
@@ -168,5 +198,46 @@ describe('gate wiring', () => {
     assert.match(workflow, /^ {2}pull_request:$/m)
     assert.match(workflow, /pnpm install --frozen-lockfile/)
     assert.match(workflow, /pnpm check/)
+  })
+})
+
+describe('commit identity gate', () => {
+  test('a placeholder email is rejected before the commit lands', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    succeed(repo, 'git', ['config', 'user.email', 'test@example.com'])
+    succeed(repo, 'git', ['config', 'user.name', 'test'])
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = commit(repo, stubPnpm(), 'placeholder')
+
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /test <test@example\.com>/)
+    assert.match(output, /git config --local --remove-section user/)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('a reserved .invalid test domain is rejected too', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    succeed(repo, 'git', ['config', 'user.email', 'qa@staging.invalid'])
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = commit(repo, stubPnpm(), 'invalid-domain')
+
+    assert.notEqual(result.status, 0)
+    assert.match(`${result.stdout}${result.stderr}`, /qa@staging\.invalid/)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('a real identity commits normally through the hook', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+
+    const result = commit(repo, stubPnpm(), 'real identity')
+
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
+    assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%s']).stdout.trim(), 'real identity')
   })
 })
