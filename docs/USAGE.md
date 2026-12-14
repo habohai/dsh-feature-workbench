@@ -231,3 +231,12 @@ git -C feat-dcu-mlu/taichu-info status          # 该工作树是否有未提交
 ```
 
 `workspace_list` 的 `legacy` 段列出仍直接躺在项目根目录的工作树，可直接 `adopt` 收编。
+
+## 开发：提交钩子与 CI
+
+- **怎么装**：`pnpm install` 会通过 `prepare` 跑 `scripts/install-hooks.sh`，把 `scripts/pre-commit` 链成
+  `.git/hooks/pre-commit` 与 `.git/hooks/pre-merge-commit`，新 clone 不用手工装；想单独重装就 `sh scripts/install-hooks.sh`
+  （幂等，不在 Git 仓库里只打印一行提示并退出 0）。
+- **CI 在哪看**：`.github/workflows/ci.yml`，每次 push 与 PR 都会跑 `pnpm install --frozen-lockfile && pnpm check`。
+- **怎么绕过、为什么不该**：`git commit --no-verify` / `git merge --no-verify` 能跳过钩子，但本地钩子是唯一挡在
+  假绿前面的检查。红了就修；确实与本次改动无关时也要先记录再绕过——把 `--no-verify` 当习惯，会把真红一起废掉。
