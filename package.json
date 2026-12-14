@@ -31,7 +31,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json",
     "test": "tsc -p tsconfig.test.json && node --test \".test-build/test/*.test.js\" test/panel-render.test.mjs",
     "build:client": "tsc -p tsconfig.client.json && node scripts/build-client.mjs",
-    "verify:routes": "ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" scripts/verify-host-routes.mjs"
+    "verify:routes": "ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" scripts/verify-host-routes.mjs",
+    "pretest": "pnpm build:client",
+    "check": "pnpm typecheck && pnpm test"
   },
   "dsh": {
     "bundle": {
