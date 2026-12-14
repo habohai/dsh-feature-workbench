@@ -2407,7 +2407,7 @@ describe('migration bookkeeping', () => {
     assert.equal(offer.workspace, 'feat-legacy')
     // The replacement keeps the sandbox and approval the user had chosen.
     const events = built.appended(migrated.value?.sessionId ?? '')
-    assert.deepEqual(events.map(row => row.type).filter(type => type !== 'session/title' && type !== 'user/message'), ['sandbox/mode', 'approval/policy'])
+    assert.deepEqual(events.map(row => row.type).filter(type => type !== 'session/title' && type !== 'agent/inbox/spliced'), ['sandbox/mode', 'approval/policy'])
     assert.deepEqual(events.find(row => row.type === 'sandbox/mode')?.data, { mode: 'danger-full-access' })
     assert.deepEqual(events.find(row => row.type === 'approval/policy')?.data, { policy: 'never' })
     // A title without `messageSeqs` and a `source` fails the stored-log format
@@ -2417,16 +2417,23 @@ describe('migration bookkeeping', () => {
       | undefined
     assert.deepEqual(titleEvent?.messageSeqs, [])
     assert.deepEqual(titleEvent?.source, { kind: 'user' })
-    // Same contract for the digest message: an unidentified message fails
-    // stored-log validation, so the whole history stops opening.
-    const digestEvent = events.find(row => row.type === 'user/message')?.data as
-      | { id?: string, role?: string, source?: unknown, content?: unknown }
+    // The digest must not be a surface message: before the first turn exists it
+    // would become surface node 0, and the stored log only admits the system
+    // prompt there ("system/message requires a protected first surface head"),
+    // so the whole history would stop opening. Pending Inbox input is delivered
+    // after the system prompt by the first turn instead.
+    assert.equal(events.some(row => row.type === 'user/message'), false)
+    const queued = events.find(row => row.type === 'agent/inbox/spliced')?.data as
+      | { target?: string, start?: number, inserted?: Array<{ id?: string, role?: string, source?: unknown, content?: unknown }> }
       | undefined
-    assert.equal(typeof digestEvent?.id, 'string')
-    assert.notEqual(digestEvent?.id, '')
-    assert.equal(digestEvent?.role, 'user')
-    assert.deepEqual(digestEvent?.source, { kind: 'user' })
-    assert.equal(Array.isArray(digestEvent?.content), true)
+    assert.equal(queued?.target, 'next-step')
+    assert.equal(queued?.start, 0)
+    const digestMessage = queued?.inserted?.[0]
+    assert.equal(typeof digestMessage?.id, 'string')
+    assert.notEqual(digestMessage?.id, '')
+    assert.equal(digestMessage?.role, 'user')
+    assert.deepEqual(digestMessage?.source, { kind: 'user' })
+    assert.equal(Array.isArray(digestMessage?.content), true)
     // Without a route the Agent's first turn fails with "has no provider/model".
     assert.deepEqual(created[0]?.agentOptions, { provider: 'deepseek', model: 'deepseek-chat' })
   })

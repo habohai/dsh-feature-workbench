@@ -546,7 +546,16 @@ async function inheritSessionPolicy(
 }
 
 /**
- * Append the migration digest to the new Session as its first user message.
+ * Queue the migration digest as pending input for the replacement's first turn.
+ *
+ * The digest must NOT be appended as `user/message`: no turn exists yet, so it
+ * would become surface node 0, while the stored-log format only admits the
+ * system prompt there ("system/message requires a protected first surface
+ * head"). The log would then refuse to load and the migrated Session would be
+ * locked out of the history view. Pending Inbox input is projection state, not
+ * surface state, so it passes the format check and is claimed as an ordinary
+ * user message right after the system prompt when the first turn starts.
+ * `next-step` keeps it inside that turn instead of opening a turn of its own.
  * @param ctx - plugin context.
  * @param sessionId - new Session id.
  * @param digest - text produced by {@link buildMigrationDigest}.
@@ -557,17 +566,21 @@ async function appendMigrationDigest(
   digest: { text: string },
 ): Promise<void> {
   const session = optionalService(() => ctx.sessions)?.get(sessionId) as
-    | { append?: (type: string, data: unknown, options?: { surfaceOp?: 'append' }) => void }
+    | { append?: (type: string, data: unknown) => void }
     | undefined
   try {
-    // The stored-log format identifies every surface message: without `id` the
+    // The stored-log format identifies every queued message: without `id` the
     // Session fails validation on load and its whole history stops opening.
-    session?.append?.('user/message', {
-      id: randomUUID(),
-      role: 'user',
-      content: [{ type: 'text', text: digest.text }],
-      source: { kind: 'user' },
-    }, { surfaceOp: 'append' })
+    session?.append?.('agent/inbox/spliced', {
+      target: 'next-step',
+      start: 0,
+      inserted: [{
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: digest.text }],
+        source: { kind: 'user' },
+      }],
+    })
   } catch {
     // A digest is best-effort: the migration itself already succeeded.
   }
