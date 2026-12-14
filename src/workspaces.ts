@@ -11,6 +11,7 @@ import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { AgentLike, WorkbenchContext, ToolRunContext } from './dsh.js'
+import type { InterviewSummary } from './interview.js'
 import { ensureDocsTree, describeWorkspaceRepos, isWorkspaceDirectory, listDocs, syncWorkspaceIndex } from './docs.js'
 import { dropRemembered, moveSessionsOut, sessionsUsing } from './bindings.js'
 import { boundWorkspaceName } from './bound.js'
@@ -108,6 +109,8 @@ export interface RepoOutcome {
 export interface CreateResult {
   /** References attached in this call. */
   references?: ReferenceOutcome[]
+  /** Basic-info interview the create call ran after scaffolding, when any. */
+  interview?: InterviewSummary
   ok: boolean
   root: string
   workspace: string
