@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -113,6 +113,9 @@ function repository() {
   const source = join(repo, 'scripts/pre-commit')
   writeFileSync(source, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   chmodSync(source, 0o755)
+  const installer = join(repo, 'scripts/install-hooks.sh')
+  writeFileSync(installer, readFileSync(join(root, 'scripts/install-hooks.sh')), { mode: 0o755 })
+  chmodSync(installer, 0o755)
 
   git(repo, ['init', '-q', '-b', 'main'])
   git(repo, ['config', 'user.email', 'doctor@example.com'])
@@ -372,7 +375,51 @@ describe('hook state', () => {
     const result = runDoctor(repo)
 
     assert.equal(result.status, 1, output(result))
-    assert.match(result.stdout, /^hooks\s+FAIL\s+pre-commit 指向临时目录/m)
+    assert.match(result.stdout, /^hooks\s+FAIL\s+pre-commit 指向 .+，不是 scripts\/install-hooks\.sh 会链接到的/m)
+  })
+
+  test('a branch worktree that edits scripts/pre-commit is diagnosed and repaired the same way', () => {
+    const repo = repository()
+    const branchDir = join(scratch('doctor-branch-'), 'checkout')
+    git(repo, ['worktree', 'add', '-q', '--detach', branchDir])
+    const edited = join(branchDir, 'scripts/pre-commit')
+    writeFileSync(edited, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    chmodSync(edited, 0o755)
+
+    // The installer picks the source that outlives worktrees, not this branch's
+    // edited copy, so doctor must agree with it instead of reporting a failure
+    // whose prescribed fix cannot change the answer.
+    const printed = spawnSync('sh', [join(branchDir, 'scripts/install-hooks.sh'), '--print-source'], {
+      cwd: branchDir,
+      env: environment,
+      encoding: 'utf8',
+    })
+    assert.equal(printed.status, 0, `${printed.stdout}${printed.stderr}`)
+    assert.equal(printed.stdout.trim(), realpathSync(join(repo, 'scripts/pre-commit')))
+    const healthy = runDoctor(branchDir)
+    assert.equal(healthy.status, 0, output(healthy))
+    assert.match(healthy.stdout, /^hooks\s+OK\b/m)
+
+    // A hook pointing at the branch's copy is the broken state. Following the
+    // reported fix in this very worktree must make doctor pass.
+    for (const name of ['pre-commit', 'pre-merge-commit']) {
+      const hook = join(repo, '.git', 'hooks', name)
+      rmSync(hook, { force: true })
+      symlinkSync(edited, hook)
+    }
+    const broken = runDoctor(branchDir)
+    assert.equal(broken.status, 1, output(broken))
+    assert.match(broken.stdout, /^hooks\s+FAIL\b/m)
+
+    const installed = spawnSync('sh', [join(branchDir, 'scripts/install-hooks.sh')], {
+      cwd: branchDir,
+      env: environment,
+      encoding: 'utf8',
+    })
+    assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`)
+    const repaired = runDoctor(branchDir)
+    assert.equal(repaired.status, 0, output(repaired))
+    assert.match(repaired.stdout, /^hooks\s+OK\b/m)
   })
 
   test('an uninstalled gate does not hide behind the other checks', () => {
