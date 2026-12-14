@@ -28,6 +28,7 @@ import { readManifest } from './workspace-manifest.js'
 import { describeReferences } from './refs.js'
 import { releaseStatus } from './integration.js'
 import { publishWorkbenchChange } from './events.js'
+import { invalidateLegacyScan } from './legacy-scan.js'
 
 /** Largest document the panel serves to the browser. */
 export const MAX_DOCUMENT_BYTES = 512 * 1024
@@ -156,17 +157,18 @@ export function classifyDoc(settings: WorkbenchSettings, relativePath: string): 
  * response does not grow with the amount of uncommitted work in the project.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param options - legacy walk, cache bypass, and cancellation.
+ * @param options - cache bypass and cancellation.
  * @returns the list response served to the panel.
  */
 export async function scanPanelList(
   root: string,
   settings: WorkbenchSettings,
-  options: { includeLegacy?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+  options: { refresh?: boolean, signal?: AbortSignal } = {},
 ): Promise<PanelSnapshot> {
   const scan = await scanProjectCached(root, settings, {
     includeStatus: false,
-    includeLegacy: options.includeLegacy !== false,
+    // Stray worktrees are found by the explicit scan, never by opening a tab.
+    includeLegacy: false,
     lightweight: true,
     ...(options.refresh === true ? { refresh: true } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -182,7 +184,6 @@ export async function scanPanelList(
   return {
     root,
     workspaces,
-    legacy: scan.legacy,
     warnings: scan.warnings,
     boundWorkspace: '',
     boundRepo: '',
@@ -291,6 +292,9 @@ async function readPanelWorkspace(
  */
 export function invalidatePanel(root?: string): void {
   publishWorkbenchChange(root === undefined ? { kind: 'panel' } : { kind: 'panel', root })
+  // A 24-hour legacy answer outlives the change that made it wrong (an adopted
+  // or migrated worktree, for example), so a mutation drops it too.
+  void invalidateLegacyScan(root).catch(() => undefined)
   if (root === undefined) {
     detailCache.clear()
     detailInflight.clear()

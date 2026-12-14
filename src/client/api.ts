@@ -10,6 +10,7 @@ import type {
   GiteeTokenStatus,
   LocalRepository,
   PanelDocument,
+  PanelLegacyScan,
   PanelPulls,
   PanelSnapshot,
   PanelWorkspaceDetail,
@@ -55,15 +56,14 @@ function sharedGet<T>(key: string, run: () => Promise<T>): Promise<T> {
   return task
 }
 
-/** One list response kept for the other tab, with what it already contains. */
+/** One list response kept for the other tab. */
 interface FeatureRead {
   at: number
-  includesLegacy: boolean
   value: PanelSnapshot
 }
 
 const featureReads = new Map<string, FeatureRead>()
-const featureInflight = new Map<string, { includesLegacy: boolean; promise: Promise<PanelSnapshot> }>()
+const featureInflight = new Map<string, Promise<PanelSnapshot>>()
 
 /** How long one Workspace's detail stays fresh for a remount. */
 const DETAIL_TTL_MS = 5_000
@@ -119,37 +119,42 @@ async function callRoute<T>(method: string, params: Record<string, string | unde
  * Fetch one snapshot of the Session's project.
  * @param sessionId - Session the panel belongs to.
  * @param refresh - whether the Host should bypass its short-lived cache.
- * @returns workspaces, repository branches, documents, and legacy worktrees.
+ * @returns the card headers of every Workspace in the project.
  */
 export function fetchFeatures(
   sessionId: string | undefined,
   refresh: boolean,
-  options: { legacy?: boolean } = {},
 ): Promise<PanelSnapshot> {
-  const wantedLegacy = options.legacy === true
   const key = sessionId ?? ''
-  // The management tab already carries the legacy list, so the Session view can
-  // reuse its response; the reverse needs the extra batch, so it refetches.
   if (!refresh) {
     const cached = featureReads.get(key)
-    if (cached !== undefined && Date.now() - cached.at < SHARED_READ_TTL_MS && (!wantedLegacy || cached.includesLegacy)) {
-      return Promise.resolve(cached.value)
-    }
+    if (cached !== undefined && Date.now() - cached.at < SHARED_READ_TTL_MS) return Promise.resolve(cached.value)
     const pending = featureInflight.get(key)
-    if (pending !== undefined && (!wantedLegacy || pending.includesLegacy)) return pending.promise
+    if (pending !== undefined) return pending
   }
   const request = callRoute<PanelSnapshot>('workspaces', {
     sessionId,
     refresh: refresh ? '1' : undefined,
-    legacy: wantedLegacy ? '1' : '0',
   }).then((value) => {
-    featureReads.set(key, { at: Date.now(), includesLegacy: wantedLegacy, value })
+    featureReads.set(key, { at: Date.now(), value })
     return value
   }).finally(() => {
-    if (featureInflight.get(key)?.promise === request) featureInflight.delete(key)
+    if (featureInflight.get(key) === request) featureInflight.delete(key)
   })
-  featureInflight.set(key, { includesLegacy: wantedLegacy, promise: request })
+  featureInflight.set(key, request)
   return request
+}
+
+/**
+ * Run the explicit `扫描遗留工作树` action.
+ *
+ * The Host caches the answer on disk for a day, so a second click inside that
+ * window runs no Git at all. Opening a tab never calls this.
+ * @param sessionId - Session whose project root to scan.
+ * @returns the stray worktrees and when they were read.
+ */
+export function fetchLegacyWorktrees(sessionId?: string): Promise<PanelLegacyScan> {
+  return callRoute<PanelLegacyScan>('legacy-worktrees', { sessionId })
 }
 
 /**

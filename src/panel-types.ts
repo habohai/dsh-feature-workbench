@@ -130,6 +130,17 @@ export interface PanelLegacy {
   branch: string
 }
 
+/** Result of the explicit `扫描遗留工作树` action. */
+export interface PanelLegacyScan {
+  root: string
+  /** Stray worktrees parked directly in the project root. */
+  legacy: PanelLegacy[]
+  /** ISO timestamp of the scan that produced these rows, not of this response. */
+  scannedAt: string
+  /** Whether the rows came from the on-disk cache instead of a new walk. */
+  cached: boolean
+}
+
 /** One scan of a project root. */
 export interface PanelSnapshot {
   root: string
@@ -151,7 +162,6 @@ export interface PanelSnapshot {
   }
   /** Lightweight cards: the detail of a Workspace is a separate request. */
   workspaces: PanelWorkspaceSummary[]
-  legacy: PanelLegacy[]
   warnings: string[]
   /** Workspace the requesting Session is working in, or an empty string when unbound. */
   boundWorkspace: string

@@ -12,6 +12,7 @@ import type { SessionQueryServiceLike, SessionRecordLike, SessionTitleServiceLik
 import { canonicalPath, isDirectory } from './git.js'
 import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanelDetail, scanPanelList } from './panel-data.js'
+import { scanLegacyWorktrees } from './legacy-scan.js'
 import type { PanelWorkspace, PanelWorkspaceSummary } from './panel-types.js'
 import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
@@ -478,6 +479,7 @@ export async function handlePanelRequest(
   const detailSlot = pathname.startsWith(detailPrefix) ? pathname.slice(detailPrefix.length) : ''
   const owned = pathname === `${PANEL_API_PATH}/workspaces`
     || detailSlot !== ''
+    || pathname === `${PANEL_API_PATH}/legacy-worktrees`
     || pathname === `${PANEL_API_PATH}/doc`
     || pathname === `${PANEL_API_PATH}/events`
   if (!owned) return false
@@ -532,6 +534,13 @@ export async function handlePanelRequest(
     } catch {
       session = undefined
     }
+    if (pathname === `${PANEL_API_PATH}/legacy-worktrees`) {
+      // An explicit action with its own 24-hour cache: opening a tab never walks
+      // the project root, and asking twice inside the window runs no Git.
+      const scan = await scanLegacyWorktrees(root, settings)
+      writeJson(res, { ok: true, value: scan })
+      return true
+    }
     if (detailSlot !== '') {
       // One Workspace's repository table, documents, uncommitted state, and
       // release state. The read is scoped to that directory, so a project with
@@ -580,7 +589,6 @@ export async function handlePanelRequest(
     if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
       const snapshot = await scanPanelList(root, settings, {
-        includeLegacy: url.searchParams.get('legacy') !== '0',
         refresh,
       })
       const record = session as Record<string, unknown> | undefined
