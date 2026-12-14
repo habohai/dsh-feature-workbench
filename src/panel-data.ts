@@ -16,16 +16,17 @@ import type {
   PanelDoc,
   PanelDocKind,
   PanelDocument,
-  PanelLegacy,
   PanelRepo,
   PanelSnapshot,
-  PanelWorkspace,
   PanelWorkspaceDetail,
   PanelWorkspaceSummary,
 } from './panel-types.js'
 import { scanProject } from './workspaces.js'
 import { mapLimit } from './async.js'
-import { isWorkspaceDirectory } from './docs.js'
+import { describeWorkspaceRepos, isWorkspaceDirectory, listDocs } from './docs.js'
+import { readManifest } from './workspace-manifest.js'
+import { describeReferences } from './refs.js'
+import { releaseStatus } from './integration.js'
 import { publishWorkbenchChange } from './events.js'
 
 /** Largest document the panel serves to the browser. */
@@ -37,28 +38,16 @@ const CACHE_TTL_MS = 30_000
 /** Stale window served immediately while a refresh runs behind the request. */
 const STALE_TTL_MS = 10 * 60_000
 
-/**
- * One full project scan: the detail view's input.
- *
- * A full scan reads every repository's Git state, so it is never the list
- * response; `scanPanelList` builds the lightweight one instead.
- */
-export interface PanelFullScan {
-  root: string
-  workspaces: PanelWorkspace[]
-  legacy: PanelLegacy[]
-  warnings: string[]
-  scannedAt: string
-  truncated: boolean
-}
-
-/** One cached full scan and the time it was produced. */
-interface CacheEntry {
+/** One cached Workspace detail and the time it was produced. */
+interface DetailCacheEntry {
   at: number
-  value: PanelFullScan
+  value: PanelWorkspaceDetail
 }
 
-const cache = new Map<string, CacheEntry>()
+/** Details already read, keyed by project root and Workspace name. */
+const detailCache = new Map<string, DetailCacheEntry>()
+/** Details currently being read, so two cards of one Workspace share the read. */
+const detailInflight = new Map<string, Promise<PanelWorkspaceDetail>>()
 
 /** Shared raw scans, so the panel and the PR column do not scan twice. */
 const scanCache = new Map<string, { at: number, value: Awaited<ReturnType<typeof scanProject>> }>()
@@ -160,66 +149,6 @@ export function classifyDoc(settings: WorkbenchSettings, relativePath: string): 
 }
 
 /**
- * Ask Git for one full snapshot of a project root.
- *
- * This is the detail view: every Workspace with its repository table, documents,
- * uncommitted state, and integration state. The panel's first paint uses the
- * lightweight list instead.
- * @param root - canonical project root.
- * @param settings - normalized plugin settings.
- * @param refresh - whether to bypass the short-lived cache.
- * @param signal - cancellation of the Git calls.
- * @returns the snapshot served to the panel.
- */
-export async function scanPanel(
-  root: string,
-  settings: WorkbenchSettings,
-  refresh = false,
-  signal?: AbortSignal,
-  options: { includeLegacy?: boolean } = {},
-): Promise<PanelFullScan> {
-  const includeLegacy = options.includeLegacy !== false
-  const cacheKey = `${root}|${includeLegacy ? 1 : 0}`
-  const cached = cache.get(cacheKey)
-  if (!refresh && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
-  const scan = await scanProjectCached(root, settings, { includeStatus: true, includeLegacy, signal })
-  const workspaces: PanelWorkspace[] = scan.workspaces.map(workspace => {
-    const repos: PanelRepo[] = workspace.repos.map(repo => ({
-      name: repo.name,
-      repository: repo.repository,
-      path: repo.path,
-      branch: repo.branch,
-      dirty: repo.dirty === true,
-      ...(repo.integrationBranch === undefined ? {} : { integrationBranch: repo.integrationBranch }),
-      ...(repo.kind === undefined ? {} : { kind: repo.kind }),
-      ...(repo.release === undefined ? {} : { release: repo.release }),
-    }))
-    const docs: PanelDoc[] = []
-    for (const path of workspace.docs) {
-      const doc = classifyDoc(settings, path)
-      if (doc !== undefined) docs.push(doc)
-    }
-    return {
-      name: workspace.name,
-      dir: workspace.dir,
-      repos,
-      docs,
-      ...(workspace.references === undefined ? {} : { references: workspace.references }),
-    }
-  })
-  const value: PanelFullScan = {
-    root,
-    workspaces,
-    legacy: scan.legacy,
-    warnings: scan.warnings,
-    scannedAt: new Date().toISOString(),
-    truncated: scan.warnings.some(warning => warning.includes('truncated')),
-  }
-  cache.set(cacheKey, { at: Date.now(), value })
-  return value
-}
-
-/**
  * Read the lightweight list the panel paints before anything else.
  *
  * Every item is a card header: name, directory, repository count, branches, and
@@ -263,13 +192,12 @@ export async function scanPanelList(
 }
 
 /**
- * Read one Workspace's detail.
+ * Read one Workspace's detail: its repository table, documents, and Git state.
  *
- * TEMP(03): ticket 03 owns the detail contract, `GET /workspace/api/workspaces/<slot>`.
- * Until it lands, the list route answers `?detail=<slot>` and this reuses the
- * full project scan, filtering to the one Workspace the card asked about. The
- * scan is still project-wide, so this is a bridge for the lazy client path, not
- * the permanent detail query — replace it wholesale in 03.
+ * This is the query a card expansion makes, so it reads exactly that Workspace:
+ * its worktrees, its documents, its uncommitted state, and its release state.
+ * Other Workspaces of the project are never touched, which is what keeps the
+ * cost of this request independent of how many requirements the project holds.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
  * @param slot - Workspace directory name.
@@ -283,14 +211,77 @@ export async function scanPanelDetail(
   slot: string,
   options: { refresh?: boolean, signal?: AbortSignal } = {},
 ): Promise<PanelWorkspaceDetail> {
-  const snapshot = await scanPanel(root, settings, options.refresh === true, options.signal, { includeLegacy: false })
-  const workspace = snapshot.workspaces.find(candidate => candidate.name === slot)
-  if (workspace === undefined) throw new Error(`没有名为 ${slot} 的 Workspace`)
+  const name = requireWorkspaceName(slot)
+  if (!(await isWorkspaceDirectory(join(root, name)))) throw new Error(`没有名为 ${name} 的 Workspace`)
+  const key = `${root}|detail|${name}`
+  const cached = detailCache.get(key)
+  if (options.refresh !== true && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
+  // Two cards that expand at once ask for the same Workspace; they share one read.
+  const pending = detailInflight.get(key)
+  if (pending !== undefined) return pending
+  const run = readPanelWorkspace(root, settings, name, options.signal).then((value) => {
+    detailCache.set(key, { at: Date.now(), value })
+    return value
+  }).finally(() => {
+    detailInflight.delete(key)
+  })
+  detailInflight.set(key, run)
+  return run
+}
+
+/**
+ * Read one Workspace's repository table, documents, and Git state.
+ *
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param name - Workspace directory name.
+ * @param signal - cancellation of the Git calls.
+ * @returns the detail payload.
+ */
+async function readPanelWorkspace(
+  root: string,
+  settings: WorkbenchSettings,
+  name: string,
+  signal?: AbortSignal,
+): Promise<PanelWorkspaceDetail> {
+  const workspaceDir = join(root, name)
+  const describe = { signal, timeoutMs: settings.gitTimeoutMs, includeStatus: true }
+  const [described, docs, references, manifest] = await Promise.all([
+    describeWorkspaceRepos(workspaceDir, settings, describe),
+    listDocs(workspaceDir, settings),
+    describeReferences(workspaceDir, { signal, timeoutMs: settings.gitTimeoutMs }),
+    readManifest(workspaceDir),
+  ])
+  const repos: PanelRepo[] = await Promise.all(described.map(async (repo): Promise<PanelRepo> => {
+    const entry = manifest.repos[repo.name]
+    const row: PanelRepo = {
+      name: repo.name,
+      repository: repo.repository,
+      path: repo.path,
+      branch: repo.branch,
+      dirty: repo.dirty === true,
+    }
+    if (entry?.integrationBranch !== undefined) row.integrationBranch = entry.integrationBranch
+    if (entry?.kind === 'contract') row.kind = 'contract'
+    row.release = await releaseStatus(repo.path, describe, entry?.integrationBranch)
+    return row
+  }))
+  const documents: PanelDoc[] = []
+  for (const path of docs) {
+    const doc = classifyDoc(settings, path)
+    if (doc !== undefined) documents.push(doc)
+  }
   return {
     root,
-    workspace,
-    warnings: snapshot.warnings,
-    scannedAt: snapshot.scannedAt,
+    workspace: {
+      name,
+      dir: workspaceDir,
+      repos,
+      docs: documents,
+      ...(references.length === 0 ? {} : { references }),
+    },
+    warnings: [],
+    scannedAt: new Date().toISOString(),
   }
 }
 
@@ -301,15 +292,17 @@ export async function scanPanelDetail(
 export function invalidatePanel(root?: string): void {
   publishWorkbenchChange(root === undefined ? { kind: 'panel' } : { kind: 'panel', root })
   if (root === undefined) {
-    cache.clear()
+    detailCache.clear()
+    detailInflight.clear()
     scanCache.clear()
     scanInflight.clear()
     return
   }
-  // Cache keys are `<root>|<includeLegacy>`, never the bare root: deleting the
-  // root itself left every legacy variant in place, so a cache hit outlived the
-  // change that should have invalidated it.
-  for (const key of [...cache.keys()]) if (key.startsWith(`${root}|`)) cache.delete(key)
+  // Cache keys are `<root>|...`, never the bare root: deleting the root itself
+  // would leave every variant in place, so a cache hit outlived the change that
+  // should have invalidated it.
+  for (const key of [...detailCache.keys()]) if (key.startsWith(`${root}|`)) detailCache.delete(key)
+  for (const key of [...detailInflight.keys()]) if (key.startsWith(`${root}|`)) detailInflight.delete(key)
   for (const key of [...scanCache.keys()]) if (key.startsWith(`${root}|`)) scanCache.delete(key)
   for (const key of [...scanInflight.keys()]) if (key.startsWith(`${root}|`)) scanInflight.delete(key)
 }

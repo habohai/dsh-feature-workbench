@@ -473,7 +473,11 @@ export async function handlePanelRequest(
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const pathname = url.pathname.replace(/\/+$/u, '')
+  // A card's detail names its Workspace in the path: `/workspaces/<slot>`.
+  const detailPrefix = `${PANEL_API_PATH}/workspaces/`
+  const detailSlot = pathname.startsWith(detailPrefix) ? pathname.slice(detailPrefix.length) : ''
   const owned = pathname === `${PANEL_API_PATH}/workspaces`
+    || detailSlot !== ''
     || pathname === `${PANEL_API_PATH}/doc`
     || pathname === `${PANEL_API_PATH}/events`
   if (!owned) return false
@@ -521,60 +525,60 @@ export async function handlePanelRequest(
       req.on('error', cleanup)
       return true
     }
+    const sessions = optionalService(() => ctx.sessions)
+    let session
+    try {
+      session = sessions?.get(sessionId)
+    } catch {
+      session = undefined
+    }
+    if (detailSlot !== '') {
+      // One Workspace's repository table, documents, uncommitted state, and
+      // release state. The read is scoped to that directory, so a project with
+      // many Workspaces costs the same as one with a single card open.
+      const detail = await scanPanelDetail(root, settings, detailSlot, {
+        refresh: url.searchParams.get('refresh') === '1',
+      })
+      const ownership = await readOwnership(ctx, root, session, [detail.workspace.name], { reconcile: false })
+      const sessionsHere = await sessionsIn(ownership.sessionCwds, detail.workspace.dir)
+      const repos = await Promise.all(detail.workspace.repos.map(async (repo) => {
+        const inside = await sessionsIn(ownership.sessionCwds, repo.path)
+        return inside.length === 0 ? repo : { ...repo, sessions: inside }
+      }))
+      const binding = ownership.bindings[detail.workspace.name]
+      const projectSessions = ownership.projectsByPath.get(detail.workspace.dir)
+      const workspace: PanelWorkspace = {
+        ...detail.workspace,
+        repos,
+        ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
+        ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
+        ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
+      }
+      const related = [...new Set([
+        ...sessionsHere,
+        ...(workspace.owner === undefined ? [] : [workspace.owner]),
+        ...(workspace.projectSessions ?? []),
+        ...repos.flatMap(repo => repo.sessions ?? []),
+      ])]
+      const sessionTitles = (await resolveSessionTitles(ctx, related)).titles
+      if (binding?.ownerTitle !== undefined && sessionTitles[binding.owner] === undefined) {
+        sessionTitles[binding.owner] = binding.ownerTitle
+      }
+      writeJson(res, {
+        ok: true,
+        value: {
+          root,
+          workspace,
+          ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
+          warnings: detail.warnings,
+          scannedAt: detail.scannedAt,
+          pluginVersion: await pluginVersion(),
+        },
+      })
+      return true
+    }
     if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
-      const sessions = optionalService(() => ctx.sessions)
-      let session
-      try {
-        session = sessions?.get(sessionId)
-      } catch {
-        session = undefined
-      }
-      // TEMP(03): ticket 03 owns `GET /workspace/api/workspaces/<slot>`. Until it
-      // exists, the list route answers `?detail=<slot>` so the collapsed and
-      // lazy-loaded client path runs against a real endpoint; replace this branch
-      // with the dedicated detail route in 03.
-      const detailOf = url.searchParams.get('detail') ?? ''
-      if (detailOf !== '') {
-        const detail = await scanPanelDetail(root, settings, detailOf, { refresh })
-        const ownership = await readOwnership(ctx, root, session, [detail.workspace.name], { reconcile: false })
-        const sessionsHere = await sessionsIn(ownership.sessionCwds, detail.workspace.dir)
-        const repos = await Promise.all(detail.workspace.repos.map(async (repo) => {
-          const inside = await sessionsIn(ownership.sessionCwds, repo.path)
-          return inside.length === 0 ? repo : { ...repo, sessions: inside }
-        }))
-        const binding = ownership.bindings[detail.workspace.name]
-        const projectSessions = ownership.projectsByPath.get(detail.workspace.dir)
-        const workspace: PanelWorkspace = {
-          ...detail.workspace,
-          repos,
-          ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
-          ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
-          ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
-        }
-        const related = [...new Set([
-          ...sessionsHere,
-          ...(workspace.owner === undefined ? [] : [workspace.owner]),
-          ...(workspace.projectSessions ?? []),
-          ...repos.flatMap(repo => repo.sessions ?? []),
-        ])]
-        const sessionTitles = (await resolveSessionTitles(ctx, related)).titles
-        if (binding?.ownerTitle !== undefined && sessionTitles[binding.owner] === undefined) {
-          sessionTitles[binding.owner] = binding.ownerTitle
-        }
-        writeJson(res, {
-          ok: true,
-          value: {
-            root,
-            workspace,
-            ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
-            warnings: detail.warnings,
-            scannedAt: detail.scannedAt,
-            pluginVersion: await pluginVersion(),
-          },
-        })
-        return true
-      }
       const snapshot = await scanPanelList(root, settings, {
         includeLegacy: url.searchParams.get('legacy') !== '0',
         refresh,

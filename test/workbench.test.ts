@@ -817,7 +817,7 @@ describe('panel data', () => {
 
     body = ''
     await route.handler(
-      { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1&detail=feat-dcu-mlu' } as IncomingMessage,
+      { method: 'GET', url: '/workspace/api/workspaces/feat-dcu-mlu?sessionId=s1' } as IncomingMessage,
       res,
     )
     const detail = JSON.parse(body) as {
@@ -1083,7 +1083,7 @@ describe('panel list and detail', () => {
     const route = panelRouteOf(built)
 
     resetGitCallStats()
-    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&detail=feat-one')
+    const body = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
     assert.equal(body.ok, true, body.error ?? '')
     const workspace = body.value.workspace
     assert.equal(workspace.name, 'feat-one')
@@ -1099,9 +1099,83 @@ describe('panel list and detail', () => {
     // One workspace per detail request: no other card's data rides along.
     assert.equal('workspaces' in body.value, false)
 
-    const missing = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&detail=nope')
+    const missing = await panelEnvelope(route, '/workspace/api/workspaces/nope?sessionId=s1')
     assert.equal(missing.ok, false)
     assert.match(missing.error ?? '', /nope/u)
+  })
+
+  test('a detail request reads only the workspace its card asked about', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    // A second Workspace with more worktrees: a project-wide scan would read
+    // every one of them, so their absence from the counters is the assertion.
+    await call(built, 'workspace_create', {
+      workspace: 'feat-other',
+      repos: [{ name: 'taichu-api' }, { name: 'taichu-info', slot: 'info-two' }],
+    }, root)
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.deepEqual(
+      body.value.workspace.repos.map((repo: { name: string }) => repo.name),
+      ['taichu-info'],
+    )
+    const stats = gitCallStats()
+    // feat-one holds exactly one worktree; feat-other holds two. Reading the
+    // detail of feat-one must cost one workspace, not the project.
+    assert.equal(stats.byCommand['status'] ?? 0, 1, `only feat-one's repository is asked for status: ${JSON.stringify(stats.byCommand)}`)
+    assert.equal(stats.byCommand['worktree list'] ?? 0, 1, `only feat-one's worktree is described: ${JSON.stringify(stats.byCommand)}`)
+    assert.ok(stats.total <= 6, `one-workspace detail: ${JSON.stringify(stats.byCommand)}`)
+  })
+
+  test('a repeated detail read is cached, and a change invalidates it', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'prd',
+      title: 'PRD',
+      content: '# PRD',
+      mode: 'overwrite',
+    }, root)
+    const route = panelRouteOf(built)
+
+    const first = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(first.ok, true, first.error ?? '')
+    const docCount = first.value.workspace.docs.length
+
+    // Re-expanding a card within the freshness window is the cheap case: the
+    // answer is already on hand, so it costs nothing.
+    resetGitCallStats()
+    const again = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(again.ok, true, again.error ?? '')
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} }, 'a warm detail read costs no Git calls')
+    assert.deepEqual(again.value.workspace.docs, first.value.workspace.docs)
+
+    // An explicit refresh always reads Git again.
+    resetGitCallStats()
+    const refreshed = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1&refresh=1')
+    assert.equal(refreshed.ok, true, refreshed.error ?? '')
+    assert.ok(gitCallStats().total > 0, 'refresh bypasses the cache')
+
+    // A write invalidates the entry, so the next read shows the new document
+    // instead of the cached list.
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'note',
+      title: '笔记',
+      content: '排查记录',
+    }, root)
+    const after = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(after.ok, true, after.error ?? '')
+    assert.equal(after.value.workspace.docs.length, docCount + 1, 'the detail cache is dropped when the workspace changes')
   })
 })
 
@@ -3483,7 +3557,7 @@ describe('session workspace', () => {
     // Per-repository Session attribution lives in the detail, not the list.
     const detailResponse = fakeResponse()
     await route.handler(
-      { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1&detail=feat-demo' } as IncomingMessage,
+      { method: 'GET', url: '/workspace/api/workspaces/feat-demo?sessionId=s1' } as IncomingMessage,
       detailResponse.res,
     )
     const detail = JSON.parse(detailResponse.read()) as {
