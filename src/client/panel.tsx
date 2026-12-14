@@ -55,8 +55,19 @@ type WorkspaceView = PanelWorkspace & {
   detailError?: string
 }
 
-/** Local-storage key holding the Workspaces whose cards are open. */
-const EXPANDED_KEY = 'dsh-feature-workbench.expanded'
+/**
+ * Local-storage key holding the Workspaces whose cards are open.
+ *
+ * The two tabs keep their own expansion. The management tab is a browsing
+ * surface and starts collapsed; the Session tab opens the Workspace its Session
+ * is bound to. One shared key meant opening a card in either tab forced the
+ * same card open in the other.
+ * @param mode - which tab is asking.
+ * @returns the storage key for that tab.
+ */
+function expandedKey(mode: SurfaceMode): string {
+  return `dsh-feature-workbench.expanded.${mode}`
+}
 
 /**
  * How long a list snapshot stays fresh for a remount or a visible tab.
@@ -68,11 +79,12 @@ const SNAPSHOT_TTL_MS = 30_000
 
 /**
  * Read the Workspaces whose cards the user left open.
+ * @param mode - which tab is asking.
  * @returns the names, or undefined when this browser has no preference yet.
  */
-function readExpandedNames(): string[] | undefined {
+function readExpandedNames(mode: SurfaceMode): string[] | undefined {
   try {
-    const raw = window.localStorage.getItem(EXPANDED_KEY)
+    const raw = window.localStorage.getItem(expandedKey(mode))
     if (raw === null) return undefined
     const parsed: unknown = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : undefined
@@ -84,11 +96,12 @@ function readExpandedNames(): string[] | undefined {
 /**
  * Remember which cards are open, so reopening the panel does not collapse the
  * Workspace the user was reading.
+ * @param mode - which tab is writing.
  * @param names - open Workspace names.
  */
-function writeExpandedNames(names: ReadonlySet<string>): void {
+function writeExpandedNames(mode: SurfaceMode, names: ReadonlySet<string>): void {
   try {
-    window.localStorage.setItem(EXPANDED_KEY, JSON.stringify([...names]))
+    window.localStorage.setItem(expandedKey(mode), JSON.stringify([...names]))
   } catch {
     // A private window has no storage; the default expansion still works.
   }
@@ -336,6 +349,85 @@ function groupDocs(docs: PanelDoc[]): {
       docs: list.sort((left, right) => (left.kind === right.kind ? left.path.localeCompare(right.path) : left.kind === 'review' ? -1 : 1)),
     }))
   return { overview, prs, bugs, notes }
+}
+
+/**
+ * The directory a document is shown under.
+ *
+ * Review and QA files sit one folder per pull request, which would give every
+ * PR its own heading; they are reported under the `pr` folder that holds them.
+ * @param doc - one classified document.
+ * @returns the containing directory, relative to the workspace, without a trailing separator.
+ */
+function docGroupDir(doc: PanelDoc): string {
+  const cut = doc.path.lastIndexOf('/')
+  if (cut < 0) return ''
+  const dir = doc.path.slice(0, cut)
+  const pr = /^(.*)\/pr\/[^/]+$/.exec(dir)
+  return pr?.[1] === undefined ? dir : `${pr[1]}/pr`
+}
+
+/**
+ * Group a workspace's documents by directory, shallowest first.
+ *
+ * The card shows one collapsed heading per directory with its document count;
+ * a workspace with sixty notes should not paint sixty rows before the user asks
+ * for them.
+ * @param docs - classified documents.
+ * @returns one group per directory, each with its documents.
+ */
+function groupDocsByDir(docs: PanelDoc[]): Array<{ dir: string; docs: PanelDoc[] }> {
+  const byDir = new Map<string, PanelDoc[]>()
+  for (const doc of docs) {
+    const dir = docGroupDir(doc)
+    const bucket = byDir.get(dir)
+    if (bucket === undefined) byDir.set(dir, [doc])
+    else bucket.push(doc)
+  }
+  return [...byDir.entries()]
+    .sort((left, right) => left[0].localeCompare(right[0]))
+    .map(([dir, list]) => ({ dir, docs: list.sort((left, right) => left.path.localeCompare(right.path)) }))
+}
+
+/** One collapsed directory of documents inside an open card. */
+function DocDirGroup(props: {
+  dir: string
+  docs: PanelDoc[]
+  onOpen: (doc: PanelDoc) => void
+}) {
+  const { dir, docs, onOpen } = props
+  const [open, setOpen] = useState(false)
+  const loose = useMemo(() => docs.filter(doc => doc.kind !== 'review' && doc.kind !== 'qa'), [docs])
+  const prs = useMemo(() => groupDocs(docs).prs, [docs])
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen(current => !current)}
+        title={open ? '收起这一组文档' : '展开这一组文档'}
+        style={{ ...ghostButton(), width: '100%', textAlign: 'left', display: 'flex', gap: 4 }}
+      >
+        <span style={{ flex: 'none' }}>{open ? '▾' : '▸'}</span>
+        <span style={{ flex: '1 1 auto' }}>{dir === '' ? '根目录' : dir}</span>
+        <span style={{ color: TOKEN.muted, flex: 'none' }}>{docs.length}</span>
+      </button>
+      {open && (
+        <div>
+          {loose.map(doc => (
+            <DocRow key={doc.path} doc={doc} depth={1} onOpen={onOpen} />
+          ))}
+          {prs.map(group => (
+            <div key={`pr-${group.pr}`}>
+              <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>PR {group.pr}</div>
+              {group.docs.map(doc => (
+                <DocRow key={doc.path} doc={doc} depth={2} label={doc.author ?? doc.label} onOpen={onOpen} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -2039,7 +2131,7 @@ function FeatureCard(props: {
   const [assignTakeover, setAssignTakeover] = useState(false)
   const [assignDone, setAssignDone] = useState<string>()
   const [copiedPath, setCopiedPath] = useState(false)
-  const groups = useMemo(() => groupDocs(workspace.docs), [workspace.docs])
+  const docGroups = useMemo(() => groupDocsByDir(workspace.docs), [workspace.docs])
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
     return workspace.docs.filter(doc => doc.pr === key).length
@@ -2458,28 +2550,13 @@ function FeatureCard(props: {
             <>
               {sectionLabel(`文档 · ${workspace.docs.length}`)}
               <div style={treeStyle}>
-                {groups.overview.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
-                ))}
-                {groups.prs.map(group => (
-                  <div key={`pr-${group.pr}`} style={{ marginTop: 2 }}>
-                    <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>PR {group.pr}</div>
-                    {group.docs.map(doc => (
-                      <DocRow
-                        key={doc.path}
-                        doc={doc}
-                        depth={2}
-                        label={doc.author ?? doc.label}
-                        onOpen={row => onOpen(workspace, row)}
-                      />
-                    ))}
-                  </div>
-                ))}
-                {groups.bugs.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
-                ))}
-                {groups.notes.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
+                {docGroups.map(group => (
+                  <DocDirGroup
+                    key={group.dir}
+                    dir={group.dir}
+                    docs={group.docs}
+                    onOpen={row => onOpen(workspace, row)}
+                  />
                 ))}
               </div>
             </>
@@ -3815,23 +3892,27 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   useEffect(() => {
     if (snapshot === undefined || expansionSeeded.current) return
     expansionSeeded.current = true
-    const remembered = readExpandedNames()
+    const remembered = readExpandedNames(mode)
     if (remembered !== undefined) {
       setExpanded(new Set(remembered))
       return
     }
-    setExpanded(new Set(snapshot.boundWorkspace === '' ? [] : [snapshot.boundWorkspace]))
-  }, [snapshot])
+    // Only the Session tab opens a card on a first visit: it opens the
+    // Workspace the Session is bound to. The management tab is a browsing
+    // surface, so it starts fully collapsed.
+    const fallback = mode === 'session' && snapshot.boundWorkspace !== '' ? [snapshot.boundWorkspace] : []
+    setExpanded(new Set(fallback))
+  }, [snapshot, mode])
 
   const toggleWorkspace = useCallback((name: string): void => {
     setExpanded(current => {
       const next = new Set(current)
       if (next.has(name)) next.delete(name)
       else next.add(name)
-      writeExpandedNames(next)
+      writeExpandedNames(mode, next)
       return next
     })
-  }, [])
+  }, [mode])
 
   const detailLoading = useRef(new Set<string>())
   const loadDetail = useCallback(async (name: string): Promise<void> => {
@@ -4143,14 +4224,14 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       setExpanded(current => {
         if (current.has(workspace)) return current
         const next = new Set(current).add(workspace)
-        writeExpandedNames(next)
+        writeExpandedNames(mode, next)
         return next
       })
       await doBind(path, false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, doBind])
+  }, [sessionId, doBind, mode])
 
   const newSession = useCallback(async (workspace: PanelWorkspace, takeover = false): Promise<void> => {
     setError(undefined)

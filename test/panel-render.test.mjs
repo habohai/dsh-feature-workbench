@@ -181,6 +181,14 @@ test('the panel renders and opens the create form', async () => {
     assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
     assert.doesNotMatch(container.textContent, /最近使用 · 2/u)
 
+    // Documents are grouped by directory and start collapsed, so the row is
+    // only reachable after opening its group.
+    const docsGroup = [...container.querySelectorAll('button')]
+      .find(button => button.textContent?.includes('docs'))
+    assert.ok(docsGroup !== undefined, 'document directory present')
+    docsGroup.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolveNext => setTimeout(resolveNext, 50))
+
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.
     const docButton = [...container.querySelectorAll('button')]
@@ -690,11 +698,18 @@ test('a card is a header until opened, and only open cards ask for detail', asyn
     assert.match(panel.text(), /feat-other/u)
     assert.match(panel.text(), /2 仓库/u)
     assert.match(panel.text(), /feat\/other/u)
-    // Only the bound Workspace starts open, so it is the only detail request.
-    assert.deepEqual(panel.detailCalls(), ['feat-demo'])
+    // The management tab starts fully collapsed: no card asks for detail.
+    assert.deepEqual(panel.detailCalls(), [])
+    panel.clickButton('feat-demo', panel.sectionOf('feat-demo'))
+    await panel.settle(80)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'only the card the user opens asks for detail')
     const open = panel.sectionOf('feat-demo')
     assert.match(open.textContent, /taichu-info/u)
-    assert.match(open.textContent, /PRD/u)
+    // Its documents wait behind their directory heading too.
+    assert.doesNotMatch(open.textContent, /PRD/u)
+    panel.clickButton('docs', open)
+    await panel.settle(60)
+    assert.match(panel.sectionOf('feat-demo').textContent, /PRD/u)
     // A collapsed card renders no detail-dependent row at all.
     const collapsed = panel.sectionOf('feat-other')
     assert.doesNotMatch(collapsed.textContent, /taichu-other/u)
@@ -802,7 +817,8 @@ function twoCardProject() {
 
 test('collapsing a card asks for nothing, and re-expanding reuses the loaded detail', async () => {
   const { list, detail } = twoCardProject()
-  const panel = await mountPanel({ mode: 'admin', list, detail })
+  // The Session tab opens its bound card; the management tab starts collapsed.
+  const panel = await mountPanel({ mode: 'session', list, detail })
   try {
     await panel.settle(80)
     assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'only the bound Workspace starts open')
@@ -825,13 +841,15 @@ test('collapsing a card asks for nothing, and re-expanding reuses the loaded det
 
 test('the expansion state is remembered when the panel is opened again', async () => {
   const { list, detail } = twoCardProject()
-  const key = 'dsh-feature-workbench.expanded'
+  const key = 'dsh-feature-workbench.expanded.admin'
   const first = await mountPanel({ mode: 'admin', list, detail })
   let remembered
   try {
     await first.settle(80)
-    assert.deepEqual(first.detailCalls(), ['feat-demo'], 'the bound Workspace is the default open card')
+    assert.deepEqual(first.detailCalls(), [], 'the management tab starts collapsed')
     // Leave the panel with a different card open than the default.
+    first.clickButton('feat-demo', first.sectionOf('feat-demo'))
+    await first.settle(60)
     first.clickButton('feat-other', first.sectionOf('feat-other'))
     await first.settle(60)
     first.clickButton('feat-demo', first.sectionOf('feat-demo'))
@@ -918,7 +936,7 @@ test('the Session tab remembers which cards the user left open', async () => {
   const { list, detail } = twoCardProject()
   // Both cards belong to the Session, so both can be opened from this tab.
   list.workspaces[1].owner = 'session-x'
-  const key = 'dsh-feature-workbench.expanded'
+  const key = 'dsh-feature-workbench.expanded.session'
   const first = await mountPanel({ mode: 'session', list, detail })
   let remembered
   try {
@@ -950,6 +968,51 @@ test('the Session tab remembers which cards the user left open', async () => {
     assert.doesNotMatch(second.sectionOf('feat-demo').textContent, /taichu-info/u)
   } finally {
     second.unmount()
+  }
+})
+
+test('the management tab starts collapsed even when the Session tab left cards open', async () => {
+  const { list, detail } = twoCardProject()
+  const panel = await mountPanel({
+    mode: 'admin',
+    list,
+    detail,
+    stored: { 'dsh-feature-workbench.expanded.session': JSON.stringify(['feat-other']) },
+  })
+  try {
+    await panel.settle(80)
+    // The management tab is a browsing surface: it keeps its own expansion and
+    // never borrows the Session tab's open card.
+    assert.deepEqual(panel.detailCalls(), [], 'opening the management tab reads no detail')
+    panel.clickButton('feat-demo', panel.sectionOf('feat-demo'))
+    await panel.settle(60)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'a card the user opens does load its detail')
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('documents are listed by directory and stay collapsed until asked', async () => {
+  const { list, detail } = twoCardProject()
+  detail['feat-demo'].workspace.docs = [
+    { path: 'docs/prd.md', kind: 'prd', label: 'PRD' },
+    { path: 'docs/notes/alpha.md', kind: 'note', label: 'alpha' },
+    { path: 'docs/notes/beta.md', kind: 'note', label: 'beta' },
+    { path: 'docs/pr/12/review-code.md', kind: 'review', label: '12', pr: '12', author: 'code' },
+  ]
+  const panel = await mountPanel({ mode: 'session', list, detail })
+  try {
+    await panel.settle(80)
+    const card = panel.sectionOf('feat-demo')
+    // One heading per directory, with its document count.
+    assert.match(card.textContent, /docs\/notes/u)
+    assert.match(card.textContent, /docs\/pr/u)
+    assert.doesNotMatch(card.textContent, /alpha\.md/u, 'a directory keeps its files hidden until opened')
+    panel.clickButton('docs/notes', card)
+    await panel.settle(60)
+    assert.match(panel.sectionOf('feat-demo').textContent, /alpha\.md/u, 'opening a directory lists its files')
+  } finally {
+    panel.unmount()
   }
 })
 
@@ -1032,8 +1095,12 @@ test('a visible tab refreshes its list and open cards only after the 30-second w
 
 test('a failed detail load says so, can be retried, and leaves the list usable', async () => {
   const { list, detail } = twoCardProject()
+  // The Session tab opens its bound card on a first visit; the management tab
+  // starts collapsed and would never issue the failing read this test needs.
+  // The Session owns the second card, so both headers paint.
+  list.workspaces[1].owner = 'session-x'
   const panel = await mountPanel({
-    mode: 'admin',
+    mode: 'session',
     list,
     detail,
     // The first read of the open card fails; the retry succeeds.
