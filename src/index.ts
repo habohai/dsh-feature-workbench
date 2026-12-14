@@ -12,7 +12,7 @@ import { importLegacyBindings, pruneLedger } from './ledger.js'
 import type { WorkbenchContext } from './dsh.js'
 import { registerWorkbenchRoutes } from './routes.js'
 import { registerSettingsRoutes } from './settings-routes.js'
-import { registerMigrationTool, registerTools } from './tools.js'
+import { registerInterviewTool, registerMigrationTool, registerTools } from './tools.js'
 
 /** Cordis plugin name. */
 export const name = 'feature-workbench'
@@ -58,6 +58,9 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
     if (scoped.agents === undefined) return
     registerMigrationTool(scoped, settings, scoped.agents)
   }
+  // Structured questions need a connected answerer, which headless profiles do
+  // not have; the tool is registered only where it can actually reach a human.
+  const registerInterview = (scoped: WorkbenchContext): void => registerInterviewTool(scoped, settings)
   const registerPanel = (scoped: WorkbenchContext): void => registerWorkbenchRoutes(scoped, settings)
   const registerSettings = (scoped: WorkbenchContext): void => registerSettingsRoutes(scoped, settings)
   // Normalize the remembered cache, then seed the plugin ledger from it and
@@ -85,10 +88,12 @@ export function apply(ctx: WorkbenchContext, config?: unknown): void {
   })()
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools', 'workingDirectory', 'agents'], registerMigration)
+    ctx.inject(['tools', 'workingDirectory', 'userQuestions'], registerInterview)
     ctx.inject(['webServer', 'sessions', 'workingDirectory', 'agents'], registerPanel)
     ctx.inject(['webServer', 'sessions', 'configEditor', 'credentials', 'agents', 'workingDirectory'], registerSettings)
   } else {
     registerMigration(ctx)
+    registerInterview(ctx)
     registerPanel(ctx)
     registerSettings(ctx)
   }

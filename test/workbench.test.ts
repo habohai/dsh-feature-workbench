@@ -9,13 +9,21 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { promisify } from 'node:util'
 import { normalizeConfig } from '../src/config.js'
-import type { AgentLike, ToolDefinitionLike, ToolRunContext, WorkbenchContext } from '../src/dsh.js'
+import type {
+  AgentLike,
+  AskUserQuestionItem,
+  TimedUserQuestionResult,
+  ToolDefinitionLike,
+  ToolRunContext,
+  UserQuestionsServiceLike,
+  WorkbenchContext,
+} from '../src/dsh.js'
 import type { ConfigEditorServiceLike, CredentialsServiceLike } from '../src/dsh.js'
 import { giteeApiBase, listBranchPulls, parseGiteeRemote, pullMatchesBranch, summarizePull, tokenRefForHost } from '../src/gitee.js'
 import { githubApiBase, githubTokenRef, listGithubPulls, summarizeGithubPull } from '../src/github.js'
@@ -35,6 +43,7 @@ import { setIntegrationBranchAll } from '../src/workspace-manifest.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import { listDocs } from '../src/docs.js'
+import { AGENTS_FILE, SLOT_KEYS, agentsTemplate, fillSlots, readSlots } from '../src/agents-md.js'
 import { pluginHomeDir } from '../src/plugin-home.js'
 import { perfFile } from '../src/perf.js'
 import { legacyScanFile } from '../src/legacy-scan.js'
@@ -58,10 +67,32 @@ process.env.DSH_HOME = SUITE_DSH_HOME
 /** Temporary project directories to delete after the run. */
 const temporary: string[] = []
 
+/**
+ * Remove a disposable cache directory, retrying a non-empty tree.
+ *
+ * The caches under the plugin home are written atomically — a staging file and a
+ * rename. A background write that lands between the recursive walk and the final
+ * `rmdir` leaves the directory non-empty, and the content is disposable either
+ * way, so a short retry is the whole fix.
+ * @param directory - directory to delete.
+ */
+async function removeTree(directory: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rm(directory, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOTEMPTY' || attempt >= 4) throw error
+      await new Promise(resolveNext => setTimeout(resolveNext, 50))
+    }
+  }
+}
+
 after(async () => {
-  await Promise.all(temporary.map(directory => rm(directory, { recursive: true, force: true })))
-  await rm(SUITE_CACHE, { recursive: true, force: true })
-  await rm(SUITE_DSH_HOME, { recursive: true, force: true })
+  await Promise.all(temporary.map(directory => removeTree(directory)))
+  await removeTree(SUITE_CACHE)
+  await removeTree(SUITE_DSH_HOME)
 })
 
 /**
@@ -172,9 +203,15 @@ function fakeCredentials(): { service: CredentialsServiceLike; read: (ref: strin
 /**
  * Build a context double backed by one project directory.
  * @param root - project directory reported as the Session's original cwd.
+ * @param extraSessions - Sessions already known to the fake Host.
+ * @param userQuestions - optional structured-question service the plugin may use.
  * @returns the harness with captured tools and prompt sections.
  */
-function harness(root: string, extraSessions: Array<{ id: string, cwd: string }> = []): Harness {
+function harness(
+  root: string,
+  extraSessions: Array<{ id: string, cwd: string }> = [],
+  userQuestions?: UserQuestionsServiceLike,
+): Harness {
   const tools = new Map<string, ToolDefinitionLike>()
   const sections: string[] = []
   const routes: PanelRoute[] = []
@@ -245,6 +282,7 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
   let current = root
   const ctx: WorkbenchContext = {
     get(name: string) {
+      if (name === 'userQuestions') return userQuestions
       if (name === 'sessionQuery') {
         return {
           async listSessions() {
@@ -406,22 +444,74 @@ function harness(root: string, extraSessions: Array<{ id: string, cwd: string }>
 /**
  * Execution identity for one tool call.
  * @param root - project directory.
+ * @param callId - tool call identity, required by the timed question service.
  * @returns the tool run context.
  */
-function execution(root: string): ToolRunContext {
-  return { signal: new AbortController().signal, agent: { session: { id: 'session-under-test', header: { cwd: root } } } }
+function execution(root: string, callId?: string): ToolRunContext {
+  return {
+    signal: new AbortController().signal,
+    agent: { session: { id: 'session-under-test', header: { cwd: root } } },
+    ...(callId === undefined ? {} : { callId }),
+  }
 }
 
 /**
  * Install the plugin into the harness and return its tools.
  * @param root - project directory.
  * @param config - loader row configuration.
+ * @param extraSessions - Sessions already known to the fake Host.
+ * @param options - Host services the profile may or may not provide.
  * @returns captured tools and sections.
  */
-function install(root: string, config: Record<string, unknown> = {}, extraSessions: Array<{ id: string, cwd: string }> = []): Harness {
-  const built = harness(root, extraSessions)
+function install(
+  root: string,
+  config: Record<string, unknown> = {},
+  extraSessions: Array<{ id: string, cwd: string }> = [],
+  options: { userQuestions?: UserQuestionsServiceLike } = {},
+): Harness {
+  const built = harness(root, extraSessions, options.userQuestions)
   apply(built.ctx, config)
   return built
+}
+
+/** One timed request a fake question service observed. */
+interface RecordedQuestionCall {
+  /** Question ids, in asked order. */
+  ids: string[]
+  /** The questions themselves, for option assertions. */
+  questions: AskUserQuestionItem[]
+  /** Tool call the wait was keyed by. */
+  callId: string
+  /** Foreground wait the caller requested. */
+  timeoutMs: number
+}
+
+/**
+ * Question service double that records each timed request.
+ * @param answer - the batch the human would submit for the asked questions.
+ * @returns the fake service and the calls it recorded.
+ */
+function fakeUserQuestions(
+  answer: (questions: readonly AskUserQuestionItem[]) => TimedUserQuestionResult | Promise<TimedUserQuestionResult>,
+): { service: UserQuestionsServiceLike, calls: RecordedQuestionCall[] } {
+  const calls: RecordedQuestionCall[] = []
+  const service: UserQuestionsServiceLike = {
+    async askTimed(request, callId, timeoutMs) {
+      calls.push({ ids: request.questions.map(item => item.id), questions: [...request.questions], callId, timeoutMs })
+      return await answer(request.questions)
+    },
+  }
+  return { service, calls }
+}
+
+/** Answer batch in which the human skipped every question. */
+function skippedAll(questions: readonly AskUserQuestionItem[]): TimedUserQuestionResult {
+  return { answers: questions.map(item => ({ id: item.id, selected: [] })) }
+}
+
+/** Answer batch that fills every question with distinct free text. */
+function answerEverything(prefix = '答案'): (questions: readonly AskUserQuestionItem[]) => TimedUserQuestionResult {
+  return questions => ({ answers: questions.map(item => ({ id: item.id, selected: [], custom: `${prefix}-${item.id}` })) })
 }
 
 /**
@@ -430,12 +520,13 @@ function install(root: string, config: Record<string, unknown> = {}, extraSessio
  * @param name - tool name.
  * @param args - tool arguments.
  * @param root - project directory.
+ * @param callId - tool call identity, required by timed tools.
  * @returns the canonical tool value.
  */
-async function call(built: Harness, name: string, args: unknown, root: string): Promise<any> {
+async function call(built: Harness, name: string, args: unknown, root: string, callId?: string): Promise<any> {
   const definition = built.tools.get(name)
   assert.ok(definition !== undefined, `tool ${name} should be registered`)
-  return definition.execute(args, execution(root))
+  return definition.execute(args, execution(root, callId))
 }
 
 describe('conventions', () => {
@@ -4326,5 +4417,439 @@ describe('session workspace', () => {
     assert.equal(isRemoteSource('/Users/me/code/ai-platform/taichu-info'), false)
     assert.equal(nameFromRemote('https://gitee.com/acme/taichu-info.git'), 'taichu-info')
     assert.equal(nameFromRemote('git@gitee.com:acme/taichu-info-api.git'), 'taichu-info-api')
+  })
+})
+
+describe('completeness route', () => {
+  test('a fresh Workspace reports its unanswered slots, reading no Git and writing nothing', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = join(root, 'feat-one')
+    const before = (await readdir(workspaceDir)).sort()
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal(body.value.workspace, 'feat-one')
+    assert.equal(body.value.count, SLOT_KEYS.length)
+    assert.deepEqual(body.value.missing.map((item: { key: string }) => item.key), [...SLOT_KEYS])
+    // The badge is a separate cheap request: no Git, and no state of its own.
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} }, 'the badge read runs no Git')
+    assert.deepEqual((await readdir(workspaceDir)).sort(), before, 'the badge read writes no state file')
+  })
+
+  test('every request re-derives, so filling the slots clears the badge without a restart', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+    const first = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(first.ok, true, first.error ?? '')
+    assert.equal(first.value.count, SLOT_KEYS.length)
+
+    // Answering happens in a Session, writing the file; the next read must see it.
+    const agentsPath = join(root, 'feat-one', 'AGENTS.md')
+    const template = await readFile(agentsPath, 'utf8')
+    await writeFile(agentsPath, fillSlots(template, {
+      'proto.link': 'https://demo.example.com',
+      'test.env.front': 'http://127.0.0.1:5173',
+      'test.env.back': 'http://127.0.0.1:8080',
+      'test.env.creds': '账号在 1Password',
+      'repo.start': 'pnpm dev',
+      conventions: '不要直接在 main 上提交',
+    }), 'utf8')
+
+    const second = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(second.ok, true, second.error ?? '')
+    assert.equal(second.value.count, 0, `no stored state may answer the second read: ${JSON.stringify(second.value.missing)}`)
+    assert.deepEqual(second.value.missing, [])
+
+    // The list still carries card headers only: the badge is not a list field.
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(list.ok, true, list.error ?? '')
+    assert.equal('completeness' in list.value.workspaces[0], false, 'the list must not grow a badge field')
+  })
+
+  test('a deleted slot marker is not missing, and a missing repository table is', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const agentsPath = join(root, 'feat-one', 'AGENTS.md')
+    const template = await readFile(agentsPath, 'utf8')
+    // The user took the conventions section over by deleting its marker.
+    await writeFile(agentsPath, template.replace('<!-- wb:conventions --> <!-- TODO -->', '我们自己的约定'), 'utf8')
+    // The generated index is gone (a hand-made Workspace, or a deleted file):
+    // the repository table is then genuinely unknown.
+    await rm(join(root, 'feat-one', 'WORKSPACE.md'))
+
+    const body = await panelEnvelope(panelRouteOf(built), '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    const keys = body.value.missing.map((item: { key: string }) => item.key) as string[]
+    assert.equal(keys.includes('conventions'), false, 'a deleted marker is the user taking that section over')
+    assert.equal(keys.includes('workspace.repos'), true, 'the repository table is part of the badge')
+    assert.equal(body.value.count, SLOT_KEYS.length, 'five slots plus the repository table')
+  })
+
+  test('a completeness read for a Workspace that does not exist fails like the detail read', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    // The old parser treated `nope/completeness` as one slot name and rejected it
+    // with "must be one directory name"; stripping the suffix first is what makes
+    // the error name the Workspace the caller actually asked about.
+    const body = await panelEnvelope(panelRouteOf(built), '/workspace/api/workspaces/nope/completeness?sessionId=s1')
+    assert.equal(body.ok, false)
+    assert.match(body.error ?? '', /没有名为 nope 的 Workspace/u)
+  })
+
+  test('the badge read measures its own stage, so it stays observable', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    // Issue #4's rule: every panel request reports scan/titles/projection
+    // timings. The badge is a separate request, so it needs its own numbers
+    // rather than riding on the list's.
+    const measured = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1&perf=1')
+    assert.equal(measured.ok, true, measured.error ?? '')
+    assert.equal(typeof measured.value.perf?.stagesMs?.scan, 'number', 'the scan stage is measured')
+
+    // A normal open carries no timing fields, exactly like the other routes.
+    const plain = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(plain.ok, true, plain.error ?? '')
+    assert.equal('perf' in plain.value, false)
+  })
+})
+
+describe('workspace_interview', () => {
+  test('asks the five human questions and the detected start command in one timed window', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(skippedAll)
+    const built = install(root, {}, [], { userQuestions: fake.service })
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(join(workspaceDir, 'api'), { recursive: true })
+    await writeFile(
+      join(workspaceDir, 'api', 'package.json'),
+      JSON.stringify({ scripts: { dev: 'vite', build: 'tsc' } }),
+      'utf8',
+    )
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-1')
+
+    assert.equal(fake.calls.length, 1)
+    const recorded = fake.calls[0] as RecordedQuestionCall
+    assert.deepEqual(recorded.ids, [...SLOT_KEYS])
+    assert.equal(recorded.timeoutMs, 10 * 60 * 1000)
+    assert.equal(recorded.callId, 'call-interview-1')
+    const start = recorded.questions.find(item => item.id === 'repo.start')
+    assert.deepEqual(start?.options?.map(option => option.label), ['cd api && pnpm run dev'])
+    for (const key of SLOT_KEYS.filter(item => item !== 'repo.start')) {
+      assert.equal(recorded.questions.find(item => item.id === key)?.options, undefined)
+    }
+    assert.equal(result.pending, false)
+  })
+
+  test('writes every answer into the AGENTS.md slot it belongs to', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    // An old Workspace may predate the entry file: the interview must scaffold it.
+    await mkdir(workspaceDir, { recursive: true })
+    const values: Record<string, string> = {
+      'proto.link': 'https://figma.example.com/proto/1',
+      'test.env.front': 'http://127.0.0.1:5173',
+      'test.env.back': 'http://127.0.0.1:8080',
+      'test.env.creds': '1Password / taichu-test',
+      'repo.start': 'pnpm dev',
+      conventions: '第一条约定\n第二条约定',
+    }
+    const fake = fakeUserQuestions(questions => ({
+      answers: questions.map(item => ({ id: item.id, selected: [], custom: values[item.id] })),
+    }))
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-2')
+
+    const content = await readFile(join(workspaceDir, AGENTS_FILE), 'utf8')
+    const slots = new Map(readSlots(content).map(slot => [slot.key, slot.value]))
+    for (const key of SLOT_KEYS) {
+      // A slot lives on one line, so a multi-line answer is collapsed.
+      const expected = values[key].split('\n').join(' ')
+      assert.equal(slots.get(key), expected, `${key} should carry its answer`)
+    }
+    assert.deepEqual(result.filled, [...SLOT_KEYS])
+    assert.deepEqual(result.skipped, [])
+    assert.equal(result.pending, false)
+    assert.equal(result.ok, true)
+  })
+
+  test('cannot be called outside an Agent turn', async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(skippedAll)
+    const built = install(root, {}, [], { userQuestions: fake.service })
+    const definition = built.tools.get('workspace_interview')
+    assert.ok(definition !== undefined, 'workspace_interview should be registered when questions are available')
+
+    await assert.rejects(
+      definition.execute({ workspace: 'feat-demo' }, { signal: new AbortController().signal }),
+      /requires an agent Session/u,
+    )
+    assert.equal(fake.calls.length, 0)
+  })
+
+  test('asks only the slots that are still empty', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const handWritten = fillSlots(
+      agentsTemplate('feat-demo', 'docs'),
+      { 'test.env.front': 'http://old.example.com' },
+    )
+    await writeFile(join(workspaceDir, AGENTS_FILE), handWritten, 'utf8')
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-3')
+
+    const recorded = fake.calls[0] as RecordedQuestionCall
+    assert.equal(recorded.ids.includes('test.env.front'), false)
+    assert.deepEqual(result.answered, ['test.env.front'])
+    const slots = new Map(readSlots(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8')).map(slot => [slot.key, slot.value]))
+    assert.equal(slots.get('test.env.front'), 'http://old.example.com')
+    assert.equal(slots.get('proto.link'), '答案-proto.link')
+  })
+
+  test('asks a slot the filler may replace, even when it already carries a draft', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    // `待确认 <!-- TODO -->` is still an open slot: filling would replace it, so
+    // leaving it unasked would keep the badge on with no way to follow its advice.
+    const drafted = agentsTemplate('feat-demo', 'docs')
+      .replace('<!-- wb:proto.link --> <!-- TODO -->', '<!-- wb:proto.link --> 待确认 <!-- TODO -->')
+    await writeFile(join(workspaceDir, AGENTS_FILE), drafted, 'utf8')
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-s2')
+
+    const recorded = fake.calls[0] as RecordedQuestionCall
+    assert.ok(recorded.ids.includes('proto.link'), 'a slot carrying a placeholder is still open')
+    assert.equal(result.asked, SLOT_KEYS.length)
+    assert.ok(result.filled.includes('proto.link'))
+    const slots = readSlots(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'))
+    assert.equal(slots.find(slot => slot.key === 'proto.link')?.value, '答案-proto.link')
+    assert.equal(slots.every(slot => !slot.todo), true, 'no placeholder survives a full answer set')
+  })
+
+  test('keeps what the human edits by hand while the questions are on screen', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const template = agentsTemplate('feat-demo', 'docs')
+    await writeFile(join(workspaceDir, AGENTS_FILE), template, 'utf8')
+    // The wait can last ten minutes, and the file is the user's to edit. Here they
+    // fill one slot by hand and delete another marker during it; writing the
+    // snapshot taken before the wait back would overwrite the first and
+    // resurrect the second.
+    const handEdited = fillSlots(template, { 'test.env.front': 'http://hand.example.com' })
+      .replace(/- 账号：<!-- wb:test\.env\.creds --> <!-- TODO -->/u, '- 账号：见共享文档')
+    const fake = fakeUserQuestions(async (questions) => {
+      await writeFile(join(workspaceDir, AGENTS_FILE), handEdited, 'utf8')
+      return { answers: questions.map(item => ({ id: item.id, selected: [], custom: `答案-${item.id}` })) }
+    })
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-s1')
+
+    const content = await readFile(join(workspaceDir, AGENTS_FILE), 'utf8')
+    const slots = new Map(readSlots(content).map(slot => [slot.key, slot.value]))
+    assert.equal(slots.get('test.env.front'), 'http://hand.example.com', 'a hand-written value is never overwritten')
+    assert.equal(slots.has('test.env.creds'), false, 'a marker deleted during the wait stays deleted')
+    assert.doesNotMatch(content, /答案-test\.env\.front/u)
+    assert.doesNotMatch(content, /答案-test\.env\.creds/u)
+    assert.equal(slots.get('proto.link'), '答案-proto.link', 'the untouched slots still take their answers')
+    assert.equal(result.filled.includes('test.env.front'), false, 'a refused slot is not reported as filled')
+  })
+
+  test('refuses a workspace name that could point outside the project root', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+    const parent = dirname(root)
+    const before = (await readdir(parent)).sort()
+
+    await assert.rejects(
+      call(built, 'workspace_interview', { workspace: '../escape' }, root, 'call-interview-h1'),
+      /workspace must be one directory name without separators/u,
+    )
+
+    assert.equal(fake.calls.length, 0, 'nothing is asked for a name that cannot be a Workspace')
+    assert.deepEqual((await readdir(parent)).sort(), before, 'nothing is written outside the project root')
+  })
+
+  test('refuses to scaffold a Workspace that is not there', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    // A typo is a legal directory name, so name validation alone would create a
+    // phantom Workspace holding only a template; the interview answers an
+    // existing Workspace, it does not create one.
+    await assert.rejects(
+      call(built, 'workspace_interview', { workspace: 'feat-typo' }, root, 'call-interview-ghost'),
+      /没有名为 feat-typo 的 Workspace/u,
+    )
+    assert.equal(fake.calls.length, 0)
+    await assert.rejects(stat(join(root, 'feat-typo')))
+  })
+
+  test('does not ask again until a value is deleted, and re-running changes nothing', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-4')
+    const filledOnce = await readFile(join(workspaceDir, AGENTS_FILE), 'utf8')
+    const second = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-5')
+
+    assert.equal(fake.calls.length, 1, 'a fully answered file asks nothing')
+    assert.equal(second.asked, 0)
+    assert.equal(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'), filledOnce)
+
+    // Re-answering is deleting the value and rerunning: no `force` parameter.
+    const cleared = filledOnce.replace(/<!-- wb:conventions --> .*/u, '<!-- wb:conventions -->')
+    await writeFile(join(workspaceDir, AGENTS_FILE), cleared, 'utf8')
+    const third = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-6')
+
+    assert.deepEqual(fake.calls[1]?.ids, ['conventions'])
+    assert.deepEqual(third.filled, ['conventions'])
+    assert.deepEqual(third.answered, SLOT_KEYS.filter(key => key !== 'conventions'))
+    assert.match(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'), /<!-- wb:conventions --> 答案-conventions/u)
+  })
+
+  test('leaves a slot whose marker the user deleted alone', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const takenOver = agentsTemplate('feat-demo', 'docs').replace(/\n- 账号：<!-- wb:test.env.creds --> <!-- TODO -->\n/u, ' ')
+    await writeFile(join(workspaceDir, AGENTS_FILE), takenOver, 'utf8')
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-7')
+
+    const recorded = fake.calls[0] as RecordedQuestionCall
+    assert.deepEqual(recorded.ids, [...SLOT_KEYS.filter(key => key !== 'test.env.creds')])
+    assert.equal(result.asked, 5)
+    assert.doesNotMatch(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'), /答案-test\.env\.creds/u)
+  })
+
+  test('writes nothing when the ten-minute wait times out', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const before = agentsTemplate('feat-demo', 'docs')
+    await writeFile(join(workspaceDir, AGENTS_FILE), before, 'utf8')
+    const fake = fakeUserQuestions(questions => ({ pending: true, callId: 'call-interview-8' }))
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-8')
+
+    assert.equal(result.pending, true)
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.filled, [])
+    assert.equal((fake.calls[0] as RecordedQuestionCall).timeoutMs, 10 * 60 * 1000)
+    // A late answer arrives as a new message; nothing listens for it, so the file is untouched.
+    assert.equal(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'), before)
+  })
+
+  test('still asks for the start command when nothing is detected, and a skip leaves it empty', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(workspaceDir, { recursive: true })
+    const fake = fakeUserQuestions(skippedAll)
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const result = await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-9')
+
+    const recorded = fake.calls[0] as RecordedQuestionCall
+    assert.equal(recorded.questions.find(item => item.id === 'repo.start')?.options, undefined)
+    assert.equal(result.asked, SLOT_KEYS.length)
+    assert.deepEqual(result.skipped, [...SLOT_KEYS])
+    assert.match(await readFile(join(workspaceDir, AGENTS_FILE), 'utf8'), /<!-- wb:repo\.start --> <!-- TODO -->/u)
+  })
+
+  test('offers a Makefile target as a start command candidate', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const workspaceDir = join(root, 'feat-demo')
+    await mkdir(join(workspaceDir, 'api'), { recursive: true })
+    await writeFile(join(workspaceDir, 'api', 'Makefile'), 'build:\n\tgo build ./...\n\nrun:\n\tgo run ./cmd/api\n', 'utf8')
+    const fake = fakeUserQuestions(skippedAll)
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    await call(built, 'workspace_interview', { workspace: 'feat-demo' }, root, 'call-interview-10')
+
+    const start = (fake.calls[0] as RecordedQuestionCall).questions.find(item => item.id === 'repo.start')
+    assert.deepEqual(start?.options?.map(option => option.label), ['cd api && make run'])
+  })
+
+  test('is absent where the profile cannot ask', async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    assert.equal(built.tools.get('workspace_interview'), undefined)
+    assert.ok(built.tools.get('workspace_create') !== undefined, 'other tools still register')
+  })
+
+  test('asks right after create by default and reports what was filled', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const created = await call(built, 'workspace_create', { workspace: 'feat-demo', repos: [] }, root, 'call-create-1')
+
+    assert.equal(created.ok, true)
+    assert.equal(fake.calls.length, 1)
+    assert.deepEqual(created.interview.filled, [...SLOT_KEYS])
+    assert.match(await readFile(join(root, 'feat-demo', AGENTS_FILE), 'utf8'), /答案-proto\.link/u)
+  })
+
+  test('skips the questions when the create call passes interview: false', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(answerEverything())
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const created = await call(
+      built,
+      'workspace_create',
+      { workspace: 'feat-demo', repos: [], interview: false },
+      root,
+      'call-create-2',
+    )
+
+    assert.equal(created.ok, true)
+    assert.equal(fake.calls.length, 0)
+    assert.equal(created.interview, undefined)
+    assert.match(await readFile(join(root, 'feat-demo', AGENTS_FILE), 'utf8'), /<!-- wb:proto\.link --> <!-- TODO -->/u)
+  })
+
+  test('keeps the workspace when the create-time wait times out', { timeout: 30_000 }, async () => {
+    const root = await tempProject()
+    const fake = fakeUserQuestions(() => ({ pending: true, callId: 'call-create-3' }))
+    const built = install(root, {}, [], { userQuestions: fake.service })
+
+    const created = await call(built, 'workspace_create', { workspace: 'feat-demo', repos: [] }, root, 'call-create-3')
+
+    assert.equal(created.ok, true)
+    assert.equal(created.interview.pending, true)
+    assert.deepEqual(created.interview.filled, [])
+    assert.match(await readFile(join(root, 'feat-demo', AGENTS_FILE), 'utf8'), /<!-- wb:proto\.link --> <!-- TODO -->/u)
   })
 })

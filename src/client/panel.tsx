@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type {
   LocalRepository,
+  PanelCompleteness,
   PanelDoc,
   PanelDocument,
   PanelLegacyScan,
@@ -20,7 +21,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, fetchLegacyWorktrees, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, fetchWorkspaceDetail, forgetWorktreeRecord, integrationAction, invalidateSharedReads, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchCompleteness, fetchLegacyBindings, fetchLegacyWorktrees, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, fetchWorkspaceDetail, forgetWorktreeRecord, integrationAction, invalidateSharedReads, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
 import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -53,6 +54,8 @@ type WorkspaceView = PanelWorkspace & {
   detailLoaded: boolean
   /** Why the detail read failed, when it did. */
   detailError?: string
+  /** Basic information still missing; absent until the badge read answers. */
+  completeness?: PanelCompleteness
 }
 
 /**
@@ -2146,6 +2149,8 @@ function FeatureCard(props: {
     return map
   }, [pulls])
   const hasDocs = workspace.docs.length > 0
+  /** The badge's item labels, joined once for the tooltip and the list below. */
+  const missingLabels = (workspace.completeness?.missing ?? []).map(item => item.label).join('、')
   const duplicateRepos = new Set(
     workspace.repos
       .map(repo => repo.repository ?? repo.name)
@@ -2205,6 +2210,16 @@ function FeatureCard(props: {
                 {badge}
               </span>
             )}
+            {/* Read-only hint, never a control: interviews are started by an
+                Agent turn, so a click here may only toggle the card. */}
+            {workspace.completeness !== undefined && workspace.completeness.count > 0 && (
+              <span
+                title={missingLabels}
+                style={{ color: TOKEN.muted, fontSize: 10, border: `1px solid ${TOKEN.border}`, borderRadius: 999, padding: '0 6px', flex: 'none' }}
+              >
+                基本信息 {workspace.completeness.count} 项待补
+              </span>
+            )}
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 18, minWidth: 0 }}>
@@ -2243,6 +2258,15 @@ function FeatureCard(props: {
             {workspace.detailLoaded ? ` · ${workspace.docs.length} 文档` : ''}
             {' · '}{ownerLabel}
           </span>
+          {workspace.completeness !== undefined && workspace.completeness.count > 0 && (
+            <span
+              title={missingLabels}
+              style={{ color: TOKEN.muted, fontSize: 10.5, flexBasis: '100%', lineHeight: 1.7 }}
+            >
+              缺项：{missingLabels}
+              {' · '}在会话里说「补全这个需求的基本信息」。
+            </span>
+          )}
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
               <button
@@ -3689,6 +3713,9 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   // The list carries card headers; a detail request fills in the open card.
   const [details, setDetails] = useState<Record<string, PanelWorkspace>>({})
   const [detailErrors, setDetailErrors] = useState<Record<string, string>>({})
+  // Basic information is a separate read-only request per card, never a field on
+  // the list: a card without an answer simply shows no badge.
+  const [completeness, setCompleteness] = useState<Record<string, PanelCompleteness>>({})
   // Cards default to collapsed; the bound Workspace is the one exception, and the
   // user's own choice is remembered in local storage.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
@@ -3740,6 +3767,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       return inside.length === 0 ? repo : { ...repo, sessions: inside }
     })
     const projectSessions = detail?.projectSessions ?? summary.projectSessions
+    const missingInfo = completeness[summary.name]
     return {
       name: summary.name,
       dir: summary.dir,
@@ -3752,6 +3780,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       branches: summary.branches,
       detailLoaded: detail !== undefined,
       ...(detailErrors[summary.name] === undefined ? {} : { detailError: detailErrors[summary.name] }),
+      ...(missingInfo === undefined ? {} : { completeness: missingInfo }),
       ...(owner === undefined ? {} : { owner }),
       ...(sessions.length === 0 ? {} : { sessions }),
       ...(projectSessions === undefined ? {} : { projectSessions }),
@@ -3962,6 +3991,28 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       void loadDetail(name)
     }
   }, [expanded, details, detailErrors, loadDetail])
+
+  const completenessLoading = useRef(new Set<string>())
+  const loadCompleteness = useCallback(async (name: string): Promise<void> => {
+    if (completenessLoading.current.has(name)) return
+    completenessLoading.current.add(name)
+    try {
+      const next = await fetchCompleteness(sessionId, name)
+      // A route that answers without a count must not paint a zero: hide the badge.
+      if (typeof next.count !== 'number') return
+      setCompleteness(current => ({ ...current, [name]: next }))
+    } catch {
+      // The badge is a hint; a failed read leaves it hidden, never an error row.
+    } finally {
+      completenessLoading.current.delete(name)
+    }
+  }, [sessionId])
+
+  // Each list load asks again: an Agent may have answered a slot since the last
+  // paint, and the Host derives the answer from the files, not from a cache.
+  useEffect(() => {
+    for (const workspace of snapshot?.workspaces ?? []) void loadCompleteness(workspace.name)
+  }, [snapshot, loadCompleteness])
 
   // The visibility listener must not re-subscribe the event stream every time a
   // card is toggled, so it reads the latest expansion through a ref.

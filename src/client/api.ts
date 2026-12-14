@@ -9,6 +9,7 @@ import type {
   ApiEnvelope,
   GiteeTokenStatus,
   LocalRepository,
+  PanelCompleteness,
   PanelDocument,
   PanelLegacyScan,
   PanelPulls,
@@ -154,6 +155,23 @@ export function fetchWorkspaceDetail(
     }),
     { refresh },
   )
+}
+
+/**
+ * Read what basic information one Workspace still owes.
+ *
+ * Its own request so the list stays light, and deliberately uncached: an Agent
+ * writes the answers between two paints, and the route re-reads two files to
+ * derive them, so a cache would only show a badge that disagrees with the file.
+ * @param sessionId - Session the panel belongs to.
+ * @param workspace - Workspace directory name.
+ * @returns the missing items for that Workspace.
+ */
+export function fetchCompleteness(
+  sessionId: string | undefined,
+  workspace: string,
+): Promise<PanelCompleteness> {
+  return callRoute<PanelCompleteness>(`workspaces/${encodeURIComponent(workspace)}/completeness`, { sessionId })
 }
 
 /**

@@ -11,6 +11,7 @@ import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { AgentLike, WorkbenchContext, ToolRunContext } from './dsh.js'
+import type { InterviewSummary } from './interview.js'
 import { ensureDocsTree, describeWorkspaceRepos, isWorkspaceDirectory, listDocs, syncWorkspaceIndex } from './docs.js'
 import { dropRemembered, moveSessionsOut, sessionsUsing } from './bindings.js'
 import { boundWorkspaceName } from './bound.js'
@@ -108,6 +109,8 @@ export interface RepoOutcome {
 export interface CreateResult {
   /** References attached in this call. */
   references?: ReferenceOutcome[]
+  /** Basic-info interview the create call ran after scaffolding, when any. */
+  interview?: InterviewSummary
   ok: boolean
   root: string
   workspace: string
@@ -641,13 +644,15 @@ export async function findLegacyWorktrees(
 /**
  * Name the directories that could hold a worktree, without asking Git.
  *
- * The result feeds card headers only; whether each directory really is a
- * registered worktree is the detail request's question.
+ * This is the one definition of "a repository directory": hidden directories,
+ * the docs directory, and `refs/` are not repositories. Whether each directory
+ * really is a registered worktree is a separate question, asked by the detail
+ * request where it matters.
  * @param workspaceDir - one Workspace directory.
  * @param settings - normalized plugin settings.
  * @returns sorted entry names that are neither hidden nor the docs directory.
  */
-async function listRepositoryDirs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
+export async function listRepositoryDirs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
   let entries
   try {
     entries = await readdir(workspaceDir, { withFileTypes: true })
