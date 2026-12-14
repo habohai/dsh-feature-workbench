@@ -99,3 +99,49 @@
 `env-guardrails-2` 的票号也覆盖 03/04 且没有 07，Spec 轴评审指出会指错；真实出处是上一轮
 `env-guardrails` 的票 03 与票 07（`1b8f5fc`、`docs/notes/2026-12-14-env-guardrails-retro.md`
 第 1 条）。
+
+## 外部工具的生效值用工具自己的入口
+
+门禁要解释「为什么 Git 生效的身份是这个」，或者要判断用户设的是配置还是环境变量时，
+不要自己重算 config/env 的优先级。用那个工具自己的生效值入口：`git var GIT_AUTHOR_IDENT`、
+`git config --show-scope` / `--show-origin` 等。值和它来自哪一层只有上游知道，自己按
+优先级模拟出来的结果会和工具的实际行为分叉。
+
+测试也从真实调用入口进入：`git commit` 的 pre-commit 钩子、CLI、`doctor`，并把调用方会
+注入的环境变量当成输入——例如 `git commit` 会把解析后的 `GIT_AUTHOR_NAME/EMAIL/DATE`
+放进钩子环境，那不是用户设的 env。断言要落到输出里的来源标签与修法，而且要断言「不该
+出现的修法」：只断言退出码或「某个修法存在」的话，来源标错、同时给出无效修法都照样是
+绿的。
+
+判断：你是在读外部工具自己的生效值入口，还是自己重算它的 config/env 优先级？测试是从
+真实调用入口进入并断言来源与修法，还是只测了手工拼出来的输入？
+
+现场：`env-guardrails-4`（PR #9）的 `scripts/identity.mjs` 原先按环境变量是否存在判
+`env`，于是 repo-local 占位配置被标成 `env`，修法同时给出无效的 `unset GIT_AUTHOR_EMAIL`
+与正确的 `git config --local --remove-section user`；`git -c user.email=…` 时 author 也
+标 `env`。现有 repo-gate 测试虽然走真实 `git commit`，却只断言配置修法存在、退出码与
+提交没有落地，没断言钩子环境里的来源标签，也没断言「不该出现哪个修法」，所以错误归层没
+被抓到。修于 `2714cec`：改用 `git var` 的生效值与 config/env 归层对比。Prior art：真实
+调用入口在 `test/repo-gate.test.ts`（真实 `git commit` 的 pre-commit 钩子与 `git -c`，
+断言 `来源：repo-local`、`git config --local --remove-section user` 且不出现
+`unset GIT_AUTHOR_EMAIL`；`-c` 用例断言 `email=command` 与 `-c user.email`）；
+`test/identity.test.mjs` 在模块 seam 手工放入 Git 会导出的 `GIT_AUTHOR_*`，并用
+`GIT_CONFIG_COUNT/KEY/VALUE` 模拟 command 作用域，覆盖同样的 env/command 输入。见
+`docs/pr/9/review-rv-eg4-spec.md`。
+
+## 一条操作规则只在一个权威文件写
+
+写一条操作规则（怎么落盘、怎么命名、给谁看）之前，先确认它已经写在哪个文件里：只在
+那一个权威处写完整规则，其他地方只给指针，不复述一遍。加指针前先打开目标确认它还在说
+同一件事——不要拿印象中的旧名字、旧工具当目录权威；目标过期了先更新目标或换掉指针。
+
+判断：后来的人改了规则，需要改几个文件才不矛盾？一个以上就说明规则被写重了，留一处权威，
+其余改成指针。
+
+现场：`env-guardrails-4` 新建的 `docs/agents/review.md` 把 `docs/README.md` 当目录权威，
+但后者还写着 `feature_docs_write`、`../FEATURE.md`（当前是 `workspace_docs_write`、
+`WORKSPACE.md`），也没有 `.scratch/<feature>/reviews/`；同时「一个 reviewer 一份、append
+保历史」这条规则在 `review.md`、本文件、`docs/README.md` 三处各写一份。Standards 评审
+记录在 `docs/pr/9/review-rv-eg4-standards.md`，修于 `2714cec`：`docs/README.md` 更新旧名，
+操作细节收到 `review.md`，本文件与 `docs/README.md` 改成指针。本文件「评审结论要落到
+后来的人能找到的地方」末尾那段就是指针的样子。
