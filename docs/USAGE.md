@@ -245,11 +245,19 @@ git -C feat-dcu-mlu/taichu-info status          # 该工作树是否有未提交
 - **怎么装**：`pnpm install` 会通过 `prepare` 跑 `scripts/install-hooks.sh`，把 `scripts/pre-commit` 链成
   `.git/hooks/pre-commit` 与 `.git/hooks/pre-merge-commit`，新 clone 不用手工装；想单独重装就 `sh scripts/install-hooks.sh`
   （幂等，不在 Git 仓库里只打印一行提示并退出 0）。
+- **提交身份**：钩子在 `pnpm check` 前用 `scripts/identity.mjs` 拒绝占位邮箱（保留示例/测试域），并按生效层
+  给出修法（repo-local 用 `git config --local --remove-section user`，global / system / worktree 改对应作用域）；
+  未设置身份留给 Git（doctor 显示 `(未设置)` / `未配置` 并判通过）；真实身份照常通过。找不到 `node` 或
+  `scripts/identity.mjs` 时钩子报错并拒绝提交，不静默跳过身份检查。CI 不跑钩子，不受影响。
 - **CI 在哪看**：`.github/workflows/ci.yml`，每次 push 与 PR 都用 `jdx/mise-action` 按同一份 `mise.toml` 装工具链，
   再跑 `pnpm install --frozen-lockfile && pnpm check`。
 - **怎么绕过、为什么不该**：`git commit --no-verify` / `git merge --no-verify` 能跳过钩子，但本地钩子是唯一挡在
   假绿前面的检查。红了就修；确实与本次改动无关时也要先记录再绕过——把 `--no-verify` 当习惯，会把真红一起废掉。
 - **环境体检**：`pnpm run doctor` 逐条检查本地 `main` 是否落后/领先/分叉于 `origin/main`、每个分支的
-  `branch.<name>.remote` / `.merge` 是否单值、两个钩子是否已装且解析到 `scripts/pre-commit` 并内容一致。
-  默认离线（用已有的 `origin/main` 比较），`--fetch` 才联网，`--json` 给机器读。注意 `pnpm doctor` 是 pnpm
+  `branch.<name>.remote` / `.merge` 是否单值、两个钩子是否已装且解析到 `scripts/pre-commit` 并内容一致、
+  生效的提交身份 `name <email>` 与来源（system / global / repo-local / worktree，repo-local 覆盖 global 会标出；
+  未设置显示 `(未设置)` / `未配置` 并判通过；占位邮箱 `example.com` / `.invalid` 等直接失败并给出按生效层的修法，
+  来源未知时用 `git config --show-origin --get user.email` 定位，判定与钩子共用
+  `scripts/identity.mjs`）。默认离线（用已有的 `origin/main` 比较），`--fetch` 才联网，`--json` 给机器读
+  （包含 `identity` 一项）。注意 `pnpm doctor` 是 pnpm
   自带的环境诊断，必须用 `pnpm run doctor` 才会跑到本仓库的检查。

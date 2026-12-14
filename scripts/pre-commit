@@ -3,14 +3,52 @@
 #
 # Installed as the shared pre-commit hook for this clone, so every worktree of
 # the repository uses it. Keep the command to `pnpm check`: a hook that is slow
-# gets disabled.
+# gets disabled. Before it, the placeholder-identity rule shared with the
+# doctor (`scripts/identity.mjs`) rejects a commit made with a reserved
+# example/test identity and prints the repair.
 #
 # Git exports GIT_DIR, GIT_INDEX_FILE and friends to a hook. Anything the hook
 # runs inherits them, so the test suite's throwaway repositories would commit
 # into this one. Clearing them is mandatory, not tidiness.
+
+# The shared hook is a relative symlink into the checkout that owns
+# `scripts/pre-commit`; the identity rule lives next to that file, so follow
+# the link rather than trusting the committing worktree's copy.
+resolve_self() {
+  path=$1
+  hops=0
+  while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+    target=$(readlink "$path") || break
+    case $target in
+      /*) path=$target ;;
+      *) path="$(dirname "$path")/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  printf '%s\n' "$path"
+}
+
+case $0 in
+  /*) hook_path=$0 ;;
+  *) hook_path=$(pwd)/$0 ;;
+esac
+script_dir=$(cd "$(dirname "$(resolve_self "$hook_path")")" 2>/dev/null && pwd -P)
+
 unset $(git rev-parse --local-env-vars)
 
 cd "$(git rev-parse --show-toplevel)" || exit 0
+
+identity_script=$script_dir/identity.mjs
+[ -f "$identity_script" ] || identity_script=$(git rev-parse --show-toplevel 2>/dev/null)/scripts/identity.mjs
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: node not found; refusing the commit without the identity check" >&2
+  exit 1
+fi
+if [ ! -f "$identity_script" ]; then
+  echo "pre-commit: scripts/identity.mjs not found; refusing the commit without the identity check" >&2
+  exit 1
+fi
+node "$identity_script" || exit 1
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "pre-commit: pnpm not found; skipping checks" >&2

@@ -1,5 +1,5 @@
 /**
- * `scripts/doctor.mjs`: the three checks that each came out of an accident.
+ * `scripts/doctor.mjs`: the four checks that each came out of an accident.
  *
  * Every case builds a throwaway repository, because the checks are about what
  * the repository *is*, not about what a function returns: a dead `main`, a
@@ -48,9 +48,6 @@ function cleanEnvironment() {
   return environment
 }
 
-/** Environment for everything spawned by this file. */
-const environment = cleanEnvironment()
-
 /**
  * Make a scratch directory that is deleted after the run.
  * @param prefix - directory name prefix.
@@ -60,6 +57,31 @@ function scratch(prefix) {
   const directory = mkdtempSync(join(tmpdir(), prefix))
   created.push(directory)
   return directory
+}
+
+/**
+ * Write a global Git config with one identity.
+ * @param name - `user.name`.
+ * @param email - `user.email`.
+ * @returns the absolute file path.
+ */
+function globalConfigFile(name, email) {
+  const file = join(scratch('doctor-global-'), 'gitconfig')
+  writeFileSync(file, `[user]\n\tname = ${name}\n\temail = ${email}\n`)
+  return file
+}
+
+/**
+ * Environment for everything spawned by this file.
+ *
+ * A controlled global identity keeps "repo-local overrides global" and
+ * "falls back to global" deterministic instead of depending on the machine
+ * running the tests.
+ */
+const environment = {
+  ...cleanEnvironment(),
+  GIT_CONFIG_GLOBAL: globalConfigFile('Global Doctor', 'global-doctor@fixture.dev'),
+  GIT_CONFIG_NOSYSTEM: '1',
 }
 
 /**
@@ -78,10 +100,11 @@ function git(cwd, args) {
  * Run the doctor script.
  * @param cwd - working directory.
  * @param args - arguments after the script name.
+ * @param env - environment overrides for the child.
  * @returns the finished child process.
  */
-function runDoctor(cwd, args = []) {
-  return spawnSync(process.execPath, [doctor, ...args], { cwd, env: environment, encoding: 'utf8' })
+function runDoctor(cwd, args = [], env = environment) {
+  return spawnSync(process.execPath, [doctor, ...args], { cwd, env, encoding: 'utf8' })
 }
 
 /**
@@ -118,7 +141,7 @@ function repository() {
   chmodSync(installer, 0o755)
 
   git(repo, ['init', '-q', '-b', 'main'])
-  git(repo, ['config', 'user.email', 'doctor@example.com'])
+  git(repo, ['config', 'user.email', 'doctor@fixture.dev'])
   git(repo, ['config', 'user.name', 'doctor'])
   writeFileSync(join(repo, 'README.md'), '# fixture\n')
   git(repo, ['add', '-A'])
@@ -161,7 +184,7 @@ function output(result) {
 }
 
 describe('a healthy checkout', () => {
-  test('all three checks pass, in order, and the exit code is zero', () => {
+  test('all four checks pass, in order, and the exit code is zero', () => {
     const repo = repository()
 
     const result = runDoctor(repo)
@@ -170,13 +193,18 @@ describe('a healthy checkout', () => {
     const main = result.stdout.indexOf('main ')
     const upstream = result.stdout.indexOf('upstream ')
     const hooks = result.stdout.indexOf('hooks ')
-    assert.ok(main !== -1 && upstream !== -1 && hooks !== -1, result.stdout)
-    assert.ok(main < upstream && upstream < hooks, 'the report follows the order of the accidents')
+    const identity = result.stdout.indexOf('identity ')
+    assert.ok(main !== -1 && upstream !== -1 && hooks !== -1 && identity !== -1, result.stdout)
+    assert.ok(
+      main < upstream && upstream < hooks && hooks < identity,
+      'the report follows the order of the accidents',
+    )
     assert.match(result.stdout, /^main\s+OK\s+main 与 origin\/main 一致/m)
     assert.match(result.stdout, /^upstream\s+OK\b/m)
     assert.match(result.stdout, /^hooks\s+OK\s+pre-commit、pre-merge-commit -> \.\.\/\.\.\/scripts\/pre-commit/m)
     assert.match(result.stdout, /内容与 scripts\/pre-commit 一致/)
-    assert.match(result.stdout, /doctor: 3 项检查全部通过/)
+    assert.match(result.stdout, /^identity\s+OK\s+doctor <doctor@fixture\.dev>（来源：repo-local，覆盖 global）$/m)
+    assert.match(result.stdout, /doctor: 4 项检查全部通过/)
   })
 
   test('--json keeps stdout machine readable', () => {
@@ -187,8 +215,10 @@ describe('a healthy checkout', () => {
     assert.equal(result.status, 0, output(result))
     const report = JSON.parse(result.stdout)
     assert.equal(report.ok, true)
-    assert.deepEqual(report.checks.map((check) => check.name), ['main', 'upstream', 'hooks'])
+    assert.deepEqual(report.checks.map((check) => check.name), ['main', 'upstream', 'hooks', 'identity'])
     assert.ok(report.checks.every((check) => check.status === 'ok'))
+    const identity = report.checks.find((check) => check.name === 'identity')
+    assert.equal(identity.summary, 'doctor <doctor@fixture.dev>（来源：repo-local，覆盖 global）')
   })
 
   test('a checkout with core.bare=true is still checked normally', () => {
@@ -218,7 +248,7 @@ describe('local main drift', () => {
     assert.match(result.stdout, /^main\s+FAIL\s+本地 main 领先 origin\/main 1 个提交/m)
     assert.match(result.stdout, /不在 origin\/main 的历史里/)
     assert.match(result.stdout, /reset --hard origin\/main/)
-    assert.match(result.stdout, /doctor: 1\/3 项未通过/)
+    assert.match(result.stdout, /doctor: 1\/4 项未通过/)
   })
 
   test('a behind main fails with the commit count and the fast-forward fix', () => {
@@ -448,7 +478,7 @@ describe('invocation', () => {
     })
 
     assert.equal(result.status, 0, `${output(result)}: GIT_DIR from a hook must be ignored`)
-    assert.match(result.stdout, /doctor: 3 项检查全部通过/)
+    assert.match(result.stdout, /doctor: 4 项检查全部通过/)
   })
 
   test('outside a Git work tree it says so and exits non-zero', () => {
@@ -478,5 +508,120 @@ describe('invocation', () => {
 
     assert.equal(result.status, 2, output(result))
     assert.match(result.stderr, /unknown option: --nope/)
+  })
+})
+
+describe('commit identity', () => {
+  test('a repo-local override is printed and marked as overriding global', () => {
+    const repo = repository()
+    git(repo, ['config', 'user.email', 'override@fixture.dev'])
+
+    const result = runDoctor(repo)
+
+    assert.equal(result.status, 0, output(result))
+    assert.match(result.stdout, /^identity\s+OK\s+doctor <override@fixture\.dev>（来源：repo-local，覆盖 global）$/m)
+  })
+
+  test('a placeholder repo-local email fails with the remove-section fix, and following it passes', () => {
+    const repo = repository()
+    git(repo, ['config', 'user.email', 'test@example.com'])
+    git(repo, ['config', 'user.name', 'test'])
+
+    const result = runDoctor(repo)
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(
+      result.stdout,
+      /^identity\s+FAIL\s+占位邮箱不会被 GitHub 归属到你的账号：test <test@example\.com>（来源：repo-local，覆盖 global）$/m,
+    )
+    assert.match(result.stdout, /git config --local --remove-section user/)
+    assert.match(result.stdout, /doctor: 1\/4 项未通过/)
+
+    git(repo, ['config', '--local', '--remove-section', 'user'])
+    const repaired = runDoctor(repo)
+    assert.equal(repaired.status, 0, output(repaired))
+    assert.match(repaired.stdout, /^identity\s+OK\s+Global Doctor <global-doctor@fixture\.dev>（来源：global）$/m)
+  })
+
+  test('a placeholder global email fails with the global fix instead of the repo-local one', () => {
+    const repo = repository()
+    git(repo, ['config', '--local', '--remove-section', 'user'])
+    const globalConfig = globalConfigFile('Test', 'test@example.invalid')
+
+    const result = runDoctor(repo, [], { ...environment, GIT_CONFIG_GLOBAL: globalConfig })
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*Test <test@example\.invalid>（来源：global）$/m)
+    assert.match(result.stdout, /git config --global user\.email/)
+    assert.doesNotMatch(result.stdout, /--remove-section user/m)
+  })
+
+  test('a placeholder from the system config fails with the system fix', () => {
+    const repo = repository()
+    git(repo, ['config', '--local', '--remove-section', 'user'])
+    const emptyGlobal = join(scratch('doctor-global-empty-'), 'gitconfig')
+    writeFileSync(emptyGlobal, '')
+    const systemConfig = join(scratch('doctor-system-'), 'gitconfig')
+    writeFileSync(systemConfig, '[user]\n\tname = System Placeholder\n\temail = system@example.com\n')
+    const systemEnvironment = { ...environment, GIT_CONFIG_GLOBAL: emptyGlobal, GIT_CONFIG_SYSTEM: systemConfig }
+    delete systemEnvironment.GIT_CONFIG_NOSYSTEM
+
+    const result = runDoctor(repo, [], systemEnvironment)
+
+    assert.equal(result.status, 1, output(result))
+    assert.match(result.stdout, /^identity\s+FAIL\s+占位邮箱.*System Placeholder <system@example\.com>（来源：system）$/m)
+    assert.match(result.stdout, /git config --system user\.email/)
+    assert.doesNotMatch(result.stdout, /--remove-section user/m)
+  })
+
+  test('a missing identity is reported without failing, matching the hook', () => {
+    const repo = repository()
+    git(repo, ['config', '--local', '--remove-section', 'user'])
+    const emptyGlobal = join(scratch('doctor-global-empty-'), 'gitconfig')
+    writeFileSync(emptyGlobal, '')
+
+    const result = runDoctor(repo, [], { ...environment, GIT_CONFIG_GLOBAL: emptyGlobal })
+
+    assert.equal(result.status, 0, output(result))
+    assert.match(result.stdout, /^identity\s+OK\s+\(未设置\) <\(未设置\)>（来源：未配置）$/m)
+    assert.doesNotMatch(result.stdout, /修法:/u)
+  })
+
+  test('--json carries the identity check, its summary and its fixes', () => {
+    const repo = repository()
+    git(repo, ['config', 'user.email', 'test@example.com'])
+
+    const result = runDoctor(repo, ['--json'])
+
+    assert.equal(result.status, 1)
+    const report = JSON.parse(result.stdout)
+    assert.equal(report.ok, false)
+    assert.deepEqual(report.checks.map((check) => check.name), ['main', 'upstream', 'hooks', 'identity'])
+    const identity = report.checks.find((check) => check.name === 'identity')
+    assert.equal(identity.status, 'fail')
+    assert.match(identity.summary, /^占位邮箱不会被 GitHub 归属到你的账号：doctor <test@example\.com>/)
+    assert.ok(identity.fixes.includes('git config --local --remove-section user'))
+  })
+})
+
+describe('documentation', () => {
+  test('no doctor text still counts three checks', () => {
+    const source = readFileSync(join(root, 'scripts/doctor.mjs'), 'utf8')
+    assert.doesNotMatch(source, /三条|三项|三件/u)
+  })
+
+  test('README and USAGE describe the identity check alongside the others', () => {
+    const readme = readFileSync(join(root, 'README.md'), 'utf8')
+    const usage = readFileSync(join(root, 'docs/USAGE.md'), 'utf8')
+
+    assert.match(readme, /检查四件/u, 'README still counts three doctor checks')
+    assert.doesNotMatch(readme, /检查三件/u)
+    assert.match(readme, /提交身份/u)
+    assert.match(readme, /system \/ global \/ repo-local \/ worktree/u)
+    assert.match(readme, /\(未设置\)/u)
+    assert.match(usage, /提交身份/u)
+    assert.match(usage, /identity/u)
+    assert.match(usage, /system \/ global \/ repo-local \/ worktree/u)
+    assert.match(usage, /\(未设置\)/u)
   })
 })
