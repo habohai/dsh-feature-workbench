@@ -40,15 +40,15 @@ cd "$(git rev-parse --show-toplevel)" || exit 0
 
 identity_script=$script_dir/identity.mjs
 [ -f "$identity_script" ] || identity_script=$(git rev-parse --show-toplevel 2>/dev/null)/scripts/identity.mjs
-if command -v node >/dev/null 2>&1; then
-  if [ -f "$identity_script" ]; then
-    node "$identity_script" || exit 1
-  else
-    echo "pre-commit: scripts/identity.mjs not found; skipping the identity check" >&2
-  fi
-else
-  echo "pre-commit: node not found; skipping the identity check" >&2
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: node not found; refusing the commit without the identity check" >&2
+  exit 1
 fi
+if [ ! -f "$identity_script" ]; then
+  echo "pre-commit: scripts/identity.mjs not found; refusing the commit without the identity check" >&2
+  exit 1
+fi
+node "$identity_script" || exit 1
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "pre-commit: pnpm not found; skipping checks" >&2

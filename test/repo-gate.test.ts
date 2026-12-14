@@ -20,6 +20,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -118,6 +119,27 @@ function commit(repo: string, bin: string, subject: string) {
     cwd: repo,
     encoding: 'utf8',
     env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+  })
+}
+
+/**
+ * Attempt an empty commit with the shell utilities the hook needs but without
+ * `node` on PATH.
+ * @param repo - absolute repository path.
+ * @param subject - commit subject.
+ * @returns the completed result, whatever its exit status.
+ */
+function commitWithoutNode(repo: string, subject: string) {
+  const bin = scratch('hook-no-node-')
+  for (const name of ['git', 'dirname', 'readlink']) {
+    const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim()
+    assert.ok(found, `${name} not found on PATH`)
+    symlinkSync(found, join(bin, name))
+  }
+  return spawnSync('git', ['commit', '-q', '--allow-empty', '-m', subject], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: bin },
   })
 }
 
@@ -239,5 +261,57 @@ describe('commit identity gate', () => {
 
     assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
     assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%s']).stdout.trim(), 'real identity')
+  })
+
+  test('the hook refuses the commit when scripts/identity.mjs is missing', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    rmSync(join(repo, 'scripts/identity.mjs'))
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = commit(repo, stubPnpm(), 'without identity script')
+
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /scripts\/identity\.mjs not found/u)
+    assert.match(output, /refusing the commit/u)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('the hook refuses the commit when node is unavailable', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = commitWithoutNode(repo, 'without node')
+
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /node not found/u)
+    assert.match(output, /refusing the commit/u)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('the hook follows the shared rule file instead of hardcoding it', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    succeed(repo, 'git', ['config', 'user.email', 'test@example.com'])
+    succeed(repo, 'git', ['config', 'user.name', 'test'])
+    const rules = join(repo, 'scripts/identity.mjs')
+
+    // A rule that accepts everything lets the placeholder commit through:
+    // the hook itself is not deciding by its own copy of the rule.
+    writeFileSync(rules, 'process.exit(0)\n')
+    const allowed = commit(repo, stubPnpm(), 'allowed by the edited rule')
+    assert.equal(allowed.status, 0, `${allowed.stdout}${allowed.stderr}`)
+
+    // A rule that rejects everything stops a real identity: the verdict moves
+    // with the shared file in both directions.
+    writeFileSync(rules, 'process.exit(1)\n')
+    succeed(repo, 'git', ['config', 'user.email', 'dev@fixture.dev'])
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+    const rejected = commit(repo, stubPnpm(), 'rejected by the edited rule')
+    assert.notEqual(rejected.status, 0)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
   })
 })

@@ -8,7 +8,8 @@
  * commit made as `test <test@example.com>` passes every local check and
  * silently lands outside the author's account. The hook rejects such a commit;
  * doctor reports the effective identity, where it comes from, and fails on the
- * same rule.
+ * same rule. An unset identity is not a failure in either consumer: the hook
+ * lets Git decide, and doctor reports it as `(未设置)` / `未配置` and passes.
  *
  * Run directly (`node scripts/identity.mjs`) to act as the pre-commit gate: it
  * exits 0 for an acceptable identity and 1 with the repair for a placeholder.
@@ -62,13 +63,31 @@ function readField(runGit, key) {
   }
   const local = read(['config', '--local', '--get', key])
   const global = read(['config', '--global', '--get', key])
-  const effective = read(['config', '--get', key])
-  const value = effective ?? local ?? global
+  const scoped = runGit(['config', '--show-scope', '--get', key])
+  let value
   let source
-  if (value === undefined) source = undefined
-  else if (local !== undefined && local === value) source = 'repo-local'
-  else if (global !== undefined && global === value) source = 'global'
-  else source = 'other'
+  if (scoped.status === 0) {
+    const line = (scoped.stdout ?? '').split('\n')[0].replace(/\r$/u, '')
+    const separator = line.indexOf('\t')
+    if (separator !== -1) {
+      const scope = line.slice(0, separator).trim()
+      const raw = line.slice(separator + 1).trim()
+      if (raw !== '') {
+        value = raw
+        source = scope === 'local' ? 'repo-local' : scope === 'command' ? 'other' : scope
+      }
+    }
+  }
+  if (value === undefined) {
+    // Older Git without `--show-scope`, or a value the scoped read missed:
+    // fall back to the effective value and infer the layer it came from.
+    value = read(['config', '--get', key])
+    if (value !== undefined) {
+      if (local !== undefined && local === value) source = 'repo-local'
+      else if (global !== undefined && global === value) source = 'global'
+      else source = 'other'
+    }
+  }
   return { value, source, local, global }
 }
 
@@ -118,54 +137,59 @@ function label(identity) {
 /**
  * Judge an identity, returning the report summary and repair commands.
  * @param identity - identity from `readIdentity`.
- * @param options - `allowMissing` lets the hook leave an unset identity to Git.
  * @returns the verdict.
  */
-export function evaluateIdentity(identity, { allowMissing = false } = {}) {
-  const missingName = identity.name.value === undefined
-  const missingEmail = identity.email.value === undefined
+export function evaluateIdentity(identity) {
   const placeholder = identity.email.value !== undefined && isPlaceholderEmail(identity.email.value)
-  const fixes = []
-  if (placeholder) {
-    if (identity.email.source === 'repo-local') fixes.push('git config --local --remove-section user')
-    else fixes.push('git config --global user.email <你的真实邮箱>')
+  if (!placeholder) return { ok: true, summary: label(identity), fixes: [] }
+  const fixes = identity.email.source === 'repo-local'
+    ? ['git config --local --remove-section user']
+    : identity.email.source === 'global'
+      ? ['git config --global user.email <你的真实邮箱>']
+      : identity.email.source === 'system'
+        ? ['git config --system user.email <你的真实邮箱>']
+        : identity.email.source === 'worktree'
+          ? ['git config --worktree user.email <你的真实邮箱>']
+          : ['git config --show-origin --get user.email']
+  return {
+    ok: false,
+    summary: `占位邮箱不会被 GitHub 归属到你的账号：${label(identity)}`,
+    fixes,
   }
-  if (missingName) fixes.push('git config --global user.name <你的名字>')
-  if (missingEmail) fixes.push('git config --global user.email <你的真实邮箱>')
-  const uniqueFixes = [...new Set(fixes)]
-  if (placeholder) {
-    return {
-      ok: false,
-      kind: 'placeholder',
-      summary: `占位邮箱不会被 GitHub 归属到你的账号：${label(identity)}`,
-      fixes: uniqueFixes,
-    }
-  }
-  if (!allowMissing && (missingName || missingEmail)) {
-    return {
-      ok: false,
-      kind: 'missing',
-      summary: `无法确定提交身份：${label(identity)}`,
-      fixes: uniqueFixes,
-    }
-  }
-  return { ok: true, summary: label(identity), fixes: [] }
 }
 
 /**
- * Run Git with the repository variables a hook exports removed.
- * @param argv - arguments after `git`.
- * @returns the completed result.
+ * Environment for a Git command with the repository variables a hook exports
+ * removed.
+ *
+ * Git exports `GIT_DIR`, `GIT_INDEX_FILE` and friends to a hook, and anything
+ * the hook runs inherits them. The list comes from `git rev-parse
+ * --local-env-vars`, queried before they are removed.
+ * @param base - environment to copy; defaults to the current process.
+ * @returns a copy without Git's repository-local variables.
  */
-function defaultGit(argv) {
-  const environment = { ...process.env }
-  const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' })
+export function hookFreeEnvironment(base = process.env) {
+  const environment = { ...base }
+  const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: environment })
   for (const name of (listing.stdout ?? '').split('\n')) {
     if (name) delete environment[name]
   }
-  const result = spawnSync('git', argv, { encoding: 'utf8', env: environment })
-  if (result.error) return { status: -1, stdout: '', stderr: result.error.message }
-  return { status: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+  return environment
+}
+
+/**
+ * Build a Git runner that never throws and always runs in a hook-free
+ * environment.
+ * @param environment - environment for every command; defaults to one with
+ *   the hook's repository variables removed.
+ * @returns a runner taking arguments after `git`.
+ */
+export function createGitRunner(environment = hookFreeEnvironment()) {
+  return (argv) => {
+    const result = spawnSync('git', argv, { encoding: 'utf8', env: environment })
+    if (result.error) return { status: -1, stdout: '', stderr: result.error.message }
+    return { status: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+  }
 }
 
 /**
@@ -173,7 +197,7 @@ function defaultGit(argv) {
  * @returns the process exit code.
  */
 function runGate() {
-  const verdict = evaluateIdentity(readIdentity(defaultGit), { allowMissing: true })
+  const verdict = evaluateIdentity(readIdentity(createGitRunner()))
   if (verdict.ok) return 0
   process.stderr.write(`pre-commit: 拒绝提交：${verdict.summary}\n`)
   process.stderr.write('修法（可照抄）：\n')

@@ -4954,7 +4954,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
             )
           })}
 
-        {!session && workspaces.length === 0 && legacy.length === 0 && (
+        {!session && snapshot !== undefined && workspaces.length === 0 && legacy.length === 0 && (
           <div style={{ color: TOKEN.muted, fontSize: 12, lineHeight: 1.7 }}>
             项目里还没有 Workspace。用「＋ 新建」建一个，或在会话里让 Agent 调
             <code style={{ fontFamily: MONO }}> workspace_create</code>。
