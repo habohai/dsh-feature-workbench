@@ -23,7 +23,7 @@ import type {
 } from './panel-types.js'
 import { scanProject } from './workspaces.js'
 import { mapLimit } from './async.js'
-import { describeWorkspaceRepos, isWorkspaceDirectory, listDocs } from './docs.js'
+import { WORKSPACE_INDEX, describeWorkspaceRepos, isWorkspaceDirectory, listDocs } from './docs.js'
 import { readManifest } from './workspace-manifest.js'
 import { describeReferences } from './refs.js'
 import { releaseStatus } from './integration.js'
@@ -141,6 +141,7 @@ export async function scanProjectCached(
 export function classifyDoc(settings: WorkbenchSettings, relativePath: string): PanelDoc | undefined {
   const normalized = relativePath.split(sep).join('/')
   const docs = settings.docsDir
+  if (normalized === WORKSPACE_INDEX) return { path: normalized, kind: 'index', label: '索引' }
   if (!normalized.startsWith(`${docs}/`)) return undefined
   const rest = normalized.slice(docs.length + 1)
   if (rest === 'README.md') return undefined
@@ -336,15 +337,20 @@ export async function readPanelDocument(
   const name = requireWorkspaceName(workspace)
   const normalized = String(relativePath).split('/').join(sep)
   if (normalized === '' || normalized.split(sep).includes('..') || !normalized.endsWith('.md')) {
-    throw new Error('文档路径必须是 docs 目录下的 .md 文件')
+    throw new Error('文档路径必须是 .md 文件')
   }
-  if (!normalized.startsWith(`${settings.docsDir}${sep}`)) {
+  // The generated index is the only document outside the docs directory.
+  const isIndex = normalized === WORKSPACE_INDEX
+  if (!isIndex && !normalized.startsWith(`${settings.docsDir}${sep}`)) {
     throw new Error(`文档路径必须在 ${settings.docsDir}/ 下`)
   }
-  const docsDir = join(root, name, settings.docsDir)
-  if (!(await isDirectory(docsDir))) throw new Error(`文档目录不存在：${docsDir}`)
-  const canonicalDocs = await canonicalPath(docsDir)
-  const target = join(canonicalDocs, normalized.slice(settings.docsDir.length + 1))
+  const workspaceDir = join(root, name)
+  const baseDir = isIndex ? workspaceDir : join(workspaceDir, settings.docsDir)
+  if (!(await isDirectory(baseDir))) throw new Error(`文档目录不存在：${baseDir}`)
+  const canonicalDocs = await canonicalPath(baseDir)
+  const target = isIndex
+    ? join(canonicalDocs, WORKSPACE_INDEX)
+    : join(canonicalDocs, normalized.slice(settings.docsDir.length + 1))
   const canonicalTarget = await canonicalPath(target)
   const inside = relative(canonicalDocs, canonicalTarget)
   if (inside === '' || inside.startsWith('..') || inside.split(sep).includes('..')) {

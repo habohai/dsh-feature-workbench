@@ -995,6 +995,7 @@ test('the management tab starts collapsed even when the Session tab left cards o
 test('documents are listed by directory and stay collapsed until asked', async () => {
   const { list, detail } = twoCardProject()
   detail['feat-demo'].workspace.docs = [
+    { path: 'WORKSPACE.md', kind: 'index', label: '索引' },
     { path: 'docs/prd.md', kind: 'prd', label: 'PRD' },
     { path: 'docs/notes/alpha.md', kind: 'note', label: 'alpha' },
     { path: 'docs/notes/beta.md', kind: 'note', label: 'beta' },
@@ -1007,6 +1008,9 @@ test('documents are listed by directory and stay collapsed until asked', async (
     // One heading per directory, with its document count.
     assert.match(card.textContent, /docs\/notes/u)
     assert.match(card.textContent, /docs\/pr/u)
+    // The generated index is pinned above the groups, so it stays reachable
+    // while every directory is still collapsed.
+    assert.match(card.textContent, /WORKSPACE\.md/u, 'the workspace index stays visible')
     assert.doesNotMatch(card.textContent, /alpha\.md/u, 'a directory keeps its files hidden until opened')
     panel.clickButton('docs/notes', card)
     await panel.settle(60)

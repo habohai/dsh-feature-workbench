@@ -2131,7 +2131,11 @@ function FeatureCard(props: {
   const [assignTakeover, setAssignTakeover] = useState(false)
   const [assignDone, setAssignDone] = useState<string>()
   const [copiedPath, setCopiedPath] = useState(false)
-  const docGroups = useMemo(() => groupDocsByDir(workspace.docs), [workspace.docs])
+  const indexDocs = useMemo(() => workspace.docs.filter(doc => doc.kind === 'index'), [workspace.docs])
+  const docGroups = useMemo(
+    () => groupDocsByDir(workspace.docs.filter(doc => doc.kind !== 'index')),
+    [workspace.docs],
+  )
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
     return workspace.docs.filter(doc => doc.pr === key).length
@@ -2550,6 +2554,9 @@ function FeatureCard(props: {
             <>
               {sectionLabel(`文档 · ${workspace.docs.length}`)}
               <div style={treeStyle}>
+                {indexDocs.map(doc => (
+                  <DocRow key={doc.path} doc={doc} onOpen={row => onOpen(workspace, row)} />
+                ))}
                 {docGroups.map(group => (
                   <DocDirGroup
                     key={group.dir}

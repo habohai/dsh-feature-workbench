@@ -242,7 +242,11 @@ export async function listDocs(workspaceDir: string, settings: WorkbenchSettings
     }
   }
   await walk(docsDir)
-  return found.sort((left, right) => left.localeCompare(right))
+  const sorted = found.sort((left, right) => left.localeCompare(right))
+  // The generated index lives at the workspace root; the panel lists it with
+  // the documents so it is reachable without leaving the card.
+  if (await pathExists(join(workspaceDir, WORKSPACE_INDEX))) sorted.unshift(WORKSPACE_INDEX)
+  return sorted
 }
 
 /**

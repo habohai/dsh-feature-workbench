@@ -34,6 +34,7 @@ import { bindInLedger, bindingsOf, ledgerFile, releaseInLedger } from '../src/le
 import { setIntegrationBranchAll } from '../src/workspace-manifest.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
+import { listDocs } from '../src/docs.js'
 import { legacyScanFile } from '../src/legacy-scan.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
@@ -760,6 +761,8 @@ describe('panel data', () => {
     assert.equal(classifyDoc(settings, 'docs/bugs/20261124-pool-leak.md')?.kind, 'bug')
     assert.equal(classifyDoc(settings, 'docs/notes/idea.md')?.kind, 'note')
     assert.equal(classifyDoc(settings, 'docs/README.md'), undefined)
+    // The generated index sits at the workspace root and is listed as its own kind.
+    assert.equal(classifyDoc(settings, 'WORKSPACE.md')?.kind, 'index')
   })
 
   test('reads only Markdown documents under the workspace docs directory', async () => {
@@ -767,7 +770,17 @@ describe('panel data', () => {
     await mkdir(join(root, 'feat-dcu-mlu', 'docs'), { recursive: true })
     await writeFile(join(root, 'feat-dcu-mlu', 'docs', 'prd.md'), '# 需求\n正文\n', 'utf8')
     await writeFile(join(root, 'feat-dcu-mlu', 'secret.md'), 'nope', 'utf8')
+    await writeFile(join(root, 'feat-dcu-mlu', 'WORKSPACE.md'), '# 索引\n工作树列表\n', 'utf8')
     const settings = normalizeConfig({})
+
+    // The generated index is the one document outside docs/, and the listing
+    // puts it first so the card can pin it.
+    assert.deepEqual(
+      (await listDocs(join(root, 'feat-dcu-mlu'), settings)).slice(0, 2),
+      ['WORKSPACE.md', 'docs/prd.md'],
+    )
+    const index = await readPanelDocument(root, settings, 'feat-dcu-mlu', 'WORKSPACE.md')
+    assert.match(index.text, /工作树列表/u)
 
     const doc = await readPanelDocument(root, settings, 'feat-dcu-mlu', 'docs/prd.md')
     assert.match(doc.text, /正文/u)

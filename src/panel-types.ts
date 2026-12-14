@@ -6,7 +6,7 @@
  */
 
 /** Document kinds the panel groups by. */
-export type PanelDocKind = 'prd' | 'design' | 'review' | 'qa' | 'bug' | 'note'
+export type PanelDocKind = 'index' | 'prd' | 'design' | 'review' | 'qa' | 'bug' | 'note'
 
 /** One document inside a workspace's docs directory. */
 export interface PanelDoc {
