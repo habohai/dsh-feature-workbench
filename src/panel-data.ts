@@ -190,7 +190,10 @@ export function invalidatePanel(root?: string): void {
     scanInflight.clear()
     return
   }
-  cache.delete(root)
+  // Cache keys are `<root>|<includeLegacy>`, never the bare root: deleting the
+  // root itself left every legacy variant in place, so a cache hit outlived the
+  // change that should have invalidated it.
+  for (const key of [...cache.keys()]) if (key.startsWith(`${root}|`)) cache.delete(key)
   for (const key of [...scanCache.keys()]) if (key.startsWith(`${root}|`)) scanCache.delete(key)
   for (const key of [...scanInflight.keys()]) if (key.startsWith(`${root}|`)) scanInflight.delete(key)
 }
