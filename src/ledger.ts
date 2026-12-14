@@ -8,11 +8,11 @@
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { canonicalPath } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
 import { publishWorkbenchChange } from './events.js'
+import { pluginHomeDir } from './plugin-home.js'
 
 /** How a binding came into being. */
 export type BindingSource = 'create' | 'bind' | 'assign' | 'switch' | 'adopt' | 'cwd'
@@ -27,6 +27,14 @@ export interface WorkspaceBinding {
   source: BindingSource
   /** The owner was not running yet; apply the cwd when it appears. */
   pending?: boolean
+  /**
+   * Set by a release: the entry stays owned by nobody.
+   *
+   * The previous owner's stored header still names this directory, so keeping the
+   * entry is what stops the projection rebuild from handing the Workspace back.
+   */
+  releasedFrom?: string
+  releasedAt?: string
 }
 
 /** Per-Session display metadata the ledger maintains. */
@@ -34,6 +42,37 @@ export interface SessionMeta {
   title?: string
   lastSeenAt: string
   cwd?: string
+  /** Session this one was migrated into, so the old one can still be archived. */
+  supersededBy?: string
+}
+
+/**
+ * Tombstone left behind when a Workspace loses its owner.
+ *
+ * The entry stays in the ledger owned by nobody: a Session's stored header still
+ * names the directory, and the panel rebuilds ownership from those projections,
+ * so a deleted binding came straight back on the next load. Explicit releases
+ * and the read-path reconciliation both use this constructor, so the two cannot
+ * disagree about what a released Workspace looks like.
+ * @param previous - binding being released, when the ledger had one.
+ * @param now - ISO timestamp of the release.
+ * @returns the released binding.
+ */
+export function releasedBinding(
+  previous: WorkspaceBinding | undefined,
+  now = new Date().toISOString(),
+): WorkspaceBinding {
+  const releasedFrom = previous === undefined
+    ? undefined
+    : previous.owner !== '' ? previous.owner : previous.releasedFrom
+  return {
+    owner: '',
+    boundAt: previous?.boundAt ?? now,
+    ...(releasedFrom === undefined ? {} : { releasedFrom }),
+    releasedAt: now,
+    updatedAt: now,
+    source: 'bind',
+  }
 }
 
 /** Bindings for one project root. */
@@ -56,9 +95,7 @@ let writeChain: Promise<void> = Promise.resolve()
  * @returns absolute path under the plugin home.
  */
 export function ledgerFile(): string {
-  const home = process.env.DSH_WORKBENCH_HOME
-  const base = home !== undefined && home !== '' ? home : join(homedir(), '.dsh', 'dsh-feature-workbench')
-  return join(base, 'bindings.json')
+  return join(pluginHomeDir(), 'bindings.json')
 }
 
 /**
@@ -108,6 +145,22 @@ async function update(mutate: (ledger: LedgerFile) => void): Promise<LedgerFile>
   mutate(ledger)
   await writeLedger(ledger)
   return ledger
+}
+
+/**
+ * Run one read-modify-write cycle, writing only when the copy really changed.
+ *
+ * Read paths reconcile the ledger against disk. Most reads find it already
+ * consistent, and rewriting an identical file would still touch the inode and
+ * wake every connected panel.
+ * @param mutate - changes to apply; returns whether anything was changed.
+ * @returns whether the file was written.
+ */
+async function updateWhenChanged(mutate: (ledger: LedgerFile) => boolean): Promise<boolean> {
+  const ledger = await readLedger()
+  if (!mutate(ledger)) return false
+  await writeLedger(ledger)
+  return true
 }
 
 /**
@@ -179,7 +232,8 @@ export async function releaseInLedger(root: string, workspace: string): Promise<
     const project = ledger.projects[canonicalRoot]
     if (project === undefined) return
     previous = project.workspaces[workspace]?.owner
-    delete project.workspaces[workspace]
+    if (previous === undefined) return
+    project.workspaces[workspace] = releasedBinding(project.workspaces[workspace])
   })
   if (previous !== undefined) publishWorkbenchChange({ kind: 'panel', root: canonicalRoot })
   return previous
@@ -203,7 +257,7 @@ export async function forgetInLedger(root: string, workspace: string): Promise<v
 export async function touchSessionInLedger(
   root: string,
   sessionId: string,
-  meta: { title?: string, cwd?: string },
+  meta: { title?: string, cwd?: string, supersededBy?: string },
 ): Promise<void> {
   if (sessionId === '') return
   const canonicalRoot = await canonicalPath(root)
@@ -217,6 +271,7 @@ export async function touchSessionInLedger(
       ...(session.cwd !== undefined ? { cwd: session.cwd } : {}),
       ...(meta.title !== undefined && meta.title.trim() !== '' ? { title: meta.title.trim() } : {}),
       ...(meta.cwd !== undefined ? { cwd: meta.cwd } : {}),
+      ...(meta.supersededBy !== undefined ? { supersededBy: meta.supersededBy } : session.supersededBy !== undefined ? { supersededBy: session.supersededBy } : {}),
     }
   })
 }
@@ -337,5 +392,75 @@ export async function settleInLedger(root: string, workspace: string): Promise<v
   await update((ledger) => {
     const binding = ledger.projects[canonicalRoot]?.workspaces[workspace]
     if (binding !== undefined) delete binding.pending
+  })
+}
+
+/** One binding a read-path reconciliation wants recorded. */
+export interface LedgerBindPlan {
+  workspace: string
+  owner: string
+  /** Title snapshot for a Session the read path can name. */
+  title?: string
+}
+
+/** Everything one read-path reconciliation wants the ledger to become. */
+export interface LedgerReconciliation {
+  bind: LedgerBindPlan[]
+  /** Workspace names whose directory no longer exists. */
+  forget: string[]
+}
+
+/**
+ * Bring the ledger in line with what a scan saw, in at most one write.
+ *
+ * The read path derives ownership from live working directories, projections,
+ * and the disk. Applying that plan must not broadcast a change: the caller's
+ * response already carries the reconciled state, and a broadcast makes every
+ * open panel refetch what it just rendered.
+ * @param root - canonical project root.
+ * @param plan - bindings to add and Workspaces to release.
+ * @returns whether the ledger was written.
+ */
+export async function reconcileInLedger(root: string, plan: LedgerReconciliation): Promise<boolean> {
+  if (plan.bind.length === 0 && plan.forget.length === 0) return false
+  const canonicalRoot = await canonicalPath(root)
+  const now = new Date().toISOString()
+  return updateWhenChanged((ledger) => {
+    const project = projectOf(ledger, canonicalRoot)
+    let changed = false
+    for (const workspace of plan.forget) {
+      const binding = project.workspaces[workspace]
+      if (binding === undefined || binding.owner === '') continue
+      project.workspaces[workspace] = releasedBinding(binding, now)
+      changed = true
+    }
+    for (const row of plan.bind) {
+      if (row.workspace === '' || row.owner === '') continue
+      const previous = project.workspaces[row.workspace]
+      if (previous?.owner === row.owner) continue
+      project.workspaces[row.workspace] = {
+        owner: row.owner,
+        ...(row.title !== undefined && row.title.trim() !== ''
+          ? { ownerTitle: row.title.trim() }
+          : previous?.ownerTitle !== undefined
+            ? { ownerTitle: previous.ownerTitle }
+            : {}),
+        boundAt: now,
+        updatedAt: now,
+        source: 'cwd',
+      }
+      const session = project.sessions[row.owner] ?? { lastSeenAt: now }
+      project.sessions[row.owner] = {
+        lastSeenAt: now,
+        ...(session.cwd === undefined ? {} : { cwd: session.cwd }),
+        ...(row.title !== undefined && row.title.trim() !== ''
+          ? { title: row.title.trim() }
+          : session.title !== undefined
+            ? { title: session.title }
+            : {}),
+      }
+      changed = true
+    }
+    return changed
   })
 }

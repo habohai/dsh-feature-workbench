@@ -9,11 +9,24 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import type { ToolRunContext, WorkbenchContext } from './dsh.js'
+import type {
+  AgentDefaultModelLike,
+  SessionTitleServiceLike,
+  ModelSelectionStateLike,
+  SessionControllerLike,
+  SessionQueryServiceLike,
+  SessionRecordLike,
+  ToolRunContext,
+  WorkbenchContext,
+  WorkspaceEntityLike,
+  WorkspaceRegistryLike,
+} from './dsh.js'
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
-import { canonicalPath, isDirectory, repositoryRoot } from './git.js'
-import { requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
+import { randomUUID } from 'node:crypto'
+import { canonicalPath, git, gitCallStats, isDirectory, repositoryRoot } from './git.js'
+import { recordRequest } from './perf.js'
+import { branchForFeature, requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
 import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'
 import { isInside } from './git.js'
@@ -31,7 +44,7 @@ import {
 import { collectPulls } from './pulls.js'
 import { addReference, listReferenceBranches, refreshReference, removeReference } from './refs.js'
 import { refreshIntegrationStatus, releaseStatus } from './integration.js'
-import { setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
+import { repoKindOf, setIntegrationBranch, setIntegrationBranchAll } from './workspace-manifest.js'
 import { bindingsOf, bindInLedger, releaseInLedger, sessionsOf, touchSessionInLedger, workspaceNameOf } from './ledger.js'
 import { readSessionProjections } from './session-state.js'
 
@@ -122,6 +135,470 @@ async function rememberInLedger(
  * @param sessionId - Session doing the binding.
  * @param takeover - whether the caller agreed to unbind the others.
  */
+/**
+ * Whether a Session's own Agent is inside a turn right now.
+ *
+ * Read from the Host's `turn` projection, which counts a turn waiting for an
+ * approval or an answer as running. Absent services or an unexpected shape read
+ * as "not running": the guard must never block a switch on a guess.
+ * @param ctx - plugin context.
+ * @param sessionId - Session to inspect.
+ * @returns whether a turn is open.
+ */
+function turnRunning(ctx: WorkbenchContext, sessionId: string): boolean {
+  if (sessionId === '') return false
+  const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+    | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+    | undefined
+  if (typeof projections?.snapshot !== 'function') return false
+  const session = optionalService(() => ctx.sessions)?.get(sessionId)
+  if (session === undefined) return false
+  try {
+    const values = projections.snapshot(session).values
+    // The Host registers this projection as `turnBoundary`; the older `turn` key
+    // is accepted defensively so a rename cannot silently disable the guard.
+    const turn = (values?.turnBoundary ?? values?.turn) as { openTurnStartSeq?: unknown } | undefined
+    return typeof turn?.openTurnStartSeq === 'number'
+  } catch {
+    return false
+  }
+}
+
+/** Text of one derived message content array, trimmed to a bounded length. */
+function messageText(content: unknown, maxChars = 600): string {
+  if (typeof content === 'string') return content.slice(0, maxChars)
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const block of content) {
+    if (block === null || typeof block !== 'object') continue
+    const text = (block as { text?: unknown }).text
+    if (typeof text === 'string' && text.trim() !== '') parts.push(text.trim())
+  }
+  return parts.join('\n').slice(0, maxChars)
+}
+
+/**
+ * Make sure DSH has a project for a Workspace directory, and attach a Session to it.
+ *
+ * A Session created in a directory DSH has never seen belongs to no project, so
+ * the sidebar shows it nowhere. Creating the project is idempotent, and
+ * `attachSession` is what actually places the Session in the project's list.
+ * @param ctx - plugin context.
+ * @param directory - Workspace directory.
+ * @param sessionId - Session to attach, when it should join that project.
+ */
+async function ensureProject(ctx: WorkbenchContext, directory: string, sessionId?: string): Promise<void> {
+  const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+  if (registry?.create === undefined) return
+  try {
+    const project = await registry.create(directory, directory.split('/').filter(Boolean).at(-1) ?? directory)
+    if (sessionId !== undefined && sessionId !== '' && project?.attachSession !== undefined) {
+      await project.attachSession(sessionId)
+    }
+    // A project we just created but could not attach a Session to would only show
+    // up as an empty group in the sidebar; remove that empty registration.
+    if (sessionId !== undefined && sessionId !== '' && project !== undefined) {
+      const entity = project as WorkspaceEntityLike & { sessionIds?: readonly string[], id?: string }
+      if ((entity.sessionIds?.length ?? 1) === 0 && entity.id !== undefined && registry.delete !== undefined) {
+        await registry.delete(entity.id)
+      }
+    }
+  } catch {
+    // Grouping is best effort; the Session itself still works without a project.
+  }
+}
+
+/**
+ * A conversation-less Session already created for this Workspace.
+ *
+ * The Host reuses it instead of minting another, and its `blank` metadata is the
+ * same flag the sidebar uses to keep it out of the tree until the first prompt.
+ * A Session that is currently open is left alone: reusing it would retarget a
+ * conversation the user is looking at.
+ * @param ctx - plugin context.
+ * @param directory - canonical Workspace directory.
+ * @returns a reusable Session id, or undefined.
+ */
+async function reusableBlank(ctx: WorkbenchContext, directory: string): Promise<string | undefined> {
+  let projections: Record<string, { blank?: boolean, cwd?: string }> = {}
+  try {
+    projections = await readSessionProjections() as Record<string, { blank?: boolean, cwd?: string }>
+  } catch {
+    return undefined
+  }
+  for (const id of Object.keys(projections)) {
+    const projection = projections[id]
+    if (projection?.blank !== true || projection.cwd === undefined) continue
+    let cwd = ''
+    try {
+      cwd = await canonicalPath(projection.cwd)
+    } catch {
+      continue
+    }
+    if (cwd !== directory) continue
+    if (optionalService(() => ctx.sessions)?.get(id) !== undefined) continue
+    return id
+  }
+  return undefined
+}
+
+/**
+ * Create a Session that DSH itself places in a Workspace.
+ *
+ * `sessionController.create({ workspaceId })` is the platform's own
+ * new-conversation path: it takes the directory from the project, records the
+ * default model route, composes the Agent preset, and attaches the Session to
+ * that project. Creating through `agents.create` instead is what left Sessions
+ * visible nowhere and failing their first turn, so the Host path is preferred
+ * and the manual one only covers a Host that mounts no session controller.
+ * @param ctx - plugin context.
+ * @param directory - Workspace directory the Session should work in.
+ * @param source - Session whose route the fallback path should reuse.
+ * @returns the new Session id and the path that produced it.
+ */
+async function createWorkspaceSession(
+  ctx: WorkbenchContext,
+  directory: string,
+  source?: SessionRecordLike,
+  options: { reuseBlank?: boolean } = {},
+): Promise<{ id: string, via: 'controller' | 'manual' }> {
+  const controller = optionalService(() => ctx.get?.('sessionController')) as SessionControllerLike | undefined
+  const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+  if (controller?.create !== undefined && registry?.create !== undefined) {
+    try {
+      const title = directory.split('/').filter(Boolean).at(-1) ?? directory
+      const project = await registry.create(directory, title)
+      const projectId = project?.id ?? ''
+      if (projectId !== '') {
+        // DSH lists a conversation-less Session only after its first prompt, so a
+        // fresh blank per click would pile up invisible ones. Its own "new
+        // conversation" flow reuses the Workspace's blank instead.
+        const reuse = options.reuseBlank === true ? await reusableBlank(ctx, await canonicalPath(directory)) : undefined
+        const created = await controller.create({
+          workspaceId: projectId,
+          ...(reuse === undefined ? {} : { sessionId: reuse }),
+        })
+        const sessionId = created?.sessionId ?? ''
+        if (sessionId !== '') return { id: sessionId, via: 'controller' }
+      }
+    } catch {
+      // A Host that refuses the in-process call still gets a working Session
+      // through the manual path below.
+    }
+  }
+  const agents = optionalService(() => ctx.agents)
+  if (agents?.create === undefined) throw new Error('当前 Host 不支持创建会话')
+  const route = await resolveAgentRoute(ctx, source)
+  const created = await agents.create({
+    sessionId: `session-${randomUUID()}`,
+    meta: { cwd: directory },
+    ...(route === undefined ? {} : { agentOptions: route }),
+  })
+  const id = created?.agent?.id ?? ''
+  if (id === '') throw new Error('会话已创建但没有返回 id')
+  await ensureProject(ctx, directory, id)
+  return { id, via: 'manual' }
+}
+
+/**
+ * Header facts of every persisted Session: its directory and its direct parent.
+ *
+ * `ctx.sessions` only answers for Sessions loaded in this process, but a
+ * replacement created by an earlier migration is just a stored Session. The
+ * query service reads the store, which is what keeps that history usable.
+ * @param ctx - plugin context.
+ * @returns Session id → header facts, empty when the service is absent.
+ */
+async function readSessionHeaders(ctx: WorkbenchContext): Promise<Map<string, { cwd: string, parentSession: string, origin: string }>> {
+  const map = new Map<string, { cwd: string, parentSession: string, origin: string }>()
+  const query = optionalService(() => ctx.get?.('sessionQuery')) as SessionQueryServiceLike | undefined
+  if (query?.listSessions === undefined) return map
+  try {
+    for (const record of await query.listSessions()) {
+      const id = record.header.id ?? ''
+      if (id === '') continue
+      map.set(id, {
+        cwd: record.header.cwd ?? '',
+        parentSession: record.header.parentSession ?? '',
+        origin: record.header.origin ?? '',
+      })
+    }
+  } catch {
+    // The store is optional; live Sessions still drive the migration offer.
+  }
+  return map
+}
+
+/**
+ * Summarize the last few user/assistant exchanges of the Session being replaced.
+ * @param ctx - plugin context.
+ * @param sessionId - Session being migrated away from.
+ * @param source - its live record.
+ * @param turns - how many recent user messages to keep.
+ * @returns the digest text and how many exchanges it covers.
+ */
+async function buildMigrationDigest(
+  source: SessionRecordLike,
+  turns: number,
+): Promise<{ text: string, turns: number }> {
+  let messages: readonly { role?: string, content?: unknown }[] = []
+  try {
+    messages = source.deriveMessages?.() ?? []
+  } catch {
+    messages = []
+  }
+  const blocks: string[] = []
+  let counted = 0
+  for (let index = messages.length - 1; index >= 0 && counted < turns; index -= 1) {
+    const message = messages[index]
+    if (message === undefined) continue
+    const role = message.role ?? ''
+    if (role !== 'user' && role !== 'assistant') continue
+    const text = messageText(message.content)
+    if (text === '') continue
+    blocks.unshift(`${role === 'user' ? '用户' : '助手'}：${text}`)
+    if (role === 'user') counted += 1
+  }
+  const header = `【从旧会话迁移的上下文摘要】以下是最近 ${counted} 轮对话，仅作背景参考，后续请以当前工作目录为准。`
+  return {
+    text: counted === 0 ? `${header}\n（原会话没有可迁移的对话内容。）` : `${header}\n${blocks.join('\n')}`,
+    turns: counted,
+  }
+}
+
+/**
+ * Give the migrated Session a readable title instead of the digest's first line.
+ * @param ctx - plugin context.
+ * @param sessionId - new Session id.
+ * @param previousTitle - title of the Session it replaces, when known.
+ * @returns the title the new Session carries.
+ */
+async function appendMigrationTitle(ctx: WorkbenchContext, sessionId: string, previousTitle: string): Promise<string> {
+  const session = optionalService(() => ctx.sessions)?.get(sessionId) as
+    | { append?: (type: string, data: unknown) => void }
+    | undefined
+  const title = previousTitle.trim() === '' ? '迁移后的会话' : `${previousTitle.trim()}（迁移）`
+  if (session === undefined) return title
+  // The title service owns this event: a hand-written payload without
+  // `messageSeqs` and a `source` makes the whole stored log fail its format
+  // check, which locks the Session out of the history view entirely.
+  const titles = optionalService(() => ctx.get?.('sessionTitle')) as SessionTitleServiceLike | undefined
+  if (titles?.rename !== undefined) {
+    try {
+      titles.rename(session, title)
+      return title
+    } catch {
+      // Fall through to the explicit payload below.
+    }
+  }
+  if (session.append === undefined) return title
+  try {
+    session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
+  } catch {
+    // A title is cosmetic; the migration itself already succeeded.
+  }
+  return title
+}
+
+/**
+ * Route a newly created Agent should run on.
+ *
+ * A Session created programmatically carries no model selection, and an Agent
+ * without a provider and model fails its first turn ("has no provider/model").
+ * The source Session's recorded choice is the closest thing to "keep working
+ * the way you were"; the Host default covers a Session that recorded none.
+ * @param ctx - plugin context.
+ * @param source - Session whose choice should carry over, when known.
+ * @returns a route, or undefined when neither source names one.
+ */
+async function resolveAgentRoute(
+  ctx: WorkbenchContext,
+  source?: SessionRecordLike,
+): Promise<{ provider: string, model: string, reasoningEffort?: string } | undefined> {
+  if (source !== undefined) {
+    const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+      | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+      | undefined
+    if (typeof projections?.snapshot === 'function') {
+      try {
+        const state = projections.snapshot(source).values?.modelSelection as ModelSelectionStateLike | undefined
+        const chosen = state?.pending ?? state?.lastUsed
+        const provider = typeof chosen?.provider === 'string' ? chosen.provider : ''
+        const model = typeof chosen?.model === 'string' ? chosen.model : ''
+        if (provider !== '' && model !== '') {
+          return {
+            provider,
+            model,
+            ...(chosen?.reasoningEffort === undefined ? {} : { reasoningEffort: String(chosen.reasoningEffort) }),
+          }
+        }
+      } catch {
+        // An unreadable projection falls through to the Host default.
+      }
+    }
+  }
+  const fallback = optionalService(() => ctx.get?.('agentDefaultModel')) as AgentDefaultModelLike | undefined
+  try {
+    const selection = fallback?.currentSelection?.()
+    if (selection !== undefined && selection.provider !== '' && selection.model !== '') {
+      return {
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: String(selection.reasoningEffort) }),
+      }
+    }
+  } catch {
+    // Without a default the Session stays unselected; the panel can repair it.
+  }
+  return undefined
+}
+
+/**
+ * Record a route for a Session that has none, so its first turn can run.
+ *
+ * A migration made by an older version left the replacement with no selection;
+ * the Session is only writable while it is live, which is exactly when the user
+ * opens it, so the repair happens on the panel load that follows.
+ * @param ctx - plugin context.
+ * @param sessionId - Session to repair.
+ * @param route - route to record.
+ * @returns whether a selection was recorded.
+ */
+async function repairSessionRoute(
+  ctx: WorkbenchContext,
+  sessionId: string,
+  route: { provider: string, model: string, reasoningEffort?: string } | undefined,
+): Promise<boolean> {
+  if (route === undefined || sessionId === '') return false
+  const session = optionalService(() => ctx.sessions)?.get(sessionId)
+  if (session === undefined) return false
+  const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+    | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+    | undefined
+  if (typeof projections?.snapshot === 'function') {
+    try {
+      const state = projections.snapshot(session).values?.modelSelection as ModelSelectionStateLike | undefined
+      const chosen = state?.pending ?? state?.lastUsed
+      if (typeof chosen?.provider === 'string' && typeof chosen?.model === 'string' && chosen.provider !== '') return false
+    } catch {
+      // An unreadable projection is treated as "no selection".
+    }
+  }
+  const target = session as unknown as { append?: (type: string, data: unknown) => void }
+  if (target.append === undefined) return false
+  try {
+    target.append('model/selection', {
+      provider: route.provider,
+      model: route.model,
+      ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Copy the sandbox mode and approval policy of the Session being replaced.
+ *
+ * A Session created programmatically starts on the Host defaults, which are
+ * stricter than what the user had chosen by hand; the replacement would then
+ * refuse paths the old Session used to write. Only values the source really
+ * carries are copied, and a Host that refuses the event leaves it at its default.
+ * @param ctx - plugin context.
+ * @param source - Session whose settings should carry over.
+ * @param sessionId - Session to configure.
+ */
+async function inheritSessionPolicy(
+  ctx: WorkbenchContext,
+  source: SessionRecordLike,
+  sessionId: string,
+): Promise<void> {
+  const projections = optionalService(() => ctx.get?.('sessionProjections')) as
+    | { snapshot?: (session: unknown) => { values?: Record<string, unknown> } }
+    | undefined
+  if (typeof projections?.snapshot !== 'function' || sessionId === '') return
+  let values: Record<string, unknown> | undefined
+  try {
+    values = projections.snapshot(source).values
+  } catch {
+    return
+  }
+  const target = optionalService(() => ctx.sessions)?.get(sessionId) as
+    | { append?: (type: string, data: unknown) => void }
+    | undefined
+  if (target?.append === undefined) return
+  const sandbox = values?.sandboxMode
+  if (typeof sandbox === 'string' && sandbox !== '') {
+    try {
+      target.append('sandbox/mode', { mode: sandbox })
+    } catch {
+      // The Host keeps its default; nothing else breaks.
+    }
+  }
+  const approval = values?.approvalState as { policy?: unknown } | undefined
+  if (typeof approval?.policy === 'string' && approval.policy !== '') {
+    try {
+      target.append('approval/policy', { policy: approval.policy })
+    } catch {
+      // Same as above.
+    }
+  }
+}
+
+/**
+ * Queue the migration digest as pending input for the replacement's first turn.
+ *
+ * The digest must NOT be appended as `user/message`: no turn exists yet, so it
+ * would become surface node 0, while the stored-log format only admits the
+ * system prompt there ("system/message requires a protected first surface
+ * head"). The log would then refuse to load and the migrated Session would be
+ * locked out of the history view. Pending Inbox input is projection state, not
+ * surface state, so it passes the format check and is claimed as an ordinary
+ * user message right after the system prompt when the first turn starts.
+ * `next-step` keeps it inside that turn instead of opening a turn of its own.
+ * @param ctx - plugin context.
+ * @param sessionId - new Session id.
+ * @param digest - text produced by {@link buildMigrationDigest}.
+ */
+async function appendMigrationDigest(
+  ctx: WorkbenchContext,
+  sessionId: string,
+  digest: { text: string },
+): Promise<void> {
+  const session = optionalService(() => ctx.sessions)?.get(sessionId) as
+    | { append?: (type: string, data: unknown) => void }
+    | undefined
+  try {
+    // The stored-log format identifies every queued message: without `id` the
+    // Session fails validation on load and its whole history stops opening.
+    session?.append?.('agent/inbox/spliced', {
+      target: 'next-step',
+      start: 0,
+      inserted: [{
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: digest.text }],
+        source: { kind: 'user' },
+      }],
+    })
+  } catch {
+    // A digest is best-effort: the migration itself already succeeded.
+  }
+}
+
+/**
+ * Refuse a working-directory change while the Session is mid-turn.
+ * @param ctx - plugin context.
+ * @param sessionId - Session to inspect.
+ * @param force - caller explicitly accepted the interruption.
+ */
+function assertNotRunning(ctx: WorkbenchContext, sessionId: string, force: unknown): void {
+  if (force === true) return
+  if (!turnRunning(ctx, sessionId)) return
+  throw new Error('这个会话正在执行任务，等这一轮结束再切换工作目录（切早了后续工具调用会换根）')
+}
+
 async function claimDirectory(
   ctx: WorkbenchContext,
   root: string,
@@ -155,7 +632,36 @@ async function claimDirectory(
   await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
 }
 
+/**
+ * Answer one settings request, recording its cost.
+ * @param ctx - plugin context.
+ * @param settings - normalized plugin settings.
+ * @param options - route options such as the credential store.
+ * @param req - incoming request.
+ * @param res - response to write.
+ * @returns whether this route owned the request.
+ */
 export async function handleSettingsRequest(
+  ctx: WorkbenchContext,
+  settings: WorkbenchSettings,
+  options: SettingsRouteOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const started = performance.now()
+  const url = (req.url ?? '/').split('?')[0]
+  const before = gitCallStats().total
+  try {
+    return await handleSettingsRequestInner(ctx, settings, options, req, res)
+  } finally {
+    await recordRequest('settings', performance.now() - started, {
+      url,
+      git: gitCallStats().total - before,
+    })
+  }
+}
+
+async function handleSettingsRequestInner(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
   options: SettingsRouteOptions,
@@ -184,11 +690,17 @@ export async function handleSettingsRequest(
     || pathname === `${SETTINGS_API_PATH}/release`
     || pathname === `${SETTINGS_API_PATH}/leave`
     || pathname === `${SETTINGS_API_PATH}/branches`
+    || pathname === `${SETTINGS_API_PATH}/dev-branch`
     || pathname === `${SETTINGS_API_PATH}/reference`
     || pathname === `${SETTINGS_API_PATH}/integration`
     || pathname === `${SETTINGS_API_PATH}/diff`
     || pathname === `${SETTINGS_API_PATH}/history`
     || pathname === `${SETTINGS_API_PATH}/history-diff`
+    || pathname === `${SETTINGS_API_PATH}/new-session`
+    || pathname === `${SETTINGS_API_PATH}/legacy-bindings`
+    || pathname === `${SETTINGS_API_PATH}/migrate-session`
+    || pathname === `${SETTINGS_API_PATH}/archive-session`
+    || pathname === `${SETTINGS_API_PATH}/cleanup-projects`
   if (!owned) return false
   try {
     if (pathname === `${SETTINGS_API_PATH}/settings`) {
@@ -261,7 +773,9 @@ export async function handleSettingsRequest(
         workspace: typeof body.workspace === 'string' ? body.workspace : '',
         repos: (Array.isArray(body.repos) ? body.repos : []) as never,
         refs: (Array.isArray(body.refs) ? body.refs : []) as never,
-        fetch: body.fetch === true,
+        // Fetching is the default: the base should follow the remote trunk unless
+        // the caller explicitly opts out.
+        fetch: body.fetch !== false,
       })
       if (body.enter === true && agent !== undefined) {
         const row = result.repos.find(item => item.status !== 'failed')
@@ -286,6 +800,7 @@ export async function handleSettingsRequest(
       const root = await resolveRouteRoot(ctx, settings, sessionId)
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作目录')
+      assertNotRunning(ctx, sessionId, body.force)
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
       const canonicalRoot = await canonicalPath(root)
@@ -379,6 +894,8 @@ export async function handleSettingsRequest(
       const meta = await sessionsOf(canonicalRoot)
       const workspacesBySession: Record<string, string[]> = {}
       for (const [name, binding] of Object.entries(bindings)) {
+        // A released Workspace keeps its entry with no owner; it belongs to nobody.
+        if (binding.owner === '') continue
         const absolute = join(canonicalRoot, name)
         workspacesBySession[binding.owner] = [...(workspacesBySession[binding.owner] ?? []), absolute]
       }
@@ -551,6 +1068,7 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法切换工作树')
+      assertNotRunning(ctx, sessionId, body.force)
       const raw = typeof body.path === 'string' ? body.path : ''
       if (raw === '') throw new Error('path 不能为空')
       const target = await resolveFeatureDir(ctx, root, raw)
@@ -586,6 +1104,268 @@ export async function handleSettingsRequest(
       writeJson(res, { ok: true, value: { entries: await listRemembered(sessionId, root) } })
       return true
     }
+    if (pathname === `${SETTINGS_API_PATH}/legacy-bindings`) {
+      if (method !== 'GET') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const rows: Array<{
+        workspace: string
+        owner: string
+        ownerTitle: string
+        headerCwd: string
+        running: boolean
+        needsMigration: boolean
+        ownerLive: boolean
+      }> = []
+      const bindings = await bindingsOf(root)
+      const metas = await sessionsOf(root)
+      // A Session created in a Workspace is often not live any more (it is the
+      // previous session of this window), so its header must be read from the
+      // Session store: that is where the parent link of an older migration lives.
+      const headers = await readSessionHeaders(ctx)
+      const pending: Array<{ workspace: string, owner: string, parent: string, headerCwd: string, running: boolean, needsMigration: boolean, ownerLive: boolean }> = []
+      const migrated = new Map<string, string>()
+      for (const [workspace, binding] of Object.entries(bindings)) {
+        const dir = join(root, workspace)
+        const declared = binding.owner
+        // Ownership follows the Session that is actually working in the directory.
+        // The ledger can name a Session that merely sits there (or left it) while
+        // the Workspace already has a Session of its own; without this the panel
+        // shows one owner and the migration banner talks about another. A released
+        // entry has no owner, so a Session that starts working there claims it.
+        const inside = await sessionsUsing(ctx, root, dir)
+        const natives = inside.filter(row => headers.get(row.sessionId)?.cwd === dir)
+        const ownerInside = declared !== undefined && declared !== '' && inside.some(row => row.sessionId === declared)
+        // Never pick arbitrarily: one candidate, or the Session created there.
+        const preferred = !ownerInside
+          ? natives[0]?.sessionId ?? (inside.length === 1 ? inside[0].sessionId : undefined)
+          : natives.length > 0 && !natives.some(row => row.sessionId === declared)
+            ? natives[0].sessionId
+            : undefined
+        if (preferred !== undefined && preferred !== declared) {
+          binding.owner = preferred
+          await bindInLedger(root, workspace, preferred, { source: 'cwd' })
+        }
+        const owner = binding.owner
+        if (owner === undefined || owner === '') continue
+        const live = optionalService(() => ctx.sessions)?.get(owner)
+        const known = headers.get(owner)
+        const headerCwd = live?.header?.cwd ?? known?.cwd ?? ''
+        if (headerCwd === '') continue
+        const parent = live?.header?.parentSession ?? known?.parentSession ?? ''
+        const moved = headerCwd === dir
+        // A project earns its place only when a Session actually lives there: an
+        // un-migrated owner cannot be attached, so registering one would leave an
+        // empty group in the sidebar. Repairing an older migration still matters,
+        // because a persisted Session without a project stays invisible.
+        if (moved) {
+          await ensureProject(ctx, dir, owner)
+          migrated.set(owner, workspace)
+        }
+        // A stored Session can still be replaced: the replacement simply carries
+        // no history. Offering it anyway is what keeps an idle legacy binding
+        // fixable instead of stuck with a header nobody can change.
+        pending.push({
+          workspace,
+          owner,
+          parent,
+          headerCwd,
+          running: live === undefined ? false : turnRunning(ctx, owner),
+          needsMigration: !moved,
+          ownerLive: live !== undefined,
+        })
+      }
+      const titleIds = [...new Set([
+        ...pending.map(row => row.owner),
+        ...pending.map(row => row.parent).filter(id => id !== ''),
+        ...migrated.keys(),
+        ...Object.values(metas).flatMap(meta => (meta.supersededBy === undefined ? [] : [meta.supersededBy])),
+      ])]
+      const titles = titleIds.length === 0 ? {} : (await resolveSessionTitles(ctx, titleIds)).titles
+      for (const row of pending) {
+        rows.push({
+          workspace: row.workspace,
+          owner: row.owner,
+          ownerTitle: titles[row.owner] ?? metas[row.owner]?.title ?? '',
+          headerCwd: row.headerCwd,
+          running: row.running,
+          needsMigration: row.needsMigration,
+          ownerLive: row.ownerLive,
+        })
+      }
+      const superseded: Array<{ sessionId: string, supersededBy: string, title: string, targetTitle: string, workspace: string }> = []
+      /** Sessions whose migration link is already reported. */
+      const recorded = new Set<string>()
+      for (const [sessionId, meta] of Object.entries(metas)) {
+        if (meta.supersededBy === undefined || meta.supersededBy === '') continue
+        recorded.add(sessionId)
+        superseded.push({
+          sessionId,
+          supersededBy: meta.supersededBy,
+          title: titles[sessionId] ?? meta.title ?? '',
+          targetTitle: titles[meta.supersededBy] ?? '',
+          // The replacement's Workspace is what the old Session left behind.
+          workspace: migrated.get(meta.supersededBy) ?? '',
+        })
+      }
+      // Older plugin versions created the replacement without recording the link.
+      // The replacement still names its parent, so rebuild the offer from that.
+      for (const [owner, workspace] of migrated) {
+        const parent = headers.get(owner)?.parentSession ?? pending.find(row => row.owner === owner)?.parent ?? ''
+        if (parent === '' || recorded.has(parent)) continue
+        recorded.add(parent)
+        superseded.push({
+          sessionId: parent,
+          supersededBy: owner,
+          title: titles[parent] ?? metas[parent]?.title ?? '',
+          targetTitle: titles[owner] ?? metas[owner]?.title ?? '',
+          workspace,
+        })
+      }
+      // A Session migrated by an older version has no model selection, so its
+      // first turn fails. It is writable only while live, which is exactly when
+      // the user has opened it and the panel loads.
+      const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
+      const route = await resolveAgentRoute(ctx, callerSession)
+      const repaired: string[] = []
+      for (const id of new Set([...pending.map(row => row.owner), ...(caller === '' ? [] : [caller])])) {
+        if (await repairSessionRoute(ctx, id, route)) repaired.push(id)
+      }
+      writeJson(res, { ok: true, value: { bindings: rows, superseded, repaired } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/cleanup-projects`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+      if (registry?.list === undefined || registry.delete === undefined) {
+        writeJson(res, { ok: true, value: { removed: [] } })
+        return true
+      }
+      const bindings = await bindingsOf(root)
+      const removed: string[] = []
+      for (const project of registry.list()) {
+        const path = project.path ?? ''
+        const name = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : ''
+        // Only remove an empty project that our own binding created for a
+        // Workspace whose Session header still points elsewhere.
+        if (name === '' || name.includes('/')) continue
+        const bound = bindings[name]
+        if (bound === undefined || bound.owner === undefined || bound.owner === '') continue
+        if ((project.sessionIds?.length ?? 0) > 0) continue
+        try {
+          const sessions = optionalService(() => ctx.sessions)?.get(bound.owner)
+          const headerCwd = sessions?.header?.cwd ?? ''
+          if (headerCwd === path) continue
+          if (await registry.delete(project.id)) removed.push(path)
+        } catch {
+          // Cleanup is best effort; a project that cannot be removed is harmless.
+        }
+      }
+      writeJson(res, { ok: true, value: { removed } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/migrate-session`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const target = join(root, workspace)
+      if (!(await isDirectory(target))) throw new Error(`Workspace 不存在：${target}`)
+      const owner = (await bindingsOf(root))[workspace]?.owner
+      if (owner === undefined || owner === '') throw new Error('这个 Workspace 当前没有绑定会话，直接新建会话即可')
+      if (turnRunning(ctx, owner)) throw new Error('原会话正在执行任务，等这一轮结束再迁移')
+      const source = optionalService(() => ctx.sessions)?.get(owner)
+      const turns = Math.min(10, Math.max(1, Number(body.turns ?? 3) || 3))
+      // A Session that is not running cannot lend its history; the replacement is
+      // created empty rather than refusing the only way to fix the binding.
+      const digest = source === undefined
+        ? { text: '【迁移】原会话当前未运行，未复制历史；后续请以当前工作目录为准。', turns: 0 }
+        : await buildMigrationDigest(source, turns)
+      // DSH owns Session creation: that is what makes the replacement a member
+      // of the Workspace project with a working model route.
+      const created = await createWorkspaceSession(ctx, target, source)
+      const id = created.id
+      if (source !== undefined) await inheritSessionPolicy(ctx, source, id)
+      const previousTitle = (await sessionsOf(root))[owner]?.title
+        ?? (await resolveSessionTitles(ctx, [owner])).titles[owner]
+        ?? ''
+      const title = await appendMigrationTitle(ctx, id, previousTitle)
+      await appendMigrationDigest(ctx, id, digest)
+      await releaseInLedger(root, workspace)
+      await rememberInLedger(root, target, id, 'create')
+      // Record the title here: the ledger is what names Sessions that are not
+      // live, so a missing title reads as 「未命名会话」 in the ownership hint.
+      await touchSessionInLedger(root, id, { title })
+      await touchSessionInLedger(root, owner, { supersededBy: id })
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, previous: owner, turns: digest.turns, via: created.via } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/archive-session`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      if (sessionId === '') throw new Error('sessionId 不能为空')
+      const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+      if (registry?.archiveSession === undefined) throw new Error('当前 Host 不支持归档会话')
+      await registry.archiveSession(sessionId)
+      writeJson(res, { ok: true, value: { sessionId } })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/new-session`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
+      const caller = url.searchParams.get('sessionId') ?? ''
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, caller))
+      const target = join(root, workspace)
+      if (!(await isDirectory(target))) throw new Error(`Workspace 不存在：${target}`)
+      // Binding stays exclusive: the new Session may only take the Workspace when
+      // nobody else owns or sits in it, unless the caller confirmed a takeover.
+      const others: string[] = []
+      const owner = (await bindingsOf(root))[workspace]?.owner
+      if (owner !== undefined && owner !== '') others.push(owner)
+      for (const row of await sessionsUsing(ctx, root, target)) {
+        if (row.sessionId !== '' && !others.includes(row.sessionId)) others.push(row.sessionId)
+      }
+      if (others.length > 0 && body.takeover !== true) {
+        throw new Error(`这个 Workspace 已绑定在 ${others.length} 个会话上（${others.join('、')}）；确认接管后原会话会先解绑并回到项目根目录，再新建会话`)
+      }
+      if (others.length > 0) {
+        await releaseInLedger(root, workspace)
+        for (const previous of others) await forgetWorktree(previous, target)
+        await moveSessionsOut(ctx, root, target, AbortSignal.timeout(10_000))
+      }
+      // The new Session's header directory is the Workspace, so DSH groups it
+      // under that project and its file page starts there.
+      const callerSession = caller === '' ? undefined : optionalService(() => ctx.sessions)?.get(caller)
+      const created = await createWorkspaceSession(ctx, target, callerSession, { reuseBlank: true })
+      const id = created.id
+      // Keep the caller's sandbox and approval choices: the Host default is
+      // stricter, and a Workspace Session that cannot write where the old one
+      // could is a regression the user did not ask for.
+      if (callerSession !== undefined) await inheritSessionPolicy(ctx, callerSession, id)
+      await rememberInLedger(root, target, id, 'create')
+      writeJson(res, { ok: true, value: { sessionId: id, cwd: target, released: others, via: created.via } })
+      return true
+    }
     if (pathname === `${SETTINGS_API_PATH}/branches`) {
       if (method !== 'GET') {
         writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
@@ -599,6 +1379,33 @@ export async function handleSettingsRequest(
       if (repository === undefined) throw new Error(`${canonicalTarget} 不是 Git 仓库`)
       const branches = await listReferenceBranches(repository, { timeoutMs: settings.gitTimeoutMs })
       writeJson(res, { ok: true, value: branches })
+      return true
+    }
+    if (pathname === `${SETTINGS_API_PATH}/dev-branch`) {
+      if (method !== 'POST') {
+        writeJson(res, { ok: false, error: `不支持的方法 ${method}` })
+        return true
+      }
+      const body = await readJsonBody(req)
+      const workspace = requireWorkspaceName(typeof body.workspace === 'string' ? body.workspace : '')
+      const slot = requireRepositoryName(typeof body.slot === 'string' ? body.slot : '')
+      const root = await canonicalPath(await resolveRouteRoot(ctx, settings, typeof body.sessionId === 'string' ? body.sessionId : ''))
+      const workspaceDir = join(root, workspace)
+      const target = join(workspaceDir, slot)
+      if (!(await isDirectory(target))) throw new Error(`worktree 不存在：${target}`)
+      const wanted = typeof body.branch === 'string' && body.branch.trim() !== ''
+        ? body.branch.trim()
+        : branchForFeature(workspace, settings.branchPrefix)
+      const options = { signal: AbortSignal.timeout(30_000), timeoutMs: settings.gitTimeoutMs }
+      // A detached contract worktree gets its short-lived branch only now: switch
+      // to it when it already exists, otherwise create it from the current HEAD.
+      const created = await git(['-C', target, 'switch', '-c', wanted], { ...options, allowFailure: true })
+      if (!created.ok) {
+        const switched = await git(['-C', target, 'switch', wanted], { ...options, allowFailure: true })
+        if (!switched.ok) throw new Error(`切到分支 ${wanted} 失败：${switched.detail}`)
+      }
+      invalidatePanel(root)
+      writeJson(res, { ok: true, value: { branch: wanted, path: target } })
       return true
     }
     if (pathname === `${SETTINGS_API_PATH}/reference`) {
@@ -734,6 +1541,11 @@ export async function handleSettingsRequest(
         await setIntegrationBranchAll(workspaceDir, (target?.repos ?? []).map(repo => repo.name), branch)
       } else {
         if (slot === '') throw new Error('slot 不能为空')
+        // A contract repository leaves through its own branch and tag, so the
+        // Workspace integration branch would never describe it.
+        if (await repoKindOf(workspaceDir, slot) === 'contract') {
+          throw new Error(`${slot} 是契约仓库：它的改动走自己的分支→PR→tag，不参与集成发布分支`)
+        }
         if (action === 'clear') await setIntegrationBranch(workspaceDir, slot, undefined)
         else {
           if (branch === undefined) throw new Error('set 需要 branch')
@@ -757,6 +1569,7 @@ export async function handleSettingsRequest(
       const root = await canonicalPath(await resolveRouteRoot(ctx, settings, sessionId))
       const agent = sessionId === '' ? undefined : optionalService(() => ctx.agents)?.get(sessionId)
       if (agent === undefined) throw new Error('当前会话不在本进程内，无法退出目录')
+      assertNotRunning(ctx, sessionId, body.force)
       // Leave the Workspace directory but keep its ownership: the ledger binding
       // and the remembered shortcut are untouched.
       const previous = await boundWorkspaceOf(ctx, root, agent.session)

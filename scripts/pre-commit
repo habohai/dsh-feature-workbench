@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run the repository's own checks before a commit lands.
+#
+# Installed as the shared pre-commit hook for this clone, so every worktree of
+# the repository uses it. Keep the command to `pnpm check`: a hook that is slow
+# gets disabled.
+#
+# Git exports GIT_DIR, GIT_INDEX_FILE and friends to a hook. Anything the hook
+# runs inherits them, so the test suite's throwaway repositories would commit
+# into this one. Clearing them is mandatory, not tidiness.
+unset $(git rev-parse --local-env-vars)
+
+cd "$(git rev-parse --show-toplevel)" || exit 0
+
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "pre-commit: pnpm not found; skipping checks" >&2
+  exit 0
+fi
+
+echo "pre-commit: pnpm check"
+pnpm check

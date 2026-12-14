@@ -216,6 +216,17 @@ function SettingsCardInner(): ReactNode {
           style={{ ...INPUT, maxWidth: 160 }}
         />
       ))}
+      {fieldRow('Git 并发', '同时运行的 git 进程上限（1–32，默认 4）', (
+        <input
+          type="number"
+          min={1}
+          max={32}
+          step={1}
+          value={values.gitConcurrency}
+          onChange={event => patch({ gitConcurrency: Number(event.target.value) })}
+          style={{ ...INPUT, maxWidth: 160 }}
+        />
+      ))}
       {fieldRow('Agent 约定', '向所有 Agent 注入目录规范段落', (
         <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12.5 }}>
           <input type="checkbox" checked={values.promptSection} onChange={event => patch({ promptSection: event.target.checked })} />

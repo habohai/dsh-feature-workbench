@@ -31,7 +31,7 @@ import { mapLimit } from './async.js'
 import { addReference, describeReferences, type ReferenceInput, type ReferenceOutcome } from './refs.js'
 import { projectRootOf } from './docs.js'
 import { releaseStatus } from './integration.js'
-import { readManifest, setIntegrationBranch } from './workspace-manifest.js'
+import { readManifest, setIntegrationBranch, setRepoKind } from './workspace-manifest.js'
 import { bindInLedger } from './ledger.js'
 
 /** Upper bound on repositories per workspace request. */
@@ -55,6 +55,11 @@ export interface RepoSpecInput {
   release?: boolean
   /** Optional shared integration/release branch for this repository. */
   integrationBranch?: string
+  /**
+   * `contract` marks a contract repository: writable, but released by its own
+   * short-lived branch + tag rather than with this Workspace.
+   */
+  kind?: 'contract'
 }
 
 /** Normalized repository request. */
@@ -68,6 +73,8 @@ export interface RepoSpec {
   release?: boolean
   /** Optional shared integration/release branch for this repository. */
   integrationBranch?: string
+  /** `contract` for a contract repository, which is outside the release flow. */
+  kind?: 'contract'
 }
 
 /** Arguments of `workspace_create`. */
@@ -93,6 +100,8 @@ export interface RepoOutcome {
   error?: string
   /** Worktree that already holds the requested branch, when that is the failure. */
   occupied?: string
+  /** `contract` for a contract repository. */
+  kind?: 'contract'
 }
 
 /** Result of `workspace_create`. */
@@ -119,6 +128,8 @@ export interface ListedRepo {
   dirty?: boolean
   /** Configured integration/release branch, when any. */
   integrationBranch?: string
+  /** `contract` for a contract repository. */
+  kind?: 'contract'
   /** Read-only relationship between the feature branch and the release branch. */
   release?: { branch?: string, state: 'direct' | 'same' | 'missing' | 'merged' | 'pending', ahead?: number, behind?: number }
 }
@@ -244,6 +255,11 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
     }
     const slot = requireRepositoryName(optional('slot') ?? name)
     const integrationBranch = optional('integrationBranch')
+    const rawKind = optional('kind')
+    if (rawKind !== undefined && rawKind !== 'dev' && rawKind !== 'contract') {
+      throw new Error(`repos[${index}].kind must be "dev" or "contract"`)
+    }
+    const kind = rawKind === 'contract' ? 'contract' as const : undefined
     return {
       name,
       slot,
@@ -252,6 +268,7 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
       base: optional('base'),
       ...(entry.release === true ? { release: true } : {}),
       ...(integrationBranch === undefined ? {} : { integrationBranch }),
+      ...(kind === undefined ? {} : { kind }),
     }
   })
 }
@@ -306,12 +323,19 @@ async function ensureRepoWorktree(request: {
       allowFailure: true,
     })
   }
+  // A contract repository is checked out **detached**: its work is a short-lived
+  // branch created only when someone actually changes the contract, so creating
+  // the Workspace must not mint one.
+  const detached = spec.kind === 'contract' && spec.branch === undefined
   const branch = spec.branch ?? branchForFeature(workspace, settings.branchPrefix)
   const registered = await worktreeEntries(repository, options)
   const canonicalTarget = await canonicalPath(target)
   for (const entry of registered) {
     if (await canonicalPath(entry.path) !== canonicalTarget) continue
-    if (entry.branch !== branch) throw new Error(`slot ${spec.slot} 已使用分支 ${entry.branch}，不能当作 ${branch} 复用；请使用新的 slot`)
+    if (detached && entry.branch === '') {
+      return { name: spec.name, slot: spec.slot, status: 'exists', path: entry.path, branch: '', source: repository }
+    }
+    if (!detached && entry.branch !== branch) throw new Error(`slot ${spec.slot} 已使用分支 ${entry.branch}，不能当作 ${branch} 复用；请使用新的 slot`)
     return {
       name: spec.name,
       slot: spec.slot,
@@ -323,6 +347,12 @@ async function ensureRepoWorktree(request: {
   }
   if (await pathExists(target)) {
     throw new Error(`directory already exists but is not a registered worktree of ${repository}: ${target}`)
+  }
+  if (detached) {
+    const base = spec.base ?? (await defaultBranch(repository, options)) ?? 'HEAD'
+    const added = await git(['-C', repository, 'worktree', 'add', '--detach', target, base], { ...options, allowFailure: true })
+    if (!added.ok) throw new Error(added.detail)
+    return { name: spec.name, slot: spec.slot, status: 'created', path: target, branch: '', source: repository }
   }
   if (await branchExists(repository, branch, options)) {
     const attached = await git(['-C', repository, 'worktree', 'add', target, branch], {
@@ -421,10 +451,22 @@ export async function createFeature(
     await writeFile(join(workspaceDir, '.gitignore'), '*\n', 'utf8')
   }
   const repos: RepoOutcome[] = []
+  const contractSlots: string[] = []
   for (const spec of specs) {
     const branch = spec.branch ?? branchForFeature(workspace, settings.branchPrefix)
     try {
-      repos.push(await ensureRepoWorktree({ workspace, workspaceDir, root, settings, spec, exec, fetch: args.fetch === true }))
+      const outcome = await ensureRepoWorktree({
+        workspace,
+        workspaceDir,
+        root,
+        settings,
+        spec,
+        exec,
+        // Fetch by default: a new branch should start from the remote trunk, and
+        // an offline run still proceeds because a failed fetch is non-fatal.
+        fetch: args.fetch !== false,
+      })
+      repos.push(spec.kind === undefined ? outcome : { ...outcome, kind: spec.kind })
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       const occupied = occupiedWorktree(raw)
@@ -441,9 +483,18 @@ export async function createFeature(
     }
   }
   for (const spec of specs) {
+    if (spec.kind === undefined) continue
+    const outcome = repos.find(row => row.slot === spec.slot)
+    if (outcome === undefined || outcome.status === 'failed') continue
+    await setRepoKind(workspaceDir, spec.slot, spec.kind)
+  }
+  for (const spec of specs) {
     if (spec.integrationBranch === undefined) continue
     const outcome = repos.find(row => row.slot === spec.slot)
     if (outcome === undefined || outcome.status === 'failed') continue
+    // A contract repository releases by its own branch + tag, never through the
+    // Workspace's integration branch.
+    if (spec.kind === 'contract') continue
     await setIntegrationBranch(workspaceDir, spec.slot, spec.integrationBranch)
   }
   const references: ReferenceOutcome[] = []
@@ -504,6 +555,22 @@ export interface ScanOptions {
   includeStatus?: boolean
   /** Whether to look for legacy worktrees parked in the project root (default true). */
   includeLegacy?: boolean
+  /**
+   * Read only what a card header needs: repository names and branches.
+   *
+   * A lightweight scan skips documents, reference repositories, and release
+   * state, and never runs `git status`. The panel list uses it so opening a tab
+   * does not wait for the whole project.
+   */
+  lightweight?: boolean
+  /**
+   * Describe only this Workspace with Git.
+   *
+   * The Session tab shows the whole project as a switcher but works in one
+   * Workspace; asking Git about the others buys a branch label nobody reads
+   * before the card is opened, and costs a worktree read per card.
+   */
+  describeOnly?: string
   signal?: AbortSignal
 }
 
@@ -512,6 +579,88 @@ export interface ScanResult {
   workspaces: ListedWorkspace[]
   legacy: LegacyWorktree[]
   warnings: string[]
+}
+
+/** Options for one legacy-worktree walk. */
+export interface LegacyScanOptions {
+  signal?: AbortSignal
+  /** Directory names already known to be Workspaces, so they are not probed twice. */
+  skip?: ReadonlySet<string>
+}
+
+/**
+ * Find worktrees still parked directly in the project root.
+ *
+ * A directory is a candidate when it sits directly under the root, is not
+ * hidden, and does not carry the Workspace marker. The walk is read-only and
+ * costs two Git calls per candidate (`rev-parse` to find its main checkout and
+ * `worktree list` to see what that checkout registered), which is why it is an
+ * explicit action rather than part of opening the panel.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param options - cancellation and the Workspace names to skip.
+ * @returns the stray worktrees, at most 100 rows.
+ */
+export async function findLegacyWorktrees(
+  root: string,
+  settings: WorkbenchSettings,
+  options: LegacyScanOptions = {},
+): Promise<LegacyWorktree[]> {
+  const describe = { signal: options.signal, timeoutMs: settings.gitTimeoutMs }
+  let entries: Dirent[]
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const candidates: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    if (options.skip?.has(entry.name) === true) continue
+    // A Workspace's worktrees are managed work, never stray ones.
+    if (await isWorkspaceDirectory(join(root, entry.name))) continue
+    candidates.push(entry.name)
+  }
+  const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
+    const dir = join(root, name)
+    const top = await repositoryRoot(dir, describe)
+    if (top === undefined || top !== await canonicalPath(dir)) return []
+    const worktrees = await worktreeEntries(dir, describe)
+    const main = worktrees[0]
+    if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) return []
+    const rows: LegacyWorktree[] = []
+    for (const worktree of worktrees.slice(1)) {
+      if (dirname(await canonicalPath(worktree.path)) !== root) continue
+      rows.push({ repo: name, path: worktree.path, branch: worktree.branch })
+    }
+    return rows
+  })
+  return found.flat().slice(0, 100)
+}
+
+/**
+ * Name the directories that could hold a worktree, without asking Git.
+ *
+ * The result feeds card headers only; whether each directory really is a
+ * registered worktree is the detail request's question.
+ * @param workspaceDir - one Workspace directory.
+ * @param settings - normalized plugin settings.
+ * @returns sorted entry names that are neither hidden nor the docs directory.
+ */
+async function listRepositoryDirs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
+  let entries
+  try {
+    entries = await readdir(workspaceDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  return entries
+    .filter(entry => entry.isDirectory()
+      && !entry.name.startsWith('.')
+      && entry.name !== settings.docsDir
+      && entry.name !== 'refs')
+    .map(entry => entry.name)
+    .sort()
 }
 
 /**
@@ -523,7 +672,8 @@ export interface ScanResult {
  * directly in the root instead of inside a workspace directory.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param options - cancellation, timeout, and whether to include dirty state.
+ * @param options - cancellation, timeout, whether to include dirty state, and
+ *   whether to stop at the lightweight card-header fields.
  * @returns workspaces, legacy worktrees, and warnings.
  */
 export async function scanProject(
@@ -553,6 +703,28 @@ export async function scanProject(
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a workspace.
     if (!(await isWorkspaceDirectory(dir))) return undefined
+    if (options.lightweight === true) {
+      if (options.describeOnly !== undefined && options.describeOnly !== name) {
+        // A Workspace this Session is not in is only a switch target: counting
+        // its directories costs one readdir, and the card shows no branch.
+        const names = await listRepositoryDirs(dir, settings)
+        return {
+          name,
+          dir,
+          repos: names.map(repo => ({ name: repo, repository: repo, path: join(dir, repo), branch: '' })),
+          docs: [],
+        }
+      }
+      // Repository names and branches only: docs, references, and release state
+      // each cost I/O or Git calls and belong to a detail request.
+      const repos = await describeWorkspaceRepos(dir, settings, { ...describe, includeStatus: false })
+      return {
+        name,
+        dir,
+        repos: repos.map(repo => ({ name: repo.name, repository: repo.repository, path: repo.path, branch: repo.branch })),
+        docs: [],
+      }
+    }
     const [repos, docs, references, manifest] = await Promise.all([
       describeWorkspaceRepos(dir, settings, describe),
       listDocs(dir, settings),
@@ -564,6 +736,7 @@ export async function scanProject(
       if (repo.dirty !== undefined) row.dirty = repo.dirty
       const integrationBranch = manifest.repos[repo.name]?.integrationBranch
       if (integrationBranch !== undefined) row.integrationBranch = integrationBranch
+      if (manifest.repos[repo.name]?.kind === 'contract') row.kind = 'contract'
       row.release = await releaseStatus(repo.path, describe, integrationBranch)
       return row
     }))
@@ -577,28 +750,9 @@ export async function scanProject(
   })
   const workspaces = described.filter((workspace): workspace is ListedWorkspace => workspace !== undefined)
   const workspaceNames = new Set(workspaces.map(workspace => workspace.name))
-  const legacy: LegacyWorktree[] = []
-  if (options.includeLegacy !== false) {
-    const candidates = entries
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !workspaceNames.has(entry.name))
-      .map(entry => entry.name)
-    const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
-      const dir = join(root, name)
-      const top = await repositoryRoot(dir, describe)
-      if (top === undefined || top !== await canonicalPath(dir)) return []
-      const worktrees = await worktreeEntries(dir, describe)
-      const main = worktrees[0]
-      if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) return []
-      const rows: LegacyWorktree[] = []
-      for (const worktree of worktrees.slice(1)) {
-        if (dirname(await canonicalPath(worktree.path)) !== root) continue
-        rows.push({ repo: name, path: worktree.path, branch: worktree.branch })
-      }
-      return rows
-    })
-    for (const rows of found) legacy.push(...rows)
-    if (legacy.length > 100) legacy.length = 100
-  }
+  const legacy = options.includeLegacy === false
+    ? []
+    : await findLegacyWorktrees(root, settings, { signal: options.signal, skip: workspaceNames })
   if (legacy.length >= 100) warnings.push('legacy list truncated at 100 entries')
   return { workspaces, legacy, warnings }
 }

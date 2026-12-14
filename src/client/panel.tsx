@@ -12,6 +12,7 @@ import type {
   LocalRepository,
   PanelDoc,
   PanelDocument,
+  PanelLegacyScan,
   PanelWorkspace,
   PanelFeaturePulls,
   PanelPull,
@@ -19,12 +20,12 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, assignWorkspace, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace } from './api.js'
-import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, fetchLegacyWorktrees, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, fetchWorkspaceDetail, forgetWorktreeRecord, integrationAction, invalidateSharedReads, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
+import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
 import { ACCENT, buttonStyle, ghostButton, INPUT, MONO, primaryButton, sectionLabel, TOKEN } from './theme.js'
-import type { ClientContext } from './types.js'
+import type { ClientContext, ClientUiWorkspace } from './types.js'
 
 /**
  * Last snapshots per (mode, session).
@@ -36,6 +37,75 @@ import type { ClientContext } from './types.js'
 const snapshotCache = new Map<string, { at: number, value: PanelSnapshot }>()
 const pullsCache = new Map<string, { at: number, value: PanelPulls }>()
 const bindingsCache = new Map<string, { at: number, value: BindingsSnapshot }>()
+
+/**
+ * A Workspace as the surface shows it.
+ *
+ * The list summary paints the header before any detail request; `repos`, `docs`,
+ * and the Git state arrive later and fill in the open card only.
+ */
+type WorkspaceView = PanelWorkspace & {
+  /** Repository count from the list, available before any detail request. */
+  repoCount: number
+  /** Distinct branches from the list, available before any detail request. */
+  branches: string[]
+  /** Whether the repository table and documents have arrived. */
+  detailLoaded: boolean
+  /** Why the detail read failed, when it did. */
+  detailError?: string
+}
+
+/**
+ * Local-storage key holding the Workspaces whose cards are open.
+ *
+ * The two tabs keep their own expansion. The management tab is a browsing
+ * surface and starts collapsed; the Session tab opens the Workspace its Session
+ * is bound to. One shared key meant opening a card in either tab forced the
+ * same card open in the other.
+ * @param mode - which tab is asking.
+ * @returns the storage key for that tab.
+ */
+function expandedKey(mode: SurfaceMode): string {
+  return `dsh-feature-workbench.expanded.${mode}`
+}
+
+/**
+ * How long a list snapshot stays fresh for a remount or a visible tab.
+ *
+ * The Host caches a scan for 30 seconds too, so asking sooner would only return
+ * the same value; a visible tab catches up once the window passes.
+ */
+const SNAPSHOT_TTL_MS = 30_000
+
+/**
+ * Read the Workspaces whose cards the user left open.
+ * @param mode - which tab is asking.
+ * @returns the names, or undefined when this browser has no preference yet.
+ */
+function readExpandedNames(mode: SurfaceMode): string[] | undefined {
+  try {
+    const raw = window.localStorage.getItem(expandedKey(mode))
+    if (raw === null) return undefined
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Remember which cards are open, so reopening the panel does not collapse the
+ * Workspace the user was reading.
+ * @param mode - which tab is writing.
+ * @param names - open Workspace names.
+ */
+function writeExpandedNames(mode: SurfaceMode, names: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(expandedKey(mode), JSON.stringify([...names]))
+  } catch {
+    // A private window has no storage; the default expansion still works.
+  }
+}
 
 /** Injected by the client build; lets the footer show which bundle is running. */
 declare const __DSH_WORKBENCH_CLIENT_VERSION__: string
@@ -225,6 +295,32 @@ export function useSessionId(ctx: ClientContext): string | undefined {
 }
 
 /**
+ * Show another Session in the main column.
+ *
+ * Session navigation belongs to the Host's `uiWorkspace`; when it is absent the
+ * caller keeps its own wording instead of failing the action it already did.
+ * @param ctx - client plugin context.
+ * @param sessionId - Session to show.
+ * @returns whether the UI switched.
+ */
+function openSession(ctx: ClientContext, sessionId: string): boolean {
+  if (sessionId === '') return false
+  let service: ClientUiWorkspace | undefined
+  try {
+    service = ctx.get?.('uiWorkspace') as ClientUiWorkspace | undefined
+  } catch {
+    service = undefined
+  }
+  if (service?.openSession === undefined) return false
+  try {
+    service.openSession(sessionId)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Group a workspace's documents for display.
  * @param docs - classified documents.
  * @returns fixed display groups.
@@ -253,6 +349,85 @@ function groupDocs(docs: PanelDoc[]): {
       docs: list.sort((left, right) => (left.kind === right.kind ? left.path.localeCompare(right.path) : left.kind === 'review' ? -1 : 1)),
     }))
   return { overview, prs, bugs, notes }
+}
+
+/**
+ * The directory a document is shown under.
+ *
+ * Review and QA files sit one folder per pull request, which would give every
+ * PR its own heading; they are reported under the `pr` folder that holds them.
+ * @param doc - one classified document.
+ * @returns the containing directory, relative to the workspace, without a trailing separator.
+ */
+function docGroupDir(doc: PanelDoc): string {
+  const cut = doc.path.lastIndexOf('/')
+  if (cut < 0) return ''
+  const dir = doc.path.slice(0, cut)
+  const pr = /^(.*)\/pr\/[^/]+$/.exec(dir)
+  return pr?.[1] === undefined ? dir : `${pr[1]}/pr`
+}
+
+/**
+ * Group a workspace's documents by directory, shallowest first.
+ *
+ * The card shows one collapsed heading per directory with its document count;
+ * a workspace with sixty notes should not paint sixty rows before the user asks
+ * for them.
+ * @param docs - classified documents.
+ * @returns one group per directory, each with its documents.
+ */
+function groupDocsByDir(docs: PanelDoc[]): Array<{ dir: string; docs: PanelDoc[] }> {
+  const byDir = new Map<string, PanelDoc[]>()
+  for (const doc of docs) {
+    const dir = docGroupDir(doc)
+    const bucket = byDir.get(dir)
+    if (bucket === undefined) byDir.set(dir, [doc])
+    else bucket.push(doc)
+  }
+  return [...byDir.entries()]
+    .sort((left, right) => left[0].localeCompare(right[0]))
+    .map(([dir, list]) => ({ dir, docs: list.sort((left, right) => left.path.localeCompare(right.path)) }))
+}
+
+/** One collapsed directory of documents inside an open card. */
+function DocDirGroup(props: {
+  dir: string
+  docs: PanelDoc[]
+  onOpen: (doc: PanelDoc) => void
+}) {
+  const { dir, docs, onOpen } = props
+  const [open, setOpen] = useState(false)
+  const loose = useMemo(() => docs.filter(doc => doc.kind !== 'review' && doc.kind !== 'qa'), [docs])
+  const prs = useMemo(() => groupDocs(docs).prs, [docs])
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen(current => !current)}
+        title={open ? '收起这一组文档' : '展开这一组文档'}
+        style={{ ...ghostButton(), width: '100%', textAlign: 'left', display: 'flex', gap: 4 }}
+      >
+        <span style={{ flex: 'none' }}>{open ? '▾' : '▸'}</span>
+        <span style={{ flex: '1 1 auto' }}>{dir === '' ? '根目录' : dir}</span>
+        <span style={{ color: TOKEN.muted, flex: 'none' }}>{docs.length}</span>
+      </button>
+      {open && (
+        <div>
+          {loose.map(doc => (
+            <DocRow key={doc.path} doc={doc} depth={1} onOpen={onOpen} />
+          ))}
+          {prs.map(group => (
+            <div key={`pr-${group.pr}`}>
+              <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>PR {group.pr}</div>
+              {group.docs.map(doc => (
+                <DocRow key={doc.path} doc={doc} depth={2} label={doc.author ?? doc.label} onOpen={onOpen} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -1038,6 +1213,18 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
 
   const cacheKey = target === undefined ? '' : `${target.workspace}/${target.slot}`
 
+  // Opening another repository while a commit is selected would otherwise ask
+  // the new worktree for the old commit id — a "bad object" no retry can fix.
+  const shownTarget = useRef(cacheKey)
+  if (shownTarget.current !== cacheKey) {
+    shownTarget.current = cacheKey
+    setSelection(undefined)
+    setCommitFiles([])
+    setCommitFile(undefined)
+    setPatch(undefined)
+    setPatchError(undefined)
+  }
+
   useEffect(() => {
     if (target === undefined) {
       setPage(undefined)
@@ -1656,12 +1843,16 @@ function RepoRow(props: {
   onRemove: (slot: string) => void
   onConfigure?: () => void
   onRefreshRelease?: () => void
+  /** Give a detached contract worktree its development branch. */
+  onDevBranch?: () => void
   onOpenHistory?: () => void
+  /** Switch the Session into this worktree. */
+  onEnter?: () => void
   onOpenPull?: (pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   docsOf: (pr: number) => number
 }): ReactNode {
-  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onOpenHistory, onOpenPull, onPullMenu, docsOf } = props
+  const { repo, pulls, duplicate, last, onRemove, onConfigure, onRefreshRelease, onDevBranch, onOpenHistory, onEnter, onOpenPull, onPullMenu, docsOf } = props
   const [showDone, setShowDone] = useState(false)
   const [hover, setHover] = useState(false)
   const label = repo.repository ?? repo.name
@@ -1693,7 +1884,14 @@ function RepoRow(props: {
             style={{ width: 6, height: 6, borderRadius: '50%', background: TOKEN.warning, display: 'inline-block', flex: 'none' }}
           />
         )}
-        {repo.integrationBranch === undefined ? (
+        {repo.kind === 'contract' ? (
+          <span
+            title="契约仓库：改完自己提 PR、合并后打 tag，不参与本 Workspace 的集成发布"
+            style={{ color: ACCENT, fontSize: 10, border: `1px solid ${ACCENT}`, borderRadius: 999, padding: '0 6px', flex: 'none' }}
+          >
+            契约
+          </span>
+        ) : repo.integrationBranch === undefined ? (
           <span title="未设置集成发布分支，直接用本分支发布" style={{ color: TOKEN.muted, fontSize: 10.5, flex: 'none' }}>
             直接发布
           </span>
@@ -1715,7 +1913,17 @@ function RepoRow(props: {
           </span>
         )}
         <span style={{ display: 'flex', gap: 2, flex: 'none', opacity: hover ? 1 : 0.7, transition: 'opacity 120ms' }}>
-          {onConfigure !== undefined && (
+          {onDevBranch !== undefined && repo.kind === 'contract' && repo.branch === '' && (
+            <button
+              type="button"
+              style={ghostButton()}
+              title="契约仓库现在是 detached；建一个短分支来改契约（改完提 PR、合并后打 tag）"
+              onClick={() => onDevBranch()}
+            >
+              建开发分支
+            </button>
+          )}
+          {onConfigure !== undefined && repo.kind !== 'contract' && (
             <button
               type="button"
               style={ghostButton()}
@@ -1725,7 +1933,7 @@ function RepoRow(props: {
               {repo.integrationBranch === undefined ? '设置集成发布分支' : '修改集成发布分支'}
             </button>
           )}
-          {repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
+          {repo.kind !== 'contract' && repo.integrationBranch !== undefined && onRefreshRelease !== undefined && (
             <button type="button" style={ghostButton()} title="fetch 远端集成发布分支并重算状态" onClick={() => onRefreshRelease()}>
               刷新
             </button>
@@ -1861,7 +2069,7 @@ function MenuItem(props: { children: ReactNode; onSelect: () => void }): ReactNo
 
 /** One workspace node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
-  workspace: PanelWorkspace
+  workspace: WorkspaceView
   nameOf?: (id: string) => string
   pulls?: PanelFeaturePulls
   badge?: string
@@ -1883,23 +2091,38 @@ function FeatureCard(props: {
   onLeave?: () => void
   /** Configure a repository's integration/release branch. */
   onConfigureBranch?: (repo: PanelRepo) => void
+  /** Give a detached contract worktree its development branch. */
+  onDevBranch?: (repo: PanelRepo) => void
   onRefreshReference?: (slot: string) => void
   onRefreshRelease?: (repo: PanelRepo) => void
   onOpenHistory?: (workspace: PanelWorkspace, repo: PanelRepo) => void
+  onEnterRepo?: (workspace: PanelWorkspace, repo: PanelRepo) => void
+  /** Create a new Session whose directory is this Workspace. */
+  onNewSession?: () => void
+  /** Migration offer when the bound Session still lives in the project root. */
+  migrate?: { ownerTitle: string, onMigrate: () => void }
   onOpenPull?: (workspace: PanelWorkspace, repo: PanelRepo, pull: PanelPull) => void
   onPullMenu?: (event: { clientX: number, clientY: number }, url: string) => void
   onRemoveReference?: (slot: string) => void
   /** Inline warning shown above the card body (ownership mismatch). */
   warning?: string
+  /** Switch to the Session that owns this Workspace. */
+  openOwner?: { label: string, onOpen: () => void }
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
+  /** Whether the card body is open; the surface owns this so it can persist it. */
+  open: boolean
+  onToggleOpen: () => void
+  /** Ask the Host for this card's detail again after a failed load. */
+  onRetryDetail?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, onLeave, onConfigureBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onDevBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions, open, onToggleOpen, onRetryDetail } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
+  /** Sessions of the DSH project registered for this directory, when it has one. */
+  const projectSessions = workspace.projectSessions ?? []
   const [confirmRelease, setConfirmRelease] = useState(false)
-  const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
   const [assignOpen, setAssignOpen] = useState(false)
@@ -1908,7 +2131,11 @@ function FeatureCard(props: {
   const [assignTakeover, setAssignTakeover] = useState(false)
   const [assignDone, setAssignDone] = useState<string>()
   const [copiedPath, setCopiedPath] = useState(false)
-  const groups = useMemo(() => groupDocs(workspace.docs), [workspace.docs])
+  const indexDocs = useMemo(() => workspace.docs.filter(doc => doc.kind === 'index'), [workspace.docs])
+  const docGroups = useMemo(
+    () => groupDocsByDir(workspace.docs.filter(doc => doc.kind !== 'index')),
+    [workspace.docs],
+  )
   const docCountOf = useCallback((number: number): number => {
     const key = String(number)
     return workspace.docs.filter(doc => doc.pr === key).length
@@ -1942,7 +2169,7 @@ function FeatureCard(props: {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <button
             type="button"
-            onClick={() => setOpen(current => !current)}
+            onClick={() => onToggleOpen()}
             title={workspace.dir}
             style={{
               display: 'flex',
@@ -2008,7 +2235,13 @@ function FeatureCard(props: {
             title={workspace.sessions === undefined || workspace.sessions.length === 0 ? undefined : `绑定：${workspace.sessions.map(sessionName).join('、')}`}
             style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
           >
-            {workspace.repos.length} 仓库 · {workspace.docs.length} 文档 · {ownerLabel}
+            {/* The header is painted from the list, so it never depends on the
+                detail: a collapsed card shows its branch and repository count
+                immediately, and the document count joins once detail arrives. */}
+            {workspace.repoCount} 仓库
+            {workspace.branches.length === 0 ? '' : ` · ${workspace.branches.join('、')}`}
+            {workspace.detailLoaded ? ` · ${workspace.docs.length} 文档` : ''}
+            {' · '}{ownerLabel}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
@@ -2031,6 +2264,26 @@ function FeatureCard(props: {
                 绑定
               </button>
             )}
+            {openOwner !== undefined && (
+              <button
+                type="button"
+                title={openOwner.label}
+                onClick={() => openOwner.onOpen()}
+                style={ghostButton()}
+              >
+                {openOwner.label}
+              </button>
+            )}
+            {migrate !== undefined && (
+              <button
+                type="button"
+                title={`绑定的会话「${migrate.ownerTitle || '未命名会话'}」创建目录仍是项目根；迁移会新建一个以这个 Workspace 为工作目录的会话，并带过去最近 3 轮摘要`}
+                onClick={() => migrate.onMigrate()}
+                style={ghostButton()}
+              >
+                迁移
+              </button>
+            )}
             {activate !== undefined && (
               <button
                 type="button"
@@ -2041,10 +2294,20 @@ function FeatureCard(props: {
                 {activate.label}
               </button>
             )}
-            {onAssignSession !== undefined && workspace.owner === undefined && (
+            {onNewSession !== undefined && workspace.owner === undefined && (
               <button
                 type="button"
-                title="把这个 Workspace 绑定到某个会话"
+                title="在这个 Workspace 里新建会话：工作目录就是它，左侧会归到这个项目下"
+                onClick={() => onNewSession()}
+                style={ghostButton()}
+              >
+                新建会话
+              </button>
+            )}
+            {onAssignSession !== undefined && workspace.owner === undefined && projectSessions.length > 0 && (
+              <button
+                type="button"
+                title="把这个 Workspace 绑定到它 DSH 项目里的某个会话"
                 onClick={() => {
                   if (!assignOpen) onRequestSessions?.()
                   setAssignOpen(current => !current)
@@ -2057,10 +2320,10 @@ function FeatureCard(props: {
                 {assignOpen ? '收起' : '绑定到会话'}
               </button>
             )}
-            {onAssignSession !== undefined && workspace.owner !== undefined && (
+            {onAssignSession !== undefined && workspace.owner !== undefined && projectSessions.length > 0 && (
               <button
                 type="button"
-                title="把这个 Workspace 交给另一个会话（原会话会自动解绑）"
+                title="把这个 Workspace 交给它 DSH 项目里的另一个会话（原会话会自动解绑）"
                 onClick={() => {
                   if (!assignOpen) onRequestSessions?.()
                   setAssignOpen(current => !current)
@@ -2112,6 +2375,9 @@ function FeatureCard(props: {
             )}
           </span>
         </div>
+        {warning !== undefined && (
+          <div style={{ color: TOKEN.danger, fontSize: 10.5, lineHeight: 1.6, paddingLeft: 18 }}>{warning}</div>
+        )}
       </div>
       {assignDone !== undefined && (
         <div style={{ padding: '4px 10px', color: TOKEN.muted, fontSize: 11 }}>{assignDone}</div>
@@ -2122,13 +2388,19 @@ function FeatureCard(props: {
             {workspace.owner === undefined
               ? `选一个会话，把 ${workspace.name} 的工作目录切过去。`
               : `${workspace.name} 当前绑定在「${sessionName(workspace.owner)}」。选另一个会话后，原会话会自动解绑，工作目录回到项目根目录。`}
+            {projectSessions.length > 0
+              ? ` 这个目录已经是 DSH 项目，只能绑它里面的 ${projectSessions.length} 个会话。`
+              : ' 这个目录还不是 DSH 项目，直接「新建会话」最干净。'}
           </div>
           <SearchSelect
             value={assignValue}
-            options={(sessions ?? []).map(row => ({
-              value: row.id,
-              label: row.title !== undefined && row.title !== '' ? row.title : '未命名会话',
-              hint: row.live === false ? '未运行，选中后待生效' : row.cwd,
+            // A Workspace path is a project path. DSH refuses to attach a Session
+            // whose stored header names another directory, so the project's own
+            // Sessions are the only ones that can be bound here.
+            options={projectSessions.map(id => ({
+              value: id,
+              label: sessionName(id),
+              hint: sessions?.find(row => row.id === id)?.live === false ? '未运行，选中后待生效' : id,
             }))}
             placeholder="搜索会话名…"
             searchPlaceholder="搜索会话名…"
@@ -2204,7 +2476,15 @@ function FeatureCard(props: {
       )}
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
-          {workspace.repos.length > 0 && (
+          {!workspace.detailLoaded && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: workspace.detailError === undefined ? TOKEN.muted : TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '2px 0 4px' }}>
+              <span>{workspace.detailError === undefined ? '正在加载仓库与文档…' : `加载失败：${workspace.detailError}`}</span>
+              {workspace.detailError !== undefined && onRetryDetail !== undefined && (
+                <button type="button" style={ghostButton()} onClick={() => onRetryDetail()}>重试</button>
+              )}
+            </div>
+          )}
+          {workspace.detailLoaded && workspace.repos.length > 0 && (
             <>
               {sectionLabel(`仓库 · ${workspace.repos.length}`)}
               {workspace.repos.map((repo, index) => (
@@ -2216,8 +2496,10 @@ function FeatureCard(props: {
                   last={index === workspace.repos.length - 1 && !hasDocs}
                   onRemove={setRemovingSlot}
                   onConfigure={onConfigureBranch === undefined ? undefined : () => onConfigureBranch(repo)}
+                  onDevBranch={onDevBranch === undefined ? undefined : () => onDevBranch(repo)}
                   onRefreshRelease={onRefreshRelease === undefined ? undefined : () => onRefreshRelease(repo)}
                   onOpenHistory={onOpenHistory === undefined ? undefined : () => onOpenHistory(workspace, repo)}
+                  onEnter={onEnterRepo === undefined ? undefined : () => onEnterRepo(workspace, repo)}
                   onOpenPull={onOpenPull === undefined ? undefined : pull => onOpenPull(workspace, repo, pull)}
                   onPullMenu={onPullMenu}
                   docsOf={docCountOf}
@@ -2225,7 +2507,7 @@ function FeatureCard(props: {
               ))}
             </>
           )}
-          {(workspace.references?.length ?? 0) > 0 && (
+          {workspace.detailLoaded && (workspace.references?.length ?? 0) > 0 && (
             <>
               {sectionLabel(`参考仓库 · ${workspace.references?.length ?? 0}（只读）`)}
               <div style={{ display: 'grid', gap: 2 }}>
@@ -2244,7 +2526,7 @@ function FeatureCard(props: {
               </div>
             </>
           )}
-          {(onAdd !== undefined || onAddReference !== undefined) && (
+          {workspace.detailLoaded && (onAdd !== undefined || onAddReference !== undefined) && (
             <div style={{ display: 'flex', gap: 2, padding: '6px 2px 2px', alignItems: 'center' }}>
               {onAdd !== undefined && (
                 <button
@@ -2268,32 +2550,20 @@ function FeatureCard(props: {
               )}
             </div>
           )}
-          {hasDocs && (
+          {workspace.detailLoaded && hasDocs && (
             <>
               {sectionLabel(`文档 · ${workspace.docs.length}`)}
               <div style={treeStyle}>
-                {groups.overview.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
+                {indexDocs.map(doc => (
+                  <DocRow key={doc.path} doc={doc} onOpen={row => onOpen(workspace, row)} />
                 ))}
-                {groups.prs.map(group => (
-                  <div key={`pr-${group.pr}`} style={{ marginTop: 2 }}>
-                    <div style={{ color: TOKEN.muted, fontSize: 11, padding: '2px 6px' }}>PR {group.pr}</div>
-                    {group.docs.map(doc => (
-                      <DocRow
-                        key={doc.path}
-                        doc={doc}
-                        depth={2}
-                        label={doc.author ?? doc.label}
-                        onOpen={row => onOpen(workspace, row)}
-                      />
-                    ))}
-                  </div>
-                ))}
-                {groups.bugs.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
-                ))}
-                {groups.notes.map(doc => (
-                  <DocRow key={doc.path} doc={doc} depth={1} onOpen={row => onOpen(workspace, row)} />
+                {docGroups.map(group => (
+                  <DocDirGroup
+                    key={group.dir}
+                    dir={group.dir}
+                    docs={group.docs}
+                    onOpen={row => onOpen(workspace, row)}
+                  />
                 ))}
               </div>
             </>
@@ -2625,7 +2895,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const { sessionId, initialFeature, onCancel, onCreated } = props
   const adding = initialFeature !== undefined
   const [repos, setRepos] = useState<LocalRepository[]>()
-  const [fetchFirst, setFetchFirst] = useState(false)
+  // Fetching by default keeps the base on the remote trunk; the user can opt out.
+  const [fetchFirst, setFetchFirst] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [extra, setExtra] = useState('')
@@ -2637,6 +2908,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   const [customBranch, setCustomBranch] = useState<Record<string, boolean>>({})
   const [extraCounts, setExtraCounts] = useState<Record<string, number>>({})
   const [integrations, setIntegrations] = useState<Record<string, string>>({})
+  const [contracts, setContracts] = useState<Record<string, boolean>>({})
   const [enter, setEnter] = useState(!adding)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -2655,6 +2927,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   }, [sessionId])
 
   useEffect(() => {
+    // The list itself stays local and instant; fetching happens on 刷新 and on
+    // create, where it actually matters.
     loadRepos(false)
   }, [loadRepos])
 
@@ -2763,9 +3037,10 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           ...(entry.slot === '' ? {} : { slot: entry.slot }),
           source: entry.source,
           ...(entry.base === undefined ? {} : { base: entry.base }),
-          ...(entry.branch === '' ? {} : { branch: entry.branch }),
+          ...(entry.branch === '' || contracts[entry.key] === true ? {} : { branch: entry.branch }),
           ...(releases[entry.key] === true ? { release: true } : {}),
           ...(integrations[entry.key] === undefined || integrations[entry.key] === '' ? {} : { integrationBranch: integrations[entry.key] }),
+          ...(contracts[entry.key] === true ? { kind: 'contract' as const } : {}),
         })),
         enter,
         fetch: fetchFirst,
@@ -2904,7 +3179,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           <span style={{ fontSize: 12, fontWeight: 600, flex: '1 1 auto' }}>1. 选择仓库</span>
           <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted, fontSize: 11, flex: 'none' }}>
             <input type="checkbox" checked={fetchFirst} onChange={event => setFetchFirst(event.target.checked)} />
-            先 fetch
+            先 fetch（默认）
           </label>
           <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(fetchFirst)}>
             {refreshing ? '刷新中…' : '刷新'}
@@ -2944,7 +3219,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                   <span style={{ color: TOKEN.danger, fontSize: 10, flex: 'none' }} title="未提交改动留在主检出，不会被复制">● 未提交</span>
                 )}
                 {repo.behind !== undefined && repo.behind > 0 && (
-                  <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }} title="落后默认主干（勾选「先 fetch」可刷新）">落后 {repo.behind}</span>
+                  <span style={{ color: TOKEN.muted, fontSize: 10, flex: 'none' }} title="落后默认主干（点「刷新」可更新）">落后 {repo.behind}</span>
                 )}
               </label>
             )
@@ -2988,6 +3263,12 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     {index > 0 ? '移除这条' : '取消选择'}
                   </button>
                 </div>
+                {contracts[key] === true && (
+                  <div style={{ color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6, marginBottom: 4 }}>
+                    契约仓库不建开发分支：先 detached 在「起始分支」上，真要改契约时再建 <code style={{ fontFamily: MONO }}>feat/…</code> 提 PR。
+                  </div>
+                )}
+                {contracts[key] !== true && (
                 <FormLabel
                   text="开发分支"
                   hint={branch === '' ? `自动 ${autoBranch}` : (repo.branches ?? []).includes(branch) ? '使用已有本地分支' : '新建分支'}
@@ -3030,7 +3311,8 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     </div>
                   )}
                 </FormLabel>
-                {branch !== '' && branch === repo.currentBranch && (
+                )}
+                {contracts[key] !== true && branch !== '' && branch === repo.currentBranch && (
                   <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', color: TOKEN.muted, fontSize: 10.5, lineHeight: 1.6 }}>
                     <input
                       type="checkbox"
@@ -3058,14 +3340,27 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                     />
                   </FormLabel>
                 )}
-                <FormLabel text="集成发布分支" hint="可选；留空 = 直接用 feat 分支发布">
-                  <SearchSelect
-                    value={integrations[key] ?? ''}
-                    options={integrationOptions(repo)}
-                    placeholder="不使用（直接发布）"
-                    onChange={value => setIntegrations(current => ({ ...current, [key]: value }))}
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: TOKEN.muted, marginTop: 6 }}
+                  title="契约仓库：本 Workspace 里照常改，但走自己的 feat 分支 → PR → 合并 → 打 tag，不参与这里的集成发布"
+                >
+                  <input
+                    type="checkbox"
+                    checked={contracts[key] === true}
+                    onChange={event => setContracts(current => ({ ...current, [key]: event.target.checked }))}
                   />
-                </FormLabel>
+                  契约仓库
+                </label>
+                {contracts[key] !== true && (
+                  <FormLabel text="集成发布分支" hint="可选；留空 = 直接用 feat 分支发布">
+                    <SearchSelect
+                      value={integrations[key] ?? ''}
+                      options={integrationOptions(repo)}
+                      placeholder="不使用（直接发布）"
+                      onChange={value => setIntegrations(current => ({ ...current, [key]: value }))}
+                    />
+                  </FormLabel>
+                )}
                 {index === count - 1 && (
                   <button
                     type="button"
@@ -3165,7 +3460,8 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
   const { sessionId, workspace, onCancel, onCreated } = props
   const [repos, setRepos] = useState<LocalRepository[]>()
   const [refreshing, setRefreshing] = useState(false)
-  const [fetchFirst, setFetchFirst] = useState(false)
+  // Fetching by default keeps the base on the remote trunk; the user can opt out.
+  const [fetchFirst, setFetchFirst] = useState(true)
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [branches, setBranches] = useState<Record<string, string>>({})
   const [urls, setUrls] = useState('')
@@ -3186,6 +3482,8 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
   }, [sessionId])
 
   useEffect(() => {
+    // The list itself stays local and instant; fetching happens on 刷新 and on
+    // create, where it actually matters.
     loadRepos(false)
   }, [loadRepos])
 
@@ -3248,7 +3546,7 @@ function ReferencePanel(props: { sessionId?: string; workspace: string; onCancel
           <span style={{ fontSize: 12, fontWeight: 600, flex: '1 1 auto' }}>1. 选择仓库</span>
           <label style={{ display: 'flex', gap: 4, alignItems: 'center', color: TOKEN.muted, fontSize: 11, flex: 'none' }}>
             <input type="checkbox" checked={fetchFirst} onChange={event => setFetchFirst(event.target.checked)} />
-            先 fetch
+            先 fetch（默认）
           </label>
           <button type="button" style={ghostButton()} disabled={refreshing} onClick={() => loadRepos(fetchFirst)}>
             {refreshing ? '刷新中…' : '刷新'}
@@ -3365,52 +3663,110 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [pulls, setPulls] = useState<PanelPulls | undefined>(cachedPulls?.value)
   const [loading, setLoading] = useState(cachedSnapshot === undefined)
   const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
+  const [legacyBindings, setLegacyBindings] = useState<LegacyBinding[]>([])
+  // The stray-worktree walk is an explicit action with a 24-hour cache, so its
+  // result is state of its own rather than a field of the list response.
+  const [legacyScan, setLegacyScan] = useState<PanelLegacyScan>()
+  const [legacyScanning, setLegacyScanning] = useState(false)
+  const legacyScanningRef = useRef(false)
+  const [superseded, setSuperseded] = useState<SupersededSession[]>([])
+  const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string, ownerLive: boolean }>()
+  const [migrated, setMigrated] = useState<{ previous: string, previousTitle: string }>()
   const [view, setView] = useState<{ workspace: string; doc: PanelDocument }>()
   const [creating, setCreating] = useState(false)
   const [creatingFeature, setCreatingFeature] = useState<string>()
   const [referenceAdding, setReferenceAdding] = useState<PanelWorkspace>()
   const [bindings, setBindings] = useState<BindingsSnapshot | undefined>(cachedBindings?.value)
   const [picking, setPicking] = useState(false)
-  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' }>()
+  const [claiming, setClaiming] = useState<{ path: string, workspace: string, sessions: OccupiedSession[], mode: 'bind' | 'switch' | 'newsession' }>()
   const [liveSessions, setLiveSessions] = useState<LiveSession[]>([])
   const [pullMenu, setPullMenu] = useState<{ x: number, y: number, url: string }>()
-  const [branchEdit, setBranchEdit] = useState<{ workspace: PanelWorkspace, repo: PanelRepo }>()
+  const [branchEdit, setBranchEdit] = useState<{ workspace: PanelWorkspace, repo: PanelRepo, mode: 'integration' | 'dev' }>()
   const [branchChoices, setBranchChoices] = useState<BranchChoices>()
   const [branchValue, setBranchValue] = useState('')
   const [branchError, setBranchError] = useState<string>()
+  // The list carries card headers; a detail request fills in the open card.
+  const [details, setDetails] = useState<Record<string, PanelWorkspace>>({})
+  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({})
+  // Cards default to collapsed; the bound Workspace is the one exception, and the
+  // user's own choice is remembered in local storage.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  const expansionSeeded = useRef(false)
   const boundName = snapshot?.boundWorkspace ?? ''
   // Usage and ownership change in other Sessions; the lightweight /sessions
   // poll supplies fresher values than the Git scan, so overlay them here.
-  const ownerOf = useCallback((dir: string): string | undefined => {
-    return liveSessions.find(row => row.workspaces?.includes(dir))?.id
-  }, [liveSessions])
-  const sessionsInside = useCallback((dir: string): string[] => {
-    return liveSessions
-      .filter(row => row.cwd === dir || row.cwd.startsWith(`${dir}/`))
-      .map(row => row.id)
-  }, [liveSessions])
-  const workspaces = (snapshot?.workspaces ?? []).map(workspace => {
-    const owner = ownerOf(workspace.dir) ?? workspace.owner
-    const sessions = sessionsInside(workspace.dir)
-    const repos = workspace.repos.map(repo => {
-      const inside = sessionsInside(repo.path)
+  //
+  // The overlay is a table computed once per sessions batch, not a full scan per
+  // card and per repository row on every render: a project with dozens of
+  // Workspaces and Sessions would otherwise multiply the two on each paint.
+  const ownership = useMemo(() => {
+    const sessionsByDir = new Map<string, string[]>()
+    const ownersByDir = new Map<string, string>()
+    const root = snapshot?.root ?? ''
+    const add = (dir: string, id: string): void => {
+      const ids = sessionsByDir.get(dir)
+      if (ids === undefined) sessionsByDir.set(dir, [id])
+      else if (!ids.includes(id)) ids.push(id)
+    }
+    for (const row of liveSessions) {
+      const id = row.id
+      if (typeof id !== 'string' || id === '') continue
+      // A Session parked in a worktree is also inside its Workspace, so every
+      // ancestor of its cwd up to the project root maps to it.
+      let current = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/u, '') : ''
+      while (current !== '' && (root === '' || current === root || current.startsWith(`${root}/`))) {
+        add(current, id)
+        if (current === root) break
+        const slash = current.lastIndexOf('/')
+        if (slash <= 0) break
+        current = current.slice(0, slash)
+      }
+      for (const dir of row.workspaces ?? []) {
+        if (!ownersByDir.has(dir)) ownersByDir.set(dir, id)
+      }
+    }
+    return {
+      sessionsIn: (dir: string): string[] => sessionsByDir.get(dir) ?? [],
+      ownerOf: (dir: string): string | undefined => ownersByDir.get(dir),
+    }
+  }, [liveSessions, snapshot?.root])
+  const workspaces: WorkspaceView[] = (snapshot?.workspaces ?? []).map(summary => {
+    const detail = details[summary.name]
+    const owner = ownership.ownerOf(summary.dir) ?? detail?.owner ?? summary.owner
+    const sessions = ownership.sessionsIn(summary.dir)
+    const repos = (detail?.repos ?? []).map(repo => {
+      const inside = ownership.sessionsIn(repo.path)
       return inside.length === 0 ? repo : { ...repo, sessions: inside }
     })
+    const projectSessions = detail?.projectSessions ?? summary.projectSessions
     return {
-      ...workspace,
+      name: summary.name,
+      dir: summary.dir,
+      // Until the detail arrives these are empty; the header uses the summary so
+      // a collapsed card never claims "0 仓库".
       repos,
+      docs: detail?.docs ?? [],
+      ...(detail?.references === undefined ? {} : { references: detail.references }),
+      repoCount: summary.repoCount,
+      branches: summary.branches,
+      detailLoaded: detail !== undefined,
+      ...(detailErrors[summary.name] === undefined ? {} : { detailError: detailErrors[summary.name] }),
       ...(owner === undefined ? {} : { owner }),
       ...(sessions.length === 0 ? {} : { sessions }),
+      ...(projectSessions === undefined ? {} : { projectSessions }),
     }
   })
-  const legacy = snapshot?.legacy ?? []
+  const legacy = legacyScan?.legacy ?? []
   const bound = workspaces.find(workspace => workspace.name === boundName)
   const others = workspaces.filter(workspace => workspace.name !== boundName)
   /** Human label of a Session: its title, never the raw id. */
   const sessionName = useCallback((id: string): string => {
-    return liveSessions.find(row => row.id === id)?.title
-      ?? snapshot?.sessionTitles?.[id]
-      ?? '未命名会话'
+    const titled = liveSessions.find(row => row.id === id)?.title ?? snapshot?.sessionTitles?.[id]
+    if (titled !== undefined && titled.trim() !== '') return titled
+    // A Session the ledger knows but cannot name is still identifiable, and a bare
+    // 「未命名会话」 cannot be found in the sidebar.
+    return id === '' ? '未命名会话' : shortSession(id)
   }, [liveSessions, snapshot?.sessionTitles])
 
   const snapshotRef = useRef<PanelSnapshot | undefined>(cachedSnapshot?.value)
@@ -3424,7 +3780,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     if (loadingRef.current && !refresh) return
     const cached = snapshotCache.get(cacheKey)
     // A tab switch within the freshness window reuses the last snapshot.
-    if (!refresh && cached !== undefined && Date.now() - cached.at < 5_000) {
+    if (!refresh && cached !== undefined && Date.now() - cached.at < SNAPSHOT_TTL_MS) {
       snapshotRef.current = cached.value
       setSnapshot(cached.value)
       setLoading(false)
@@ -3432,11 +3788,18 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
     loadingRef.current = true
     try {
-      const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
+      const next = await fetchFeatures(sessionId, refresh)
+      // A list that actually came back may describe a different project; the open
+      // cards reload their detail once the new headers are on screen.
+      const sameSnapshot = snapshotRef.current === next
       snapshotRef.current = next
       lastLoadAt.current = Date.now()
       snapshotCache.set(cacheKey, { at: Date.now(), value: next })
       setSnapshot(next)
+      if (!sameSnapshot) {
+        setDetails({})
+        setDetailErrors({})
+      }
       setError(undefined)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -3482,13 +3845,143 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [cacheKey, sessionId, mode])
 
+  const loadLegacy = useCallback(async (): Promise<void> => {
+    try {
+      // Self-heal projects this plugin created without an attachable Session.
+      void cleanupProjects(sessionId).catch(() => undefined)
+      const report = await fetchLegacyBindings(sessionId)
+      // A running Session gets no migration offer: its history is mid-turn.
+      setLegacyBindings(report.bindings.filter(row => row.needsMigration && !row.running))
+      setSuperseded(report.superseded)
+    } catch {
+      setLegacyBindings([])
+      setSuperseded([])
+    }
+  }, [sessionId])
+
+  /**
+   * Run the explicit legacy-worktree scan.
+   *
+   * The Host answers from its 24-hour cache when it can, so pressing the button
+   * again inside that window is free. It is never called while opening the tab.
+   */
+  const scanLegacy = useCallback(async (): Promise<void> => {
+    if (legacyScanningRef.current) return
+    legacyScanningRef.current = true
+    setLegacyScanning(true)
+    try {
+      setLegacyScan(await fetchLegacyWorktrees(sessionId))
+      setError(undefined)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      legacyScanningRef.current = false
+      setLegacyScanning(false)
+    }
+  }, [sessionId])
+
   useEffect(() => {
     setView(undefined)
-    void load(false)
-    void loadPulls(false)
-    void loadBindings()
-    void loadSessions()
-  }, [load, loadPulls, loadBindings, loadSessions])
+    // The Session tab cannot scope its list without the Session id; asking
+    // before it arrives would scan the whole project and then throw the answer
+    // away when the id lands.
+    if (mode === 'session' && sessionId === undefined) return
+    // The list is the only request on the first-paint path: cards appear while
+    // the PR column, ownership lists, and the self-heal are still queued behind
+    // it, so opening the panel never waits for them.
+    void (async () => {
+      await load(false)
+      // The card details the user can already see come next; the ownership
+      // lists and the legacy migration scan only label them, so they wait for
+      // the details instead of competing with them for Git.
+      for (const name of expandedRef.current) void loadDetailRef.current(name)
+      void loadSessions()
+      void loadBindings()
+      void loadPulls(false)
+      // Last: the legacy migration rows label a banner that is not on the first
+      // paint, and they are the most expensive read of the batch.
+      void loadLegacy()
+    })()
+  }, [load, loadPulls, loadBindings, loadSessions, loadLegacy, mode, sessionId])
+
+  // The first list decides what starts open. Both tabs restore the user's own
+  // expansion; the bound Workspace is only what a first visit defaults to.
+  useEffect(() => {
+    if (snapshot === undefined || expansionSeeded.current) return
+    expansionSeeded.current = true
+    const remembered = readExpandedNames(mode)
+    if (remembered !== undefined) {
+      setExpanded(new Set(remembered))
+      return
+    }
+    // Only the Session tab opens a card on a first visit: it opens the
+    // Workspace the Session is bound to. The management tab is a browsing
+    // surface, so it starts fully collapsed.
+    const fallback = mode === 'session' && snapshot.boundWorkspace !== '' ? [snapshot.boundWorkspace] : []
+    setExpanded(new Set(fallback))
+  }, [snapshot, mode])
+
+  const toggleWorkspace = useCallback((name: string): void => {
+    setExpanded(current => {
+      const next = new Set(current)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      writeExpandedNames(mode, next)
+      return next
+    })
+  }, [mode])
+
+  const detailLoading = useRef(new Set<string>())
+  const loadDetail = useCallback(async (name: string): Promise<void> => {
+    if (detailLoading.current.has(name)) return
+    detailLoading.current.add(name)
+    try {
+      const detail = await fetchWorkspaceDetail(sessionId, name)
+      // A route that answers with the list shape must not leave the card pending.
+      if (detail.workspace === undefined) throw new Error('详情响应缺少 workspace')
+      setDetails(current => ({ ...current, [name]: detail.workspace }))
+      setDetailErrors(current => {
+        if (current[name] === undefined) return current
+        const next = { ...current }
+        delete next[name]
+        return next
+      })
+    } catch (reason) {
+      // An open card that cannot load must say so: a placeholder that never
+      // resolves reads as a hang.
+      setDetailErrors(current => ({ ...current, [name]: reason instanceof Error ? reason.message : String(reason) }))
+    } finally {
+      detailLoading.current.delete(name)
+    }
+  }, [sessionId])
+
+  // Only an open card costs a detail request; collapsed ones cost nothing.
+  useEffect(() => {
+    for (const name of expanded) {
+      if (details[name] !== undefined || detailErrors[name] !== undefined) continue
+      void loadDetail(name)
+    }
+  }, [expanded, details, detailErrors, loadDetail])
+
+  // The visibility listener must not re-subscribe the event stream every time a
+  // card is toggled, so it reads the latest expansion through a ref.
+  const expandedRef = useRef(expanded)
+  useEffect(() => {
+    expandedRef.current = expanded
+  }, [expanded])
+  const loadDetailRef = useRef(loadDetail)
+  loadDetailRef.current = loadDetail
+
+  const retryDetail = useCallback((name: string): void => {
+    // Clearing the recorded failure is what lets the effect above ask again;
+    // keeping it would make the retry a no-op that looks like a hang.
+    setDetailErrors(current => {
+      if (current[name] === undefined) return current
+      const next = { ...current }
+      delete next[name]
+      return next
+    })
+  }, [])
 
   // Ownership changes in another Session: keep the usage hints reasonably fresh
   // while the tab is visible, and refresh immediately when it becomes visible.
@@ -3498,35 +3991,54 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     // dropped stream.
     const source = typeof EventSource === 'undefined' ? undefined : new EventSource(eventsUrl(sessionId))
     let opened = false
+    // A busy Agent emits a change per write. One refresh per quiet moment is
+    // enough: the panel only needs to end up agreeing with the Host, and a
+    // refresh per message repaints the whole surface while the user is reading.
+    let pending: ReturnType<typeof setTimeout> | undefined
     if (source !== undefined) {
       source.onmessage = () => {
-        void loadSessions()
-        void load(false, true)
+        if (pending !== undefined) return
+        pending = setTimeout(() => {
+          pending = undefined
+          // Something really changed, so the shared read cache must not answer
+          // with the batch the other tab loaded a moment ago.
+          invalidateSharedReads()
+          void loadSessions()
+          void load(false, true)
+        }, 250)
       }
       // A reconnect may have missed events; refresh once when the stream is back.
       source.onopen = () => {
         if (opened) {
+          invalidateSharedReads()
           void loadSessions()
           void load(false, true)
         }
         opened = true
       }
     }
-    // Visibility is not a polling trigger: only the cheap ownership list is
-    // re-read, so a dropped stream cannot leave stale owners behind.
+    // Visibility is not a polling trigger: when the tab comes back, the cheap
+    // ownership list and the list itself are refreshed (each serves a 30-second
+    // window, so this is free when nothing is stale), and every open card
+    // catches up too. Nothing runs on a timer.
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
-      void loadSessions()
+      void (async () => {
+        await load(false, true)
+        for (const name of expandedRef.current) void loadDetailRef.current(name)
+        void loadSessions()
+      })()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
+      if (pending !== undefined) clearTimeout(pending)
       source?.close()
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [load, loadSessions, sessionId])
 
-  const openBranchEdit = useCallback(async (workspace: PanelWorkspace, repo: PanelRepo): Promise<void> => {
-    setBranchEdit({ workspace, repo })
+  const openBranchEdit = useCallback(async (workspace: PanelWorkspace, repo: PanelRepo, mode: 'integration' | 'dev' = 'integration'): Promise<void> => {
+    setBranchEdit({ workspace, repo, mode })
     setBranchValue(repo.integrationBranch ?? '')
     setBranchError(undefined)
     setBranchChoices(undefined)
@@ -3665,6 +4177,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     setError(undefined)
     try {
       await leaveWorkspace(sessionId)
+      flash('已取消激活：工作目录回到项目根，Workspace 归属保留')
       await load(true)
       await loadSessions()
       await loadBindings()
@@ -3685,10 +4198,34 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId, load, loadSessions, loadBindings])
 
+  /** Show a transient confirmation banner. */
+  const flash = useCallback((text: string): void => {
+    setNotice(text)
+    window.setTimeout(() => setNotice(current => (current === text ? undefined : current)), 4000)
+  }, [])
+
+  /** Create or switch the short-lived branch of a detached contract worktree. */
+  const saveDevBranch = useCallback(async (): Promise<void> => {
+    if (branchEdit === undefined) return
+    const slot = branchEdit.repo.name
+    const branch = branchValue.trim()
+    if (branch === '') return
+    setBranchError(undefined)
+    try {
+      await switchDevBranch(branchEdit.workspace.name, slot, branch, sessionId)
+      setBranchEdit(undefined)
+      await load(true)
+      flash(`${slot} 已切到分支 ${branch}`)
+    } catch (reason) {
+      setBranchError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [branchEdit, branchValue, sessionId, load, flash])
+
   const doBind = useCallback(async (path: string, takeover: boolean): Promise<void> => {
     setError(undefined)
     try {
-      await bindWorkspace(sessionId, path, takeover ? { takeover: true } : {})
+      const result = await bindWorkspace(sessionId, path, takeover ? { takeover: true } : {})
+      flash(`工作目录已切到 ${result.cwd}（下一轮上下文生效）`)
       setCreating(false)
       setPicking(false)
       setClaiming(undefined)
@@ -3708,11 +4245,52 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         setClaiming({ path, workspace, sessions: occupancy.sessions, mode: 'bind' })
         return
       }
+      // The Workspace the user just activated is the one they are about to work
+      // in, so open its card; its header is already on screen from the list.
+      setExpanded(current => {
+        if (current.has(workspace)) return current
+        const next = new Set(current).add(workspace)
+        writeExpandedNames(mode, next)
+        return next
+      })
       await doBind(path, false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [sessionId, doBind])
+  }, [sessionId, doBind, mode])
+
+  const newSession = useCallback(async (workspace: PanelWorkspace, takeover = false): Promise<void> => {
+    setError(undefined)
+    try {
+      if (!takeover) {
+        // Binding is exclusive: confirm before replacing another Session's ownership.
+        const occupancy = await fetchOccupancy(sessionId, workspace.dir)
+        if (occupancy.sessions.length > 0) {
+          setClaiming({ path: workspace.dir, workspace: workspace.name, sessions: occupancy.sessions, mode: 'newsession' })
+          return
+        }
+      }
+      const result = await createSessionInWorkspace(workspace.name, sessionId, takeover ? { takeover: true } : {})
+      setClaiming(undefined)
+      await loadSessions(true)
+      await load(true)
+      await loadBindings()
+      const released = result.released.length === 0 ? '' : `（原会话 ${result.released.length} 个已解绑并回到项目根）`
+      const via = result.via === 'controller' ? '，走 DSH 原生创建' : ''
+      // DSH keeps a conversation-less Session out of the sidebar tree until its
+      // first prompt, so staying here would look like the Session never existed.
+      const switched = openSession(ctx, result.sessionId)
+      flash(switched
+        ? `已切到新会话（工作目录 ${result.cwd}${via}）${released}：发第一条消息后它会出现在左侧会话树里`
+        : `已创建会话（工作目录 ${result.cwd}${via}）${released}：发第一条消息后它才会出现在左侧会话树里`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }, [sessionId, flash, loadSessions, load, loadBindings])
+
+  const enterRepo = useCallback((workspace: PanelWorkspace, repo: PanelRepo): void => {
+    void bind(repo.path, workspace.name)
+  }, [bind])
 
   const addWorktree = useCallback((workspace: PanelWorkspace): void => {
     setCreatingFeature(workspace.name)
@@ -3848,6 +4426,60 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     )
   }
 
+  if (migrating !== undefined) {
+    return (
+      <div style={PANEL}>
+        <div style={HEADER}>
+          <strong style={{ flex: '1 1 auto' }}>迁移到新会话 · {migrating.workspace}</strong>
+          <button type="button" style={buttonStyle()} onClick={() => setMigrating(undefined)}>取消</button>
+        </div>
+        <div style={CONTENT}>
+          <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
+            {migrating.ownerLive
+              ? <>当前绑定在「{migrating.ownerTitle || '未命名会话'}」的会话创建工作目录还是项目根。
+                迁移会新建一个以这个 Workspace 为工作目录的会话，并把**最近 3 轮对话摘要**作为第一条消息带过去；
+                原会话不会被删除，你确认新会话没问题后再归档它。</>
+              : <>绑定的「{migrating.ownerTitle || '未命名会话'}」当前没在运行，读不到它的历史。
+                确认后会在这个 Workspace 里新建一个会话并接管绑定，历史不复制。</>}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              style={primaryButton()}
+              onClick={() => {
+                const current = migrating
+                setMigrating(undefined)
+                void (async () => {
+                  setError(undefined)
+                  try {
+                    const result = await migrateSession(current.workspace, sessionId, 3)
+                    setMigrated({ previous: result.previous, previousTitle: current.ownerTitle })
+                    await load(true)
+                    await loadSessions()
+                    await loadBindings()
+                    await loadLegacy()
+                    // The replacement is a Session of its own, so staying here would
+                    // leave the user hunting for it in the sidebar.
+                    const switched = openSession(ctx, result.sessionId)
+                    const via = result.via === 'controller' ? '，走 DSH 原生创建' : ''
+                    flash(switched
+                      ? `已迁移并切到新会话：工作目录 ${result.cwd}${via}，带过去 ${result.turns} 轮摘要`
+                      : `已迁移：新会话工作目录 ${result.cwd}（带过去 ${result.turns} 轮摘要${via}），在左侧「${current.workspace}」分组打开它`)
+                  } catch (reason) {
+                    setError(reason instanceof Error ? reason.message : String(reason))
+                  }
+                })()
+              }}
+            >
+              {migrating.ownerLive ? '开始迁移' : '新建并接管'}
+            </button>
+            <button type="button" style={buttonStyle()} onClick={() => setMigrating(undefined)}>取消</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (claiming !== undefined) {
     return (
       <div style={PANEL}>
@@ -3861,7 +4493,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           </div>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.8, marginBottom: 10 }}>
             一个 Workspace 同一时刻只属于一个会话。继续会先解绑原会话（工作目录回到项目根目录），
-            再把本会话绑定过来；原会话记住的 Workspace 列表不会丢。
+            {claiming.mode === 'newsession' ? '再把新会话建在这个 Workspace 里' : '再把本会话绑定过来'}；原会话记住的 Workspace 列表不会丢。
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
@@ -3869,10 +4501,15 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
               style={primaryButton()}
               onClick={() => {
                 if (claiming.mode === 'switch') void doSwitch(claiming.path, true)
-                else void doBind(claiming.path, true)
+                else if (claiming.mode === 'newsession') {
+                  const target = workspaces.find(row => row.name === claiming.workspace)
+                  if (target !== undefined) void newSession(target, true)
+                } else void doBind(claiming.path, true)
               }}
             >
-              {claiming.mode === 'switch' ? '解绑原会话并切换过去' : '解绑它们并绑定到本会话'}
+              {claiming.mode === 'switch'
+                ? '解绑原会话并切换过去'
+                : claiming.mode === 'newsession' ? '解绑原会话并新建会话' : '解绑它们并绑定到本会话'}
             </button>
             <button type="button" style={buttonStyle()} onClick={() => setClaiming(undefined)}>取消</button>
           </div>
@@ -3969,16 +4606,19 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       ...(branchChoices?.remote ?? []).map(name => ({ value: name, label: name, hint: '远端' })),
       ...(branchChoices?.local ?? []).map(name => ({ value: name, label: name, hint: '本地' })),
     ]
+    const devMode = branchEdit.mode === 'dev'
     return (
       <div style={PANEL}>
         <div style={HEADER}>
-          <strong style={{ flex: '1 1 auto' }}>集成发布分支 · {branchEdit.repo.name}</strong>
+          <strong style={{ flex: '1 1 auto' }}>{devMode ? '开发分支' : '集成发布分支'} · {branchEdit.repo.name}</strong>
           <button type="button" style={buttonStyle()} onClick={() => setBranchEdit(undefined)}>取消</button>
         </div>
         <div style={CONTENT}>
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
-            团队共用的集成发布分支（例如 dev）。留空 = 直接用本 Workspace 的 feat 分支发布，不提示合并。
-            插件只读取 <code style={{ fontFamily: MONO }}>origin/&lt;分支&gt;</code> 判断状态，不创建、不合并、不推送。
+            {devMode
+              ? <>契约仓库创建时是 detached 的。要改契约时在这里建一个短生命周期的分支（默认 <code style={{ fontFamily: MONO }}>feat/&lt;Workspace 名&gt;</code>），改完提 PR、合并后打 tag。</>
+              : <>团队共用的集成发布分支（例如 dev）。留空 = 直接用本 Workspace 的 feat 分支发布，不提示合并。
+                插件只读取 <code style={{ fontFamily: MONO }}>origin/&lt;分支&gt;</code> 判断状态，不创建、不合并、不推送。</>}
           </div>
           {branchError !== undefined && <div style={{ color: TOKEN.danger, fontSize: 11, marginBottom: 6 }}>{branchError}</div>}
           <SearchSelect
@@ -3995,9 +4635,22 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
             onChange={event => setBranchValue(event.target.value)}
           />
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('set')}>保存</button>
-            <button type="button" style={buttonStyle()} onClick={() => void saveBranchEdit('clear')}>清除（直接发布）</button>
-            <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('apply-all')}>应用到全部开发仓库</button>
+            {devMode ? (
+              <button
+                type="button"
+                style={buttonStyle()}
+                disabled={branchValue.trim() === ''}
+                onClick={() => void saveDevBranch()}
+              >
+                创建 / 切换到这个分支
+              </button>
+            ) : (
+              <>
+                <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('set')}>保存</button>
+                <button type="button" style={buttonStyle()} onClick={() => void saveBranchEdit('clear')}>清除（直接发布）</button>
+                <button type="button" style={buttonStyle()} disabled={branchValue.trim() === ''} onClick={() => void saveBranchEdit('apply-all')}>应用到全部开发仓库</button>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -4068,6 +4721,106 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           {error}
         </div>
       )}
+      {superseded.filter(row => row.sessionId === sessionId).map(row => (
+        <div key={row.sessionId} style={{
+          margin: '8px 12px 0',
+          padding: '6px 8px',
+          border: `1px solid ${ACCENT}`,
+          background: 'rgba(47,85,232,0.08)',
+          borderRadius: 6,
+          color: TOKEN.text,
+          fontSize: 11.5,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}>
+          <span style={{ flex: '1 1 180px', lineHeight: 1.6 }}>
+            本会话已迁移到「{row.targetTitle || shortSession(row.supersededBy)}」{row.workspace === undefined || row.workspace === '' ? '' : `（${row.workspace}）`}；
+            确认那边没问题后可以归档本会话（可在会话列表恢复）。
+          </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            title="切到迁移后的会话"
+            onClick={() => {
+              if (!openSession(ctx, row.supersededBy)) flash('当前 Host 不提供会话切换，请在左侧列表打开那个会话')
+            }}
+          >
+            打开新会话
+          </button>
+          <button
+            type="button"
+            style={ghostButton()}
+            onClick={() => {
+              void (async () => {
+                try {
+                  await archiveSession(row.sessionId)
+                  flash('本会话已归档：可在会话列表的归档里恢复')
+                  await loadLegacy()
+                  await loadSessions()
+                } catch (reason) {
+                  setError(reason instanceof Error ? reason.message : String(reason))
+                }
+              })()
+            }}
+          >
+            归档本会话
+          </button>
+        </div>
+      ))}
+      {migrated !== undefined && (
+        <div style={{
+          margin: '8px 12px 0',
+          padding: '6px 8px',
+          border: `1px solid ${ACCENT}`,
+          background: 'rgba(47,85,232,0.08)',
+          borderRadius: 6,
+          color: TOKEN.text,
+          fontSize: 11.5,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          flexWrap: 'wrap',
+        }}>
+          <span style={{ flex: '1 1 180px', lineHeight: 1.6 }}>
+            已迁移出「{migrated.previousTitle || '未命名会话'}」；确认新会话没问题后可以归档旧会话（可在会话列表恢复）。
+          </span>
+          <button
+            type="button"
+            style={ghostButton()}
+            onClick={() => {
+              const previous = migrated.previous
+              setMigrated(undefined)
+              void (async () => {
+                try {
+                  await archiveSession(previous)
+                  flash('旧会话已归档：可在会话列表的归档里恢复')
+                  await loadSessions()
+                } catch (reason) {
+                  setError(reason instanceof Error ? reason.message : String(reason))
+                }
+              })()
+            }}
+          >
+            归档旧会话
+          </button>
+          <button type="button" style={ghostButton()} onClick={() => setMigrated(undefined)}>稍后</button>
+        </div>
+      )}
+      {notice !== undefined && (
+        <div style={{
+          margin: '8px 12px 0',
+          padding: '6px 8px',
+          border: `1px solid ${ACCENT}`,
+          background: 'rgba(47,85,232,0.08)',
+          borderRadius: 6,
+          color: TOKEN.text,
+          fontSize: 11.5,
+        }}>
+          {notice}
+        </div>
+      )}
       <div style={CONTENT}>
         {snapshot === undefined && loading && (
           <div style={{ color: TOKEN.muted, fontSize: 12 }}>正在扫描项目…</div>
@@ -4110,9 +4863,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 nameOf={sessionName}
                 selfSessionId={sessionId}
                 pulls={pullsOf(workspace)}
+                open={expanded.has(workspace.name)}
+                onToggleOpen={() => toggleWorkspace(workspace.name)}
+                onRetryDetail={() => retryDetail(workspace.name)}
                 badge={isActive ? (occupied ? '被占用' : '当前') : '本会话'}
                 warning={occupied
                   ? `当前目录在这个 Workspace 里，但它归属「${sessionName(workspace.owner ?? '')}」；点「接管到本会话」或先把目录移出去。`
+                  : undefined}
+                openOwner={occupied && workspace.owner !== undefined
+                  ? { label: '打开归属会话', onOpen: () => {
+                    if (!openSession(ctx, workspace.owner ?? '')) flash('当前 Host 不提供会话切换，请在左侧列表打开那个会话')
+                  } }
                   : undefined}
                 activate={isActive
                   ? (occupied ? { label: '接管到本会话', onActivate: () => void bind(workspace.dir, workspace.name) } : undefined)
@@ -4121,10 +4882,18 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 onAdd={() => addWorktree(workspace)}
                 onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
+                onDevBranch={repo => void openBranchEdit(workspace, repo, 'dev')}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenHistory={openHistory}
+                onEnterRepo={enterRepo}
+                onNewSession={() => void newSession(workspace)}
+                migrate={(() => {
+                  const row = legacyBindings.find(candidate => candidate.workspace === workspace.name)
+                  if (row === undefined) return undefined
+                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle, ownerLive: row.ownerLive !== false }) }
+                })()}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                 onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
@@ -4159,15 +4928,26 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   nameOf={sessionName}
                   selfSessionId={sessionId}
                   pulls={pullsOf(workspace)}
+                  open={expanded.has(workspace.name)}
+                  onToggleOpen={() => toggleWorkspace(workspace.name)}
+                  onRetryDetail={() => retryDetail(workspace.name)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => openDocNative(row, doc)}
                   onAdd={() => addWorktree(workspace)}
                 onAddReference={() => setReferenceAdding(workspace)}
                 onConfigureBranch={repo => void openBranchEdit(workspace, repo)}
+                onDevBranch={repo => void openBranchEdit(workspace, repo, 'dev')}
                 onRefreshReference={slot => void refreshReference(workspace, slot)}
                 onRemoveReference={slot => void removeReference(workspace, slot)}
                 onRefreshRelease={repo => void refreshRelease(workspace, repo)}
                 onOpenHistory={openHistory}
+                onEnterRepo={enterRepo}
+                onNewSession={() => void newSession(workspace)}
+                migrate={(() => {
+                  const row = legacyBindings.find(candidate => candidate.workspace === workspace.name)
+                  if (row === undefined) return undefined
+                  return { ownerTitle: row.ownerTitle, onMigrate: () => setMigrating({ workspace: row.workspace, owner: row.owner, ownerTitle: row.ownerTitle, ownerLive: row.ownerLive !== false }) }
+                })()}
                 onOpenPull={openPr}
                 onPullMenu={(event, url) => setPullMenu({ x: event.clientX, y: event.clientY, url })}
                   onDelete={(mode, slot) => void removeWorktrees(workspace, mode, slot)}
@@ -4196,6 +4976,28 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
             {pulls.notes.join('；')}
           </div>
+        )}
+
+        {!session && (
+          <section style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 9, padding: '8px 10px', marginTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" style={ghostButton()} disabled={legacyScanning} onClick={() => void scanLegacy()}>
+                {legacyScanning ? '扫描中…' : '扫描遗留工作树'}
+              </button>
+              <span style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>
+                {legacyScan === undefined
+                  ? '按需扫描项目根目录，结果缓存 24 小时'
+                  : legacyScan.cached
+                    ? `缓存结果 · ${clockTime(legacyScan.scannedAt)} 扫描`
+                    : `扫描于 ${clockTime(legacyScan.scannedAt)}`}
+              </span>
+            </div>
+            {legacyScan !== undefined && legacy.length === 0 && (
+              <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginTop: 4 }}>
+                项目根目录没有遗留工作树。
+              </div>
+            )}
+          </section>
         )}
 
         {!session && legacy.length > 0 && (

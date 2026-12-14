@@ -6,7 +6,7 @@
  */
 
 /** Document kinds the panel groups by. */
-export type PanelDocKind = 'prd' | 'design' | 'review' | 'qa' | 'bug' | 'note'
+export type PanelDocKind = 'index' | 'prd' | 'design' | 'review' | 'qa' | 'bug' | 'note'
 
 /** One document inside a workspace's docs directory. */
 export interface PanelDoc {
@@ -34,6 +34,11 @@ export interface PanelRepo {
   sessions?: string[]
   /** Configured integration/release branch, when any. */
   integrationBranch?: string
+  /**
+   * `contract` for a contract repository: its changes leave through their own
+   * short-lived branch and tag instead of this Workspace's release flow.
+   */
+  kind?: 'contract'
   /** Relationship between the feature branch and the release branch. */
   release?: PanelRelease
 }
@@ -66,8 +71,56 @@ export interface PanelWorkspace {
   sessions?: string[]
   /** Session that owns this Workspace, when another live Session has it bound. */
   owner?: string
+  /**
+   * Sessions of the DSH project registered for `dir`, when one exists.
+   *
+   * A Workspace path is a project path: the platform groups Sessions by that
+   * directory, so only those Sessions genuinely belong to it.
+   */
+  projectSessions?: string[]
   /** Read-only reference repositories attached to this Workspace. */
   references?: PanelReference[]
+}
+
+/**
+ * One Workspace as the list knows it.
+ *
+ * The first paint only needs enough to draw a card header: the name, how many
+ * worktrees it holds, their branches, who owns it, and which Sessions work in
+ * it. The repository table, documents, uncommitted state, and integration state
+ * belong to the detail query, so opening a panel never pays for them.
+ */
+export interface PanelWorkspaceSummary {
+  name: string
+  dir: string
+  /** How many repository worktrees the Workspace holds. */
+  repoCount: number
+  /** Distinct branches of those worktrees, in directory order. */
+  branches: string[]
+  /** Live Sessions whose working directory is inside this Workspace. */
+  sessions?: string[]
+  /** Session that owns this Workspace, when another live Session has it bound. */
+  owner?: string
+  /** Sessions of the DSH project registered for `dir`, when one exists. */
+  projectSessions?: string[]
+}
+
+/**
+ * One Workspace's detail: the repository table, documents, and Git state.
+ *
+ * Served by `GET /workspace/api/workspaces/<slot>`, the request a card makes
+ * when it is expanded.
+ */
+export interface PanelWorkspaceDetail {
+  root: string
+  workspace: PanelWorkspace
+  /** id → title for the Sessions this Workspace mentions, when the Host exposes titles. */
+  sessionTitles?: Record<string, string>
+  warnings: string[]
+  /** ISO timestamp of the scan that produced this value. */
+  scannedAt: string
+  /** Version of the Host half that produced this payload. */
+  pluginVersion?: string
 }
 
 /** A worktree that still sits directly in the project root. */
@@ -75,6 +128,17 @@ export interface PanelLegacy {
   repo: string
   path: string
   branch: string
+}
+
+/** Result of the explicit `扫描遗留工作树` action. */
+export interface PanelLegacyScan {
+  root: string
+  /** Stray worktrees parked directly in the project root. */
+  legacy: PanelLegacy[]
+  /** ISO timestamp of the scan that produced these rows, not of this response. */
+  scannedAt: string
+  /** Whether the rows came from the on-disk cache instead of a new walk. */
+  cached: boolean
 }
 
 /** One scan of a project root. */
@@ -96,8 +160,8 @@ export interface PanelSnapshot {
     overviewCacheEntries: number
     error?: string
   }
-  workspaces: PanelWorkspace[]
-  legacy: PanelLegacy[]
+  /** Lightweight cards: the detail of a Workspace is a separate request. */
+  workspaces: PanelWorkspaceSummary[]
   warnings: string[]
   /** Workspace the requesting Session is working in, or an empty string when unbound. */
   boundWorkspace: string
@@ -172,6 +236,8 @@ export interface WorkbenchConfigValues {
   promptSection: boolean
   autoEnter: boolean
   gitTimeoutMs: number
+  /** How many Git processes may run at once. */
+  gitConcurrency: number
   /** Gitee instances (host names) whose remotes get a PR column. */
   giteeHosts: string[]
   /** GitHub instances (host names) whose remotes get a PR column. */

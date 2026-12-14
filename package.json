@@ -1,6 +1,6 @@
 {
   "name": "dsh-feature-workbench",
-  "version": "0.21.1",
+  "version": "0.26.4",
   "private": true,
   "description": "Feature workbench for DeepSeek Harness: one directory per requirement holding every repository's Git worktree, with a fixed docs layout for PRD, per-PR review findings, and bug details.",
   "type": "module",
@@ -31,7 +31,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json",
     "test": "tsc -p tsconfig.test.json && node --test \".test-build/test/*.test.js\" test/panel-render.test.mjs",
     "build:client": "tsc -p tsconfig.client.json && node scripts/build-client.mjs",
-    "verify:routes": "ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" scripts/verify-host-routes.mjs"
+    "verify:routes": "ELECTRON_RUN_AS_NODE=1 \"$DSH_NODE_EXECUTABLE\" scripts/verify-host-routes.mjs",
+    "pretest": "pnpm build:client",
+    "check": "pnpm typecheck && pnpm test"
   },
   "dsh": {
     "bundle": {
@@ -45,7 +47,8 @@
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-session"
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ],
       "external": [
         "react",

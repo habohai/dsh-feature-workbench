@@ -9,7 +9,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { git } from './git.js'
+import { git, gitWithFetchRetry } from './git.js'
 
 /** One commit row of the history list. */
 export interface CommitRow {
@@ -199,7 +199,7 @@ export async function commitFiles(
   rev: string,
   signal?: AbortSignal,
 ): Promise<CommitFile[]> {
-  const result = await git(['-C', dir, 'show', '--numstat', '--no-renames', '--format=', '-z', rev], {
+  const result = await gitWithFetchRetry(dir, ['show', '--numstat', '--no-renames', '--format=', '-z', rev], {
     signal,
     timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
   })
@@ -228,9 +228,9 @@ export async function commitPatch(
 ): Promise<PatchResult> {
   // No commit header: the panel shows the commit metadata itself, and the patch
   // must start at `diff --git` so its line numbers belong to the file.
-  const args = ['-C', dir, 'show', '--no-color', '--unified=3', '--format=', rev]
+  const args = ['show', '--no-color', '--unified=3', '--format=', rev]
   if (file !== undefined && file !== '') args.push('--', file)
-  const result = await git(args, {
+  const result = await gitWithFetchRetry(dir, args, {
     signal,
     timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
   })

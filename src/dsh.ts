@@ -38,10 +38,82 @@ export interface AgentLiveLike {
   readonly session: SessionLike
 }
 
+/** A DSH project record; attaching a Session is what makes it visible in the list. */
+export interface WorkspaceEntityLike {
+  /** Project identity, needed to let the Host place a Session inside it. */
+  readonly id?: string
+  attachSession?(sessionId: string): Promise<void>
+}
+
+/** Workspace registry surface used to archive a migrated Session. */
+export interface WorkspaceRegistryLike {
+  archiveSession?(sessionId: string): Promise<unknown>
+  /** Every registered project, in display order. */
+  list?(): readonly {
+    id: string
+    path?: string
+    title?: string
+    sessionIds?: readonly string[]
+  }[]
+  /** Remove a project registration; its folder and files are untouched. */
+  delete?(id: string): Promise<boolean>
+  /** Idempotent: returns the project for a directory, creating it when missing. */
+  create?(directory: string, title?: string): Promise<WorkspaceEntityLike | undefined>
+}
+
+/** Model route an Agent runs on when its Session has recorded no selection. */
+export interface AgentModelRoute {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
 /** Live agent registry, used to re-point working directories during migration. */
 export interface AgentsServiceLike {
   list(): readonly AgentLiveLike[]
   get(id: string): AgentLiveLike | undefined
+  /**
+   * Create an idle Session whose header directory is `meta.cwd`.
+   *
+   * `agentOptions` is the route the Agent falls back to until the Session
+   * records a selection; omitting it leaves the Agent without a provider and
+   * model, and its first turn fails.
+   */
+  create?(options: {
+    sessionId: string
+    meta?: { cwd?: string, parentSession?: string }
+    agentOptions?: { provider?: string, model?: string, reasoningEffort?: string }
+  }): Promise<{ agent?: { id?: string } } | undefined>
+}
+
+/**
+ * Host session controller: the platform's own new-conversation path.
+ *
+ * `create` resolves the directory from the project, records the default model
+ * route, composes the Agent preset, and attaches the Session to that project.
+ * Reproducing all of that by hand is what left Sessions projectless and
+ * unroutable.
+ */
+export interface SessionControllerLike {
+  create?(request: {
+    workspaceId?: string
+    cwd?: string
+    sessionId?: string
+    agentPreset?: string
+  }): Promise<{ sessionId?: string, agentPreset?: string } | undefined>
+  rename?(request: { sessionId: string, title: string }): Promise<unknown>
+  selectModel?(request: { sessionId: string, provider: string, model: string, reasoningEffort?: string }): Promise<unknown>
+}
+
+/** Host-wide default route, used when the source Session recorded none. */
+export interface AgentDefaultModelLike {
+  currentSelection?(): { provider: string, model: string, reasoningEffort?: unknown }
+}
+
+/** One Session's recorded model choice, as the projection exposes it. */
+export interface ModelSelectionStateLike {
+  lastUsed?: { provider?: string, model?: string, reasoningEffort?: unknown } | null
+  pending?: { provider?: string, model?: string, reasoningEffort?: unknown } | null
 }
 
 /** The agent whose Session owns the work. */
@@ -87,13 +159,21 @@ export interface SystemPromptServiceLike {
 
 /** Session record facts the panel route reads. */
 export interface SessionRecordLike {
-  readonly header?: { readonly cwd?: string }
+  readonly header?: { readonly cwd?: string, readonly parentSession?: string }
   readonly cwd?: string
+  /** Model-visible history, used to summarize the previous Session on migration. */
+  deriveMessages?(): readonly { role?: string, content?: unknown }[]
 }
 
 /** One Session record as the session-query service lists it. */
 export interface QueriedSessionLike {
-  readonly header: { readonly id?: string, readonly origin?: string, readonly cwd?: string }
+  readonly header: {
+    readonly id?: string
+    readonly origin?: string
+    readonly cwd?: string
+    /** Session this one was created from; how an older migration is recovered. */
+    readonly parentSession?: string
+  }
 }
 
 /** Title snapshot returned by `readTitleSnapshots`. */
@@ -118,6 +198,8 @@ export interface SessionQueryServiceLike {
  */
 export interface SessionTitleServiceLike {
   get(session: unknown): { title?: string, source?: unknown } | undefined
+  /** Accept an explicit user title; appends the event the log format requires. */
+  rename?(session: unknown, title: string): { title?: string } | undefined
 }
 
 /** Session registry used to resolve the project directory of a browser panel. */
