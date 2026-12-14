@@ -39,6 +39,25 @@ async function waitFor(predicate, what, timeoutMs = 3000) {
   assert.fail(`the panel never reached ${what} within ${timeoutMs}ms`)
 }
 
+/**
+ * The first button under `within` whose text matches `label`: by substring,
+ * or exactly when `exact` is set. `match` fully overrides the comparison.
+ */
+function buttonByLabel(label, within, { exact = false, match } = {}) {
+  const matches = match ?? (text => (exact ? text === label : text.includes(label)))
+  return [...within.querySelectorAll('button')].find(button => matches(button.textContent ?? ''))
+}
+
+/** Whether a button under `within` matches `label`, as in `buttonByLabel`. */
+function hasButton(label, within, options) {
+  return buttonByLabel(label, within, options) !== undefined
+}
+
+/** The localStorage key the panel uses for one tab's expansion state. */
+function expansionKey(mode) {
+  return `dsh-feature-workbench.expanded.${mode}`
+}
+
 /** One envelope-shaped fetch response. */
 function envelope(value, ok = true) {
   return {
@@ -236,43 +255,40 @@ test('the panel renders and opens the create form', async () => {
 
     // Documents are grouped by directory and start collapsed, so the row is
     // only reachable after opening its group.
-    const docsGroup = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('docs'))
+    const docsGroup = buttonByLabel('docs', container)
     assert.ok(docsGroup !== undefined, 'document directory present')
     docsGroup.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(
-      () => [...container.querySelectorAll('button')].some(button => button.textContent?.includes('PRD')),
+      () => hasButton('PRD', container),
       'the opened documents directory',
     )
 
     // The document reader is the other early-returning view: opening it must
     // keep the same hook order as the list.
-    const docButton = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('PRD'))
+    const docButton = buttonByLabel('PRD', container)
     assert.ok(docButton !== undefined, 'document row present')
     docButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(() => /正文内容/u.test(paint()), 'the opened document')
     assert.match(container.textContent, /正文内容/u, `document opened: ${container.textContent?.slice(0, 200)}`)
-    const backButton = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('返回'))
+    const backButton = buttonByLabel('返回', container)
     assert.ok(backButton !== undefined)
     backButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(() => !/正文内容/u.test(paint()), 'the document reader to close')
 
-    const addButton = [...container.querySelectorAll('button')].find(button => button.textContent === '＋ 添加开发仓库')
+    const addButton = buttonByLabel('＋ 添加开发仓库', container, { exact: true })
     assert.ok(addButton !== undefined)
     addButton.click()
     await waitFor(() => /添加开发仓库 · feat-demo/u.test(paint()), 'the add developer repository form')
     assert.match(container.textContent, /添加开发仓库 · feat-demo/u)
     assert.equal(container.querySelector('input[placeholder="feat-dcu-mlu"]').readOnly, true)
     assert.equal([...container.querySelectorAll('input[type="checkbox"]')].at(-1).checked, false)
-    ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
+    buttonByLabel('取消', container, { exact: true }).click()
     await waitFor(
-      () => [...container.querySelectorAll('button')].some(button => button.textContent?.includes('添加参考仓库')),
+      () => hasButton('添加参考仓库', container),
       'the panel after the add form closes',
     )
     // 添加参考仓库 is its own page with the same repo picker and an existing-branch choice.
-    const refButton = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('添加参考仓库'))
+    const refButton = buttonByLabel('添加参考仓库', container)
     assert.ok(refButton !== undefined)
     refButton.click()
     await waitFor(
@@ -284,7 +300,7 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /添加参考仓库 · feat-demo/u)
     assert.match(container.textContent, /2\. 选择分支/u)
     assert.match(container.textContent, /taichu-info/u)
-    ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
+    buttonByLabel('取消', container, { exact: true }).click()
     await waitFor(
       () => /进行中的改动/u.test(paint()) && /已合并\/已关闭 1 个/u.test(paint()),
       'the PR column back on the panel',
@@ -305,20 +321,19 @@ test('the panel renders and opens the create form', async () => {
     document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
     await waitFor(() => !/在 DSH 浏览器打开/u.test(paint()), 'the PR action menu to close')
 
-    const removeButton = [...container.querySelectorAll('button')].find(button => button.textContent === '移除')
+    const removeButton = buttonByLabel('移除', container, { exact: true })
     assert.ok(removeButton !== undefined)
     removeButton.click()
     await waitFor(() => /确认移除/u.test(paint()), 'the remove confirmation')
     assert.match(container.textContent, /确认移除/u)
     assert.ok(!calls.some(url => url.includes('/remove')), 'confirmation alone does not remove files')
-    ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
+    buttonByLabel('取消', container, { exact: true }).click()
     await waitFor(
       () => !/确认移除/u.test(paint()),
       'the remove confirmation to close',
     )
 
-    const createButton = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('新建'))
+    const createButton = buttonByLabel('新建', container)
     assert.ok(createButton !== undefined, 'create button present')
     createButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(
@@ -342,12 +357,11 @@ test('the panel renders and opens the create form', async () => {
     const repoCheckbox = repoLabel.querySelector('input[type="checkbox"]')
     repoCheckbox.click()
     await waitFor(
-      () => [...container.querySelectorAll('button')].some(button => button.textContent?.includes('自动新建')),
+      () => hasButton('自动新建', container),
       'the branch picker after selecting a repository',
     )
 
-    const branchTrigger = [...container.querySelectorAll('button')]
-      .find(button => button.textContent?.includes('自动新建'))
+    const branchTrigger = buttonByLabel('自动新建', container)
     assert.ok(branchTrigger !== undefined, 'branch picker present')
     branchTrigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(
@@ -360,34 +374,34 @@ test('the panel renders and opens the create form', async () => {
     search.value = 'some-long'
     search.dispatchEvent(new window.Event('input', { bubbles: true }))
     await waitFor(
-      () => [...container.querySelectorAll('button')].some(button => button.textContent?.includes('feat/some-long-workspace')),
+      () => hasButton('feat/some-long-workspace', container),
       'the filtered branch option',
     )
-    const option = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
+    const option = buttonByLabel('feat/some-long-workspace', container)
     assert.ok(option !== undefined, 'existing branch listed')
     option.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(
       () => !search.isConnected
-        && [...container.querySelectorAll('button')].some(button => button.textContent?.includes('feat/some-long-workspace')),
+        && hasButton('feat/some-long-workspace', container),
       'the picker to close with the chosen branch',
     )
     assert.equal(search.isConnected, false, 'picker closed after choosing')
-    const reassigned = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
+    const reassigned = buttonByLabel('feat/some-long-workspace', container)
     assert.ok(reassigned !== undefined, 'chosen branch shown on the trigger')
 
     // Choosing the branch the main checkout holds offers the release option.
-    const reopened = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('feat/some-long-workspace'))
+    const reopened = buttonByLabel('feat/some-long-workspace', container)
     reopened.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(
-      () => [...container.querySelectorAll('button')].some(button => button.textContent?.trim().startsWith('main')),
+      () => hasButton('main', container, { match: text => text.trim().startsWith('main') }),
       'the branch list with the current branch',
     )
-    const mainOption = [...container.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('main'))
+    const mainOption = buttonByLabel('main', container, { match: text => text.trim().startsWith('main') })
     assert.ok(mainOption !== undefined, 'current branch listed')
     mainOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await waitFor(() => /主检出占用/u.test(paint()), 'the main-checkout occupancy warning')
     assert.match(container.textContent, /主检出占用/u)
-    ;[...container.querySelectorAll('button')].find(button => button.textContent === '取消').click()
+    buttonByLabel('取消', container, { exact: true }).click()
     await waitFor(
       () => !/新建 Workspace/u.test(paint()),
       'the create form to close',
@@ -620,8 +634,9 @@ async function mountPanel(options) {
     detail = {},
     replies = [],
     eventSource = false,
-    // Optional promises that hold a reply until the test has inspected the
-    // state before it arrives; a fixed millisecond delay would still race.
+    // Explicit gates replace fixed delays: they hold a reply until the test has
+    // inspected the state before it arrives, instead of guessing how long the
+    // data takes on this machine.
     listGate,
     detailGate,
     detailFailures = {},
@@ -727,11 +742,11 @@ async function mountPanel(options) {
   for (const [key, value] of Object.entries(stored)) window.localStorage.setItem(key, value)
   // The first snapshot's effect reads this key to seed the expansion. Record
   // that read so tests can wait for the effect instead of racing it.
-  const expansionKey = `dsh-feature-workbench.expanded.${mode}`
+  const storedKey = expansionKey(mode)
   let expansionSeeded = false
   const storedGet = window.Storage.prototype.getItem
   window.Storage.prototype.getItem = function getItem(key) {
-    if (key === expansionKey) expansionSeeded = true
+    if (key === storedKey) expansionSeeded = true
     return storedGet.call(this, key)
   }
   const rootReact = createRoot(container)
@@ -780,7 +795,7 @@ async function mountPanel(options) {
       .find(section => section.querySelector('strong')?.textContent === name),
     /** Click the first button under `within` whose label contains `label`. */
     clickButton(label, within = container) {
-      const button = [...within.querySelectorAll('button')].find(node => node.textContent?.includes(label))
+      const button = buttonByLabel(label, within)
       assert.ok(button !== undefined, `button ${label}`)
       button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     },
@@ -793,6 +808,7 @@ async function mountPanel(options) {
     unmount() {
       console.error = originalError
       rootReact.unmount()
+      window.Storage.prototype.getItem = storedGet
     },
   }
 }
@@ -1042,7 +1058,7 @@ test('collapsing a card asks for nothing, and re-expanding reuses the loaded det
 
 test('the expansion state is remembered when the panel is opened again', async () => {
   const { list, detail } = twoCardProject()
-  const key = 'dsh-feature-workbench.expanded.admin'
+  const key = expansionKey('admin')
   const first = await mountPanel({ mode: 'admin', list, detail })
   let remembered
   try {
@@ -1159,7 +1175,7 @@ test('the Session tab remembers which cards the user left open', async () => {
   const { list, detail } = twoCardProject()
   // Both cards belong to the Session, so both can be opened from this tab.
   list.workspaces[1].owner = 'session-x'
-  const key = 'dsh-feature-workbench.expanded.session'
+  const key = expansionKey('session')
   const first = await mountPanel({ mode: 'session', list, detail })
   let remembered
   try {
@@ -1267,7 +1283,7 @@ test('the management tab starts collapsed even when the Session tab left cards o
     mode: 'admin',
     list,
     detail,
-    stored: { 'dsh-feature-workbench.expanded.session': JSON.stringify(['feat-other']) },
+    stored: { [expansionKey('session')]: JSON.stringify(['feat-other']) },
   })
   try {
     await waitFor(() => adminFirstPaintSettled(panel), 'the card headers')
