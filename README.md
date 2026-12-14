@@ -255,7 +255,7 @@ Workbench（本插件）
 ```bash
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 218 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
+pnpm test             # 224 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
 pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开、正文进剪贴板
 ```
@@ -266,6 +266,11 @@ pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开�
 打开，同时把正文送进剪贴板（macOS `pbcopy`；Linux `xclip` / `wl-copy`，都没有就跳过并说明）。标题默认取正文第一行（去掉 `#`），
 `--title` 可覆盖；`--base` 默认 `main`，`--head` 默认当前分支。正文编码后超过约 7KB（URL 长度上限所迫）时**降级为只预填标题**，
 正文仍进剪贴板并打印降级原因；`--no-open` / `--no-clipboard` 让脚本在测试里运行而不弹浏览器、不动剪贴板。同一份正文重复执行结果一致，不改任何文件。
+
+`pnpm install` 会顺带跑 `prepare`（`scripts/install-hooks.sh`），把 `scripts/pre-commit` 链成 `.git/hooks/pre-commit`
+与 `.git/hooks/pre-merge-commit`：提交与合并都要过 `pnpm check`。CI 在 `.github/workflows/ci.yml`，
+每次 push 与 PR 跑同一条 `pnpm install --frozen-lockfile && pnpm check`。`--no-verify` 能绕过本地钩子，
+但绕过的是唯一挡在假绿前面的检查：红了就修，别静默跳过。
 
 在 `main` 之外的 worktree 开发时，DSH 加载的是 profile `link:` 指向的那个检出，记得指过来再构建：
 
