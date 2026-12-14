@@ -240,3 +240,7 @@ git -C feat-dcu-mlu/taichu-info status          # 该工作树是否有未提交
 - **CI 在哪看**：`.github/workflows/ci.yml`，每次 push 与 PR 都会跑 `pnpm install --frozen-lockfile && pnpm check`。
 - **怎么绕过、为什么不该**：`git commit --no-verify` / `git merge --no-verify` 能跳过钩子，但本地钩子是唯一挡在
   假绿前面的检查。红了就修；确实与本次改动无关时也要先记录再绕过——把 `--no-verify` 当习惯，会把真红一起废掉。
+- **环境体检**：`pnpm run doctor` 逐条检查本地 `main` 是否落后/领先/分叉于 `origin/main`、每个分支的
+  `branch.<name>.remote` / `.merge` 是否单值、两个钩子是否已装且解析到 `scripts/pre-commit` 并内容一致。
+  默认离线（用已有的 `origin/main` 比较），`--fetch` 才联网，`--json` 给机器读。注意 `pnpm doctor` 是 pnpm
+  自带的环境诊断，必须用 `pnpm run doctor` 才会跑到本仓库的检查。
