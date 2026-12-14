@@ -3882,17 +3882,27 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
 
   useEffect(() => {
     setView(undefined)
+    // The Session tab cannot scope its list without the Session id; asking
+    // before it arrives would scan the whole project and then throw the answer
+    // away when the id lands.
+    if (mode === 'session' && sessionId === undefined) return
     // The list is the only request on the first-paint path: cards appear while
     // the PR column, ownership lists, and the self-heal are still queued behind
     // it, so opening the panel never waits for them.
     void (async () => {
       await load(false)
-      void loadPulls(false)
-      void loadBindings()
+      // The card details the user can already see come next; the ownership
+      // lists and the legacy migration scan only label them, so they wait for
+      // the details instead of competing with them for Git.
+      for (const name of expandedRef.current) void loadDetailRef.current(name)
       void loadSessions()
+      void loadBindings()
+      void loadPulls(false)
+      // Last: the legacy migration rows label a banner that is not on the first
+      // paint, and they are the most expensive read of the batch.
       void loadLegacy()
     })()
-  }, [load, loadPulls, loadBindings, loadSessions, loadLegacy])
+  }, [load, loadPulls, loadBindings, loadSessions, loadLegacy, mode, sessionId])
 
   // The first list decides what starts open. Both tabs restore the user's own
   // expansion; the bound Workspace is only what a first visit defaults to.

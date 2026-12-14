@@ -24,7 +24,7 @@ import type {
 import type { FetchLike } from './gitee.js'
 import { boundWorkspaceOf } from './bound.js'
 import { randomUUID } from 'node:crypto'
-import { canonicalPath, git, isDirectory, repositoryRoot } from './git.js'
+import { canonicalPath, git, gitCallStats, isDirectory, repositoryRoot } from './git.js'
 import { branchForFeature, requireRepositoryName, requireWorkspaceName, workspacePath } from './layout.js'
 import { listPrFiles, prFilePatch } from './pr-diff.js'
 import { commitFiles, commitPatch, listHistory, worktreePatch } from './history.js'

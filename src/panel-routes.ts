@@ -9,7 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
 import type { SessionQueryServiceLike, SessionRecordLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext, WorkspaceRegistryLike } from './dsh.js'
-import { canonicalPath, isDirectory } from './git.js'
+import { canonicalPath, gitCallStats, isDirectory } from './git.js'
 import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanelDetail, scanPanelList } from './panel-data.js'
 import { scanLegacyWorktrees } from './legacy-scan.js'
@@ -68,6 +68,7 @@ async function pluginVersion(): Promise<string> {
   return cachedVersion
 }
 import { boundWorkspaceOf } from './bound.js'
+import { cachedTitles, rememberTitles } from './title-cache.js'
 import type { BoundWorkspace } from './bound.js'
 import { workspaceNameOf } from './ledger.js'
 import type { LedgerBindPlan, WorkspaceBinding } from './ledger.js'
@@ -204,7 +205,7 @@ export async function resolveRouteRoot(
 export async function resolveSessionTitles(
   ctx: WorkbenchContext,
   ids: readonly string[],
-  options: { budgetMs?: number } = {},
+  options: { budgetMs?: number, fast?: boolean } = {},
 ): Promise<{ titles: Record<string, string>, source: 'sessionQuery' | 'sessionTitle' | 'overviewCache' | 'none' }> {
   const wanted = [...new Set(ids.filter(id => id !== ''))]
   if (wanted.length === 0) return { titles: {}, source: 'none' }
@@ -213,9 +214,17 @@ export async function resolveSessionTitles(
   const merge = (next: Record<string, string>): void => {
     for (const [id, title] of Object.entries(next)) if (titles[id] === undefined) titles[id] = title
   }
-  // The query service answers in one batch when it supports titles at all.
-  merge(await withTimeout(readTitlesFromQuery(ctx, wanted), 1_500, {}))
-  if (Object.keys(titles).length > 0) source = 'sessionQuery'
+  // A title only changes when its Session is renamed, so the disk copy answers
+  // first and the expensive sources only run on a miss.
+  merge(await cachedTitles(wanted))
+  // The query service folds session logs; on a large log that work is
+  // synchronous, so even a timeout cannot bound it — the event loop is held
+  // until it returns. A caller that only needs a label on a card therefore
+  // skips it and reads the in-process caches below instead.
+  if (options.fast !== true) {
+    merge(await withTimeout(readTitlesFromQuery(ctx, wanted), 1_500, {}))
+    if (Object.keys(titles).length > 0) source = 'sessionQuery'
+  }
   const missing = (): string[] => wanted.filter(id => titles[id] === undefined)
   // DSH's per-Session projections carry every accepted title, live or closed.
   if (missing().length > 0) {
@@ -258,7 +267,9 @@ export async function resolveSessionTitles(
     }
   }
   // Last resort for a handful of ids: read the newest session/title event.
-  const maxLogs = options.budgetMs === undefined ? 8 : Math.max(0, Math.floor(options.budgetMs))
+  const maxLogs = options.fast === true
+    ? 0
+    : options.budgetMs === undefined ? 8 : Math.max(0, Math.floor(options.budgetMs))
   for (const id of missing().slice(0, maxLogs)) {
     try {
       const title = await withTimeout(titleFromSessionLog(id), 400, undefined)
@@ -270,6 +281,7 @@ export async function resolveSessionTitles(
       // Ignore a corrupt log.
     }
   }
+  if (Object.keys(titles).length > 0) void rememberTitles(titles)
   return { titles, source }
 }
 
@@ -628,7 +640,7 @@ export async function handlePanelRequest(
         ...(workspace.projectSessions ?? []),
         ...repos.flatMap(repo => repo.sessions ?? []),
       ])]
-      const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, related))).titles
+      const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, related, { fast: true }))).titles
       fillOwnerTitles(ownership.bindings, sessionTitles, new Set([detail.workspace.name]))
       const value: Record<string, unknown> = {
         root,
@@ -659,11 +671,13 @@ export async function handlePanelRequest(
         .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
       let titleSource: 'sessionQuery' | 'sessionTitle' | 'sessionLog' | 'overviewCache' | 'record' | 'none' =
         label === undefined ? 'none' : 'record'
-      const resolved = await timer.time('titles', () => resolveSessionTitles(ctx, [sessionId]))
-      const titles = resolved.titles
-      if (titles[sessionId] !== undefined) {
-        label = titles[sessionId]
-        titleSource = resolved.source
+      if (label === undefined) {
+        const resolved = await timer.time('titles', () => resolveSessionTitles(ctx, [sessionId]))
+        const titles = resolved.titles
+        if (titles[sessionId] !== undefined) {
+          label = titles[sessionId]
+          titleSource = resolved.source
+        }
       }
       if (label === undefined) {
         try {
@@ -717,7 +731,7 @@ export async function handlePanelRequest(
           ...(workspace.projectSessions ?? []),
         ]),
       ])]
-      const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, liveIds))).titles
+      const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, liveIds, { fast: true }))).titles
       fillOwnerTitles(ownership.bindings, sessionTitles, new Set(workspaces.map(workspace => workspace.name)))
       const value: Record<string, unknown> = {
         ...snapshot,
