@@ -259,6 +259,11 @@ pnpm test             # 61 个用例：目录/文档约定、真实 Git 工作�
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
 ```
 
+`pnpm install` 会顺带跑 `prepare`（`scripts/install-hooks.sh`），把 `scripts/pre-commit` 链成 `.git/hooks/pre-commit`
+与 `.git/hooks/pre-merge-commit`：提交与合并都要过 `pnpm check`。CI 在 `.github/workflows/ci.yml`，
+每次 push 与 PR 跑同一条 `pnpm install --frozen-lockfile && pnpm check`。`--no-verify` 能绕过本地钩子，
+但绕过的是唯一挡在假绿前面的检查：红了就修，别静默跳过。
+
 在 `main` 之外的 worktree 开发时，DSH 加载的是 profile `link:` 指向的那个检出，记得指过来再构建：
 
 ```bash
