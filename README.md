@@ -262,6 +262,8 @@ pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开�
 pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
 ```
 
+**改了 host 的 `src/`**：`pnpm check` 只重建客户端产物；要 `pnpm build` 重建 host 的 `lib/`，再重启 DSH 才生效——顺序是先 build 再重启。
+
 **工具链**：`node` 与 `pnpm` 的版本只写在仓根 `mise.toml`，本地与 CI 都从这一份读，workflow 和文档里不另写版本号。
 没有 mise 先装（<https://mise.jdx.dev>），之后每次检出先 `mise install` 再 `pnpm install`。**升级版本**只改 `mise.toml`
 里对应工具的那一行，再跑一次 `pnpm check`（它会重建客户端产物、类型检查并跑全部测试）；CI 不需要跟着改。
