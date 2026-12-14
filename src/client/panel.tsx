@@ -12,6 +12,7 @@ import type {
   LocalRepository,
   PanelDoc,
   PanelDocument,
+  PanelLegacyScan,
   PanelWorkspace,
   PanelFeaturePulls,
   PanelPull,
@@ -19,7 +20,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, forgetWorktreeRecord, integrationAction, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, fetchLegacyWorktrees, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, fetchWorkspaceDetail, forgetWorktreeRecord, integrationAction, invalidateSharedReads, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
 import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -36,6 +37,62 @@ import type { ClientContext, ClientUiWorkspace } from './types.js'
 const snapshotCache = new Map<string, { at: number, value: PanelSnapshot }>()
 const pullsCache = new Map<string, { at: number, value: PanelPulls }>()
 const bindingsCache = new Map<string, { at: number, value: BindingsSnapshot }>()
+
+/**
+ * A Workspace as the surface shows it.
+ *
+ * The list summary paints the header before any detail request; `repos`, `docs`,
+ * and the Git state arrive later and fill in the open card only.
+ */
+type WorkspaceView = PanelWorkspace & {
+  /** Repository count from the list, available before any detail request. */
+  repoCount: number
+  /** Distinct branches from the list, available before any detail request. */
+  branches: string[]
+  /** Whether the repository table and documents have arrived. */
+  detailLoaded: boolean
+  /** Why the detail read failed, when it did. */
+  detailError?: string
+}
+
+/** Local-storage key holding the Workspaces whose cards are open. */
+const EXPANDED_KEY = 'dsh-feature-workbench.expanded'
+
+/**
+ * How long a list snapshot stays fresh for a remount or a visible tab.
+ *
+ * The Host caches a scan for 30 seconds too, so asking sooner would only return
+ * the same value; a visible tab catches up once the window passes.
+ */
+const SNAPSHOT_TTL_MS = 30_000
+
+/**
+ * Read the Workspaces whose cards the user left open.
+ * @returns the names, or undefined when this browser has no preference yet.
+ */
+function readExpandedNames(): string[] | undefined {
+  try {
+    const raw = window.localStorage.getItem(EXPANDED_KEY)
+    if (raw === null) return undefined
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Remember which cards are open, so reopening the panel does not collapse the
+ * Workspace the user was reading.
+ * @param names - open Workspace names.
+ */
+function writeExpandedNames(names: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(EXPANDED_KEY, JSON.stringify([...names]))
+  } catch {
+    // A private window has no storage; the default expansion still works.
+  }
+}
 
 /** Injected by the client build; lets the footer show which bundle is running. */
 declare const __DSH_WORKBENCH_CLIENT_VERSION__: string
@@ -1920,7 +1977,7 @@ function MenuItem(props: { children: ReactNode; onSelect: () => void }): ReactNo
 
 /** One workspace node: repositories (with their PRs) then documents. */
 function FeatureCard(props: {
-  workspace: PanelWorkspace
+  workspace: WorkspaceView
   nameOf?: (id: string) => string
   pulls?: PanelFeaturePulls
   badge?: string
@@ -1962,14 +2019,18 @@ function FeatureCard(props: {
   onAssignSession?: (sessionId: string, takeover: boolean) => Promise<{ pending?: boolean } | void>
   /** Load the full Session list for the picker (the poll only keeps owners). */
   onRequestSessions?: () => void
+  /** Whether the card body is open; the surface owns this so it can persist it. */
+  open: boolean
+  onToggleOpen: () => void
+  /** Ask the Host for this card's detail again after a failed load. */
+  onRetryDetail?: () => void
 }) {
-  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onDevBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions } = props
+  const { workspace, pulls, badge, onOpen, onBind, onAdd, onAddReference, onDelete, onUnbind, sessions, onAssignSession, onRelease, activate, warning, openOwner, onLeave, onConfigureBranch, onDevBranch, onRefreshReference, onRemoveReference, onRefreshRelease, onOpenHistory, onEnterRepo, onNewSession, migrate, onOpenPull, onPullMenu, nameOf, selfSessionId, onRequestSessions, open, onToggleOpen, onRetryDetail } = props
   const sessionName = (id: string): string => nameOf?.(id) ?? '未命名会话'
   const ownerLabel = workspace.owner === undefined ? '未绑定' : `已绑定 · ${sessionName(workspace.owner)}`
   /** Sessions of the DSH project registered for this directory, when it has one. */
   const projectSessions = workspace.projectSessions ?? []
   const [confirmRelease, setConfirmRelease] = useState(false)
-  const [open, setOpen] = useState(true)
   const [confirming, setConfirming] = useState(false)
   const [removingSlot, setRemovingSlot] = useState<string>()
   const [assignOpen, setAssignOpen] = useState(false)
@@ -2012,7 +2073,7 @@ function FeatureCard(props: {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <button
             type="button"
-            onClick={() => setOpen(current => !current)}
+            onClick={() => onToggleOpen()}
             title={workspace.dir}
             style={{
               display: 'flex',
@@ -2078,7 +2139,13 @@ function FeatureCard(props: {
             title={workspace.sessions === undefined || workspace.sessions.length === 0 ? undefined : `绑定：${workspace.sessions.map(sessionName).join('、')}`}
             style={{ color: TOKEN.muted, fontSize: 10.5, flex: '1 1 auto' }}
           >
-            {workspace.repos.length} 仓库 · {workspace.docs.length} 文档 · {ownerLabel}
+            {/* The header is painted from the list, so it never depends on the
+                detail: a collapsed card shows its branch and repository count
+                immediately, and the document count joins once detail arrives. */}
+            {workspace.repoCount} 仓库
+            {workspace.branches.length === 0 ? '' : ` · ${workspace.branches.join('、')}`}
+            {workspace.detailLoaded ? ` · ${workspace.docs.length} 文档` : ''}
+            {' · '}{ownerLabel}
           </span>
           <span style={{ display: 'flex', gap: 2, flex: 'none' }}>
             {onUnbind !== undefined && badge !== undefined && (
@@ -2313,7 +2380,15 @@ function FeatureCard(props: {
       )}
       {open && (
         <div style={{ padding: '4px 10px 8px' }}>
-          {workspace.repos.length > 0 && (
+          {!workspace.detailLoaded && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: workspace.detailError === undefined ? TOKEN.muted : TOKEN.danger, fontSize: 11.5, lineHeight: 1.7, padding: '2px 0 4px' }}>
+              <span>{workspace.detailError === undefined ? '正在加载仓库与文档…' : `加载失败：${workspace.detailError}`}</span>
+              {workspace.detailError !== undefined && onRetryDetail !== undefined && (
+                <button type="button" style={ghostButton()} onClick={() => onRetryDetail()}>重试</button>
+              )}
+            </div>
+          )}
+          {workspace.detailLoaded && workspace.repos.length > 0 && (
             <>
               {sectionLabel(`仓库 · ${workspace.repos.length}`)}
               {workspace.repos.map((repo, index) => (
@@ -2336,7 +2411,7 @@ function FeatureCard(props: {
               ))}
             </>
           )}
-          {(workspace.references?.length ?? 0) > 0 && (
+          {workspace.detailLoaded && (workspace.references?.length ?? 0) > 0 && (
             <>
               {sectionLabel(`参考仓库 · ${workspace.references?.length ?? 0}（只读）`)}
               <div style={{ display: 'grid', gap: 2 }}>
@@ -2355,7 +2430,7 @@ function FeatureCard(props: {
               </div>
             </>
           )}
-          {(onAdd !== undefined || onAddReference !== undefined) && (
+          {workspace.detailLoaded && (onAdd !== undefined || onAddReference !== undefined) && (
             <div style={{ display: 'flex', gap: 2, padding: '6px 2px 2px', alignItems: 'center' }}>
               {onAdd !== undefined && (
                 <button
@@ -2379,7 +2454,7 @@ function FeatureCard(props: {
               )}
             </div>
           )}
-          {hasDocs && (
+          {workspace.detailLoaded && hasDocs && (
             <>
               {sectionLabel(`文档 · ${workspace.docs.length}`)}
               <div style={treeStyle}>
@@ -3506,6 +3581,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
   const [legacyBindings, setLegacyBindings] = useState<LegacyBinding[]>([])
+  // The stray-worktree walk is an explicit action with a 24-hour cache, so its
+  // result is state of its own rather than a field of the list response.
+  const [legacyScan, setLegacyScan] = useState<PanelLegacyScan>()
+  const [legacyScanning, setLegacyScanning] = useState(false)
+  const legacyScanningRef = useRef(false)
   const [superseded, setSuperseded] = useState<SupersededSession[]>([])
   const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string, ownerLive: boolean }>()
   const [migrated, setMigrated] = useState<{ previous: string, previousTitle: string }>()
@@ -3522,32 +3602,78 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [branchChoices, setBranchChoices] = useState<BranchChoices>()
   const [branchValue, setBranchValue] = useState('')
   const [branchError, setBranchError] = useState<string>()
+  // The list carries card headers; a detail request fills in the open card.
+  const [details, setDetails] = useState<Record<string, PanelWorkspace>>({})
+  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({})
+  // Cards default to collapsed; the bound Workspace is the one exception, and the
+  // user's own choice is remembered in local storage.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  const expansionSeeded = useRef(false)
   const boundName = snapshot?.boundWorkspace ?? ''
   // Usage and ownership change in other Sessions; the lightweight /sessions
   // poll supplies fresher values than the Git scan, so overlay them here.
-  const ownerOf = useCallback((dir: string): string | undefined => {
-    return liveSessions.find(row => row.workspaces?.includes(dir))?.id
-  }, [liveSessions])
-  const sessionsInside = useCallback((dir: string): string[] => {
-    return liveSessions
-      .filter(row => row.cwd === dir || row.cwd.startsWith(`${dir}/`))
-      .map(row => row.id)
-  }, [liveSessions])
-  const workspaces = (snapshot?.workspaces ?? []).map(workspace => {
-    const owner = ownerOf(workspace.dir) ?? workspace.owner
-    const sessions = sessionsInside(workspace.dir)
-    const repos = workspace.repos.map(repo => {
-      const inside = sessionsInside(repo.path)
+  //
+  // The overlay is a table computed once per sessions batch, not a full scan per
+  // card and per repository row on every render: a project with dozens of
+  // Workspaces and Sessions would otherwise multiply the two on each paint.
+  const ownership = useMemo(() => {
+    const sessionsByDir = new Map<string, string[]>()
+    const ownersByDir = new Map<string, string>()
+    const root = snapshot?.root ?? ''
+    const add = (dir: string, id: string): void => {
+      const ids = sessionsByDir.get(dir)
+      if (ids === undefined) sessionsByDir.set(dir, [id])
+      else if (!ids.includes(id)) ids.push(id)
+    }
+    for (const row of liveSessions) {
+      const id = row.id
+      if (typeof id !== 'string' || id === '') continue
+      // A Session parked in a worktree is also inside its Workspace, so every
+      // ancestor of its cwd up to the project root maps to it.
+      let current = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/u, '') : ''
+      while (current !== '' && (root === '' || current === root || current.startsWith(`${root}/`))) {
+        add(current, id)
+        if (current === root) break
+        const slash = current.lastIndexOf('/')
+        if (slash <= 0) break
+        current = current.slice(0, slash)
+      }
+      for (const dir of row.workspaces ?? []) {
+        if (!ownersByDir.has(dir)) ownersByDir.set(dir, id)
+      }
+    }
+    return {
+      sessionsIn: (dir: string): string[] => sessionsByDir.get(dir) ?? [],
+      ownerOf: (dir: string): string | undefined => ownersByDir.get(dir),
+    }
+  }, [liveSessions, snapshot?.root])
+  const workspaces: WorkspaceView[] = (snapshot?.workspaces ?? []).map(summary => {
+    const detail = details[summary.name]
+    const owner = ownership.ownerOf(summary.dir) ?? detail?.owner ?? summary.owner
+    const sessions = ownership.sessionsIn(summary.dir)
+    const repos = (detail?.repos ?? []).map(repo => {
+      const inside = ownership.sessionsIn(repo.path)
       return inside.length === 0 ? repo : { ...repo, sessions: inside }
     })
+    const projectSessions = detail?.projectSessions ?? summary.projectSessions
     return {
-      ...workspace,
+      name: summary.name,
+      dir: summary.dir,
+      // Until the detail arrives these are empty; the header uses the summary so
+      // a collapsed card never claims "0 仓库".
       repos,
+      docs: detail?.docs ?? [],
+      ...(detail?.references === undefined ? {} : { references: detail.references }),
+      repoCount: summary.repoCount,
+      branches: summary.branches,
+      detailLoaded: detail !== undefined,
+      ...(detailErrors[summary.name] === undefined ? {} : { detailError: detailErrors[summary.name] }),
       ...(owner === undefined ? {} : { owner }),
       ...(sessions.length === 0 ? {} : { sessions }),
+      ...(projectSessions === undefined ? {} : { projectSessions }),
     }
   })
-  const legacy = snapshot?.legacy ?? []
+  const legacy = legacyScan?.legacy ?? []
   const bound = workspaces.find(workspace => workspace.name === boundName)
   const others = workspaces.filter(workspace => workspace.name !== boundName)
   /** Human label of a Session: its title, never the raw id. */
@@ -3570,7 +3696,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     if (loadingRef.current && !refresh) return
     const cached = snapshotCache.get(cacheKey)
     // A tab switch within the freshness window reuses the last snapshot.
-    if (!refresh && cached !== undefined && Date.now() - cached.at < 5_000) {
+    if (!refresh && cached !== undefined && Date.now() - cached.at < SNAPSHOT_TTL_MS) {
       snapshotRef.current = cached.value
       setSnapshot(cached.value)
       setLoading(false)
@@ -3578,11 +3704,18 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
     loadingRef.current = true
     try {
-      const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
+      const next = await fetchFeatures(sessionId, refresh)
+      // A list that actually came back may describe a different project; the open
+      // cards reload their detail once the new headers are on screen.
+      const sameSnapshot = snapshotRef.current === next
       snapshotRef.current = next
       lastLoadAt.current = Date.now()
       snapshotCache.set(cacheKey, { at: Date.now(), value: next })
       setSnapshot(next)
+      if (!sameSnapshot) {
+        setDetails({})
+        setDetailErrors({})
+      }
       setError(undefined)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -3642,14 +3775,115 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId])
 
+  /**
+   * Run the explicit legacy-worktree scan.
+   *
+   * The Host answers from its 24-hour cache when it can, so pressing the button
+   * again inside that window is free. It is never called while opening the tab.
+   */
+  const scanLegacy = useCallback(async (): Promise<void> => {
+    if (legacyScanningRef.current) return
+    legacyScanningRef.current = true
+    setLegacyScanning(true)
+    try {
+      setLegacyScan(await fetchLegacyWorktrees(sessionId))
+      setError(undefined)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      legacyScanningRef.current = false
+      setLegacyScanning(false)
+    }
+  }, [sessionId])
+
   useEffect(() => {
     setView(undefined)
-    void load(false)
-    void loadPulls(false)
-    void loadBindings()
-    void loadSessions()
-    void loadLegacy()
+    // The list is the only request on the first-paint path: cards appear while
+    // the PR column, ownership lists, and the self-heal are still queued behind
+    // it, so opening the panel never waits for them.
+    void (async () => {
+      await load(false)
+      void loadPulls(false)
+      void loadBindings()
+      void loadSessions()
+      void loadLegacy()
+    })()
   }, [load, loadPulls, loadBindings, loadSessions, loadLegacy])
+
+  // The first list decides what starts open. Both tabs restore the user's own
+  // expansion; the bound Workspace is only what a first visit defaults to.
+  useEffect(() => {
+    if (snapshot === undefined || expansionSeeded.current) return
+    expansionSeeded.current = true
+    const remembered = readExpandedNames()
+    if (remembered !== undefined) {
+      setExpanded(new Set(remembered))
+      return
+    }
+    setExpanded(new Set(snapshot.boundWorkspace === '' ? [] : [snapshot.boundWorkspace]))
+  }, [snapshot])
+
+  const toggleWorkspace = useCallback((name: string): void => {
+    setExpanded(current => {
+      const next = new Set(current)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      writeExpandedNames(next)
+      return next
+    })
+  }, [])
+
+  const detailLoading = useRef(new Set<string>())
+  const loadDetail = useCallback(async (name: string): Promise<void> => {
+    if (detailLoading.current.has(name)) return
+    detailLoading.current.add(name)
+    try {
+      const detail = await fetchWorkspaceDetail(sessionId, name)
+      // A route that answers with the list shape must not leave the card pending.
+      if (detail.workspace === undefined) throw new Error('详情响应缺少 workspace')
+      setDetails(current => ({ ...current, [name]: detail.workspace }))
+      setDetailErrors(current => {
+        if (current[name] === undefined) return current
+        const next = { ...current }
+        delete next[name]
+        return next
+      })
+    } catch (reason) {
+      // An open card that cannot load must say so: a placeholder that never
+      // resolves reads as a hang.
+      setDetailErrors(current => ({ ...current, [name]: reason instanceof Error ? reason.message : String(reason) }))
+    } finally {
+      detailLoading.current.delete(name)
+    }
+  }, [sessionId])
+
+  // Only an open card costs a detail request; collapsed ones cost nothing.
+  useEffect(() => {
+    for (const name of expanded) {
+      if (details[name] !== undefined || detailErrors[name] !== undefined) continue
+      void loadDetail(name)
+    }
+  }, [expanded, details, detailErrors, loadDetail])
+
+  // The visibility listener must not re-subscribe the event stream every time a
+  // card is toggled, so it reads the latest expansion through a ref.
+  const expandedRef = useRef(expanded)
+  useEffect(() => {
+    expandedRef.current = expanded
+  }, [expanded])
+  const loadDetailRef = useRef(loadDetail)
+  loadDetailRef.current = loadDetail
+
+  const retryDetail = useCallback((name: string): void => {
+    // Clearing the recorded failure is what lets the effect above ask again;
+    // keeping it would make the retry a no-op that looks like a hang.
+    setDetailErrors(current => {
+      if (current[name] === undefined) return current
+      const next = { ...current }
+      delete next[name]
+      return next
+    })
+  }, [])
 
   // Ownership changes in another Session: keep the usage hints reasonably fresh
   // while the tab is visible, and refresh immediately when it becomes visible.
@@ -3661,23 +3895,33 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     let opened = false
     if (source !== undefined) {
       source.onmessage = () => {
+        // Something really changed, so the shared read cache must not answer
+        // with the batch the other tab loaded a moment ago.
+        invalidateSharedReads()
         void loadSessions()
         void load(false, true)
       }
       // A reconnect may have missed events; refresh once when the stream is back.
       source.onopen = () => {
         if (opened) {
+          invalidateSharedReads()
           void loadSessions()
           void load(false, true)
         }
         opened = true
       }
     }
-    // Visibility is not a polling trigger: only the cheap ownership list is
-    // re-read, so a dropped stream cannot leave stale owners behind.
+    // Visibility is not a polling trigger: when the tab comes back, the cheap
+    // ownership list and the list itself are refreshed (each serves a 30-second
+    // window, so this is free when nothing is stale), and every open card
+    // catches up too. Nothing runs on a timer.
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
-      void loadSessions()
+      void (async () => {
+        await load(false, true)
+        for (const name of expandedRef.current) void loadDetailRef.current(name)
+        void loadSessions()
+      })()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
@@ -3894,6 +4138,14 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         setClaiming({ path, workspace, sessions: occupancy.sessions, mode: 'bind' })
         return
       }
+      // The Workspace the user just activated is the one they are about to work
+      // in, so open its card; its header is already on screen from the list.
+      setExpanded(current => {
+        if (current.has(workspace)) return current
+        const next = new Set(current).add(workspace)
+        writeExpandedNames(next)
+        return next
+      })
       await doBind(path, false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -4504,6 +4756,9 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                 nameOf={sessionName}
                 selfSessionId={sessionId}
                 pulls={pullsOf(workspace)}
+                open={expanded.has(workspace.name)}
+                onToggleOpen={() => toggleWorkspace(workspace.name)}
+                onRetryDetail={() => retryDetail(workspace.name)}
                 badge={isActive ? (occupied ? '被占用' : '当前') : '本会话'}
                 warning={occupied
                   ? `当前目录在这个 Workspace 里，但它归属「${sessionName(workspace.owner ?? '')}」；点「接管到本会话」或先把目录移出去。`
@@ -4566,6 +4821,9 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
                   nameOf={sessionName}
                   selfSessionId={sessionId}
                   pulls={pullsOf(workspace)}
+                  open={expanded.has(workspace.name)}
+                  onToggleOpen={() => toggleWorkspace(workspace.name)}
+                  onRetryDetail={() => retryDetail(workspace.name)}
                   badge={workspace.name === boundName ? '本会话' : undefined}
                   onOpen={(row, doc) => openDocNative(row, doc)}
                   onAdd={() => addWorktree(workspace)}
@@ -4611,6 +4869,28 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
             {pulls.notes.join('；')}
           </div>
+        )}
+
+        {!session && (
+          <section style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 9, padding: '8px 10px', marginTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" style={ghostButton()} disabled={legacyScanning} onClick={() => void scanLegacy()}>
+                {legacyScanning ? '扫描中…' : '扫描遗留工作树'}
+              </button>
+              <span style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>
+                {legacyScan === undefined
+                  ? '按需扫描项目根目录，结果缓存 24 小时'
+                  : legacyScan.cached
+                    ? `缓存结果 · ${clockTime(legacyScan.scannedAt)} 扫描`
+                    : `扫描于 ${clockTime(legacyScan.scannedAt)}`}
+              </span>
+            </div>
+            {legacyScan !== undefined && legacy.length === 0 && (
+              <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginTop: 4 }}>
+                项目根目录没有遗留工作树。
+              </div>
+            )}
+          </section>
         )}
 
         {!session && legacy.length > 0 && (

@@ -38,6 +38,9 @@ interface CacheEntry {
   value: PanelPulls
 }
 
+// TODO(07): the stale-while-revalidate window below is a third caching contract
+// (fresh, stale-but-served, background refresh) that the shared read cache does
+// not model yet; fold it in once that behaviour has tests of its own.
 const cache = new Map<string, CacheEntry>()
 
 /** Refreshes already running in the background, keyed like the cache. */
@@ -142,7 +145,6 @@ async function buildPulls(
 ): Promise<PanelPulls> {
   const scan = await scanProjectCached(options.root, settings, {
     includeStatus: false,
-    includeLegacy: false,
     signal: options.signal,
   })
   const notes: string[] = []

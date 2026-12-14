@@ -32,6 +32,7 @@ function toValues(settings: WorkbenchSettings): WorkbenchConfigValues {
     promptSection: settings.promptSection,
     autoEnter: settings.autoEnter,
     gitTimeoutMs: settings.gitTimeoutMs,
+    gitConcurrency: settings.gitConcurrency,
     giteeHosts: [...settings.giteeHosts],
     githubHosts: [...settings.githubHosts],
   }
@@ -216,6 +217,12 @@ function mergeSettings(current: WorkbenchSettings, patch: Record<string, unknown
     }
     next.gitTimeoutMs = patch.gitTimeoutMs
   }
+  if (patch.gitConcurrency !== undefined) {
+    if (typeof patch.gitConcurrency !== 'number' || !Number.isInteger(patch.gitConcurrency)) {
+      throw new Error('gitConcurrency 必须是整数')
+    }
+    next.gitConcurrency = patch.gitConcurrency
+  }
   if (patch.giteeHosts !== undefined) {
     next.giteeHosts = normalizeHosts(patch.giteeHosts)
   }
@@ -251,6 +258,7 @@ export async function writeConfigSnapshot(
     promptSection: next.promptSection,
     autoEnter: next.autoEnter,
     gitTimeoutMs: next.gitTimeoutMs,
+    gitConcurrency: next.gitConcurrency,
     giteeHosts: next.giteeHosts,
   }))
   invalidatePanel()

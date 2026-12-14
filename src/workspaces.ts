@@ -555,6 +555,14 @@ export interface ScanOptions {
   includeStatus?: boolean
   /** Whether to look for legacy worktrees parked in the project root (default true). */
   includeLegacy?: boolean
+  /**
+   * Read only what a card header needs: repository names and branches.
+   *
+   * A lightweight scan skips documents, reference repositories, and release
+   * state, and never runs `git status`. The panel list uses it so opening a tab
+   * does not wait for the whole project.
+   */
+  lightweight?: boolean
   signal?: AbortSignal
 }
 
@@ -563,6 +571,63 @@ export interface ScanResult {
   workspaces: ListedWorkspace[]
   legacy: LegacyWorktree[]
   warnings: string[]
+}
+
+/** Options for one legacy-worktree walk. */
+export interface LegacyScanOptions {
+  signal?: AbortSignal
+  /** Directory names already known to be Workspaces, so they are not probed twice. */
+  skip?: ReadonlySet<string>
+}
+
+/**
+ * Find worktrees still parked directly in the project root.
+ *
+ * A directory is a candidate when it sits directly under the root, is not
+ * hidden, and does not carry the Workspace marker. The walk is read-only and
+ * costs two Git calls per candidate (`rev-parse` to find its main checkout and
+ * `worktree list` to see what that checkout registered), which is why it is an
+ * explicit action rather than part of opening the panel.
+ * @param root - canonical project root.
+ * @param settings - normalized plugin settings.
+ * @param options - cancellation and the Workspace names to skip.
+ * @returns the stray worktrees, at most 100 rows.
+ */
+export async function findLegacyWorktrees(
+  root: string,
+  settings: WorkbenchSettings,
+  options: LegacyScanOptions = {},
+): Promise<LegacyWorktree[]> {
+  const describe = { signal: options.signal, timeoutMs: settings.gitTimeoutMs }
+  let entries: Dirent[]
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const candidates: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    if (options.skip?.has(entry.name) === true) continue
+    // A Workspace's worktrees are managed work, never stray ones.
+    if (await isWorkspaceDirectory(join(root, entry.name))) continue
+    candidates.push(entry.name)
+  }
+  const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
+    const dir = join(root, name)
+    const top = await repositoryRoot(dir, describe)
+    if (top === undefined || top !== await canonicalPath(dir)) return []
+    const worktrees = await worktreeEntries(dir, describe)
+    const main = worktrees[0]
+    if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) return []
+    const rows: LegacyWorktree[] = []
+    for (const worktree of worktrees.slice(1)) {
+      if (dirname(await canonicalPath(worktree.path)) !== root) continue
+      rows.push({ repo: name, path: worktree.path, branch: worktree.branch })
+    }
+    return rows
+  })
+  return found.flat().slice(0, 100)
 }
 
 /**
@@ -574,7 +639,8 @@ export interface ScanResult {
  * directly in the root instead of inside a workspace directory.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param options - cancellation, timeout, and whether to include dirty state.
+ * @param options - cancellation, timeout, whether to include dirty state, and
+ *   whether to stop at the lightweight card-header fields.
  * @returns workspaces, legacy worktrees, and warnings.
  */
 export async function scanProject(
@@ -604,6 +670,17 @@ export async function scanProject(
     // marker. A plain folder that happens to contain clones (frontend-workspaces,
     // a monorepo, a scratch dir) must stay a folder, not become a workspace.
     if (!(await isWorkspaceDirectory(dir))) return undefined
+    if (options.lightweight === true) {
+      // Repository names and branches only: docs, references, and release state
+      // each cost I/O or Git calls and belong to a detail request.
+      const repos = await describeWorkspaceRepos(dir, settings, { ...describe, includeStatus: false })
+      return {
+        name,
+        dir,
+        repos: repos.map(repo => ({ name: repo.name, repository: repo.repository, path: repo.path, branch: repo.branch })),
+        docs: [],
+      }
+    }
     const [repos, docs, references, manifest] = await Promise.all([
       describeWorkspaceRepos(dir, settings, describe),
       listDocs(dir, settings),
@@ -629,28 +706,9 @@ export async function scanProject(
   })
   const workspaces = described.filter((workspace): workspace is ListedWorkspace => workspace !== undefined)
   const workspaceNames = new Set(workspaces.map(workspace => workspace.name))
-  const legacy: LegacyWorktree[] = []
-  if (options.includeLegacy !== false) {
-    const candidates = entries
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !workspaceNames.has(entry.name))
-      .map(entry => entry.name)
-    const found = await mapLimit(candidates, 4, async (name): Promise<LegacyWorktree[]> => {
-      const dir = join(root, name)
-      const top = await repositoryRoot(dir, describe)
-      if (top === undefined || top !== await canonicalPath(dir)) return []
-      const worktrees = await worktreeEntries(dir, describe)
-      const main = worktrees[0]
-      if (main === undefined || await canonicalPath(main.path) !== await canonicalPath(dir)) return []
-      const rows: LegacyWorktree[] = []
-      for (const worktree of worktrees.slice(1)) {
-        if (dirname(await canonicalPath(worktree.path)) !== root) continue
-        rows.push({ repo: name, path: worktree.path, branch: worktree.branch })
-      }
-      return rows
-    })
-    for (const rows of found) legacy.push(...rows)
-    if (legacy.length > 100) legacy.length = 100
-  }
+  const legacy = options.includeLegacy === false
+    ? []
+    : await findLegacyWorktrees(root, settings, { signal: options.signal, skip: workspaceNames })
   if (legacy.length >= 100) warnings.push('legacy list truncated at 100 entries')
   return { workspaces, legacy, warnings }
 }

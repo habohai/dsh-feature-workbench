@@ -28,17 +28,20 @@ import { commitFiles, commitPatch, listHistory, worktreePatch } from '../src/his
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
-import { publishWorkbenchChange } from '../src/events.js'
+import { onWorkbenchChange, publishWorkbenchChange } from '../src/events.js'
 import { invalidateSessionProjections } from '../src/session-state.js'
-import { bindInLedger, bindingsOf, releaseInLedger } from '../src/ledger.js'
+import { bindInLedger, bindingsOf, ledgerFile, releaseInLedger } from '../src/ledger.js'
 import { setIntegrationBranchAll } from '../src/workspace-manifest.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
+import { legacyScanFile } from '../src/legacy-scan.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
-import { canonicalPath } from '../src/git.js'
+import { canonicalPath, configureGitConcurrency, currentBranch, git, gitCallStats, gitConcurrencyLimit, gitConcurrencyState, isDirty, resetGitCallStats, resetGitConcurrencyPeak } from '../src/git.js'
+import type { GitCallStats } from '../src/git.js'
 import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
 import { branchForFeature, docRelativePath, requireWorkspaceName, slugify } from '../src/layout.js'
+import { createPerfTimer } from '../src/perf.js'
 
 const run = promisify(execFile)
 
@@ -804,12 +807,29 @@ describe('panel data', () => {
       { method: 'GET', url: '/workspace/api/workspaces?sessionId=s1' } as IncomingMessage,
       res,
     )
-    const snapshot = JSON.parse(body) as { ok: boolean; value: { workspaces: Array<{ name: string; repos: unknown[]; docs: Array<{ path: string }> }> } }
+    const snapshot = JSON.parse(body) as {
+      ok: boolean
+      value: { workspaces: Array<{ name: string; repoCount: number; branches: string[] }> }
+    }
     assert.equal(snapshot.ok, true)
     assert.equal(snapshot.value.workspaces.length, 1)
     assert.equal(snapshot.value.workspaces[0].name, 'feat-dcu-mlu')
-    assert.equal(snapshot.value.workspaces[0].repos.length, 1)
-    assert.equal(snapshot.value.workspaces[0].docs.some(doc => doc.path === 'docs/prd.md'), true)
+    // The list carries a card header only; the repository table is a detail read.
+    assert.equal(snapshot.value.workspaces[0].repoCount, 1)
+    assert.deepEqual(snapshot.value.workspaces[0].branches, ['feat/dcu-mlu'])
+
+    body = ''
+    await route.handler(
+      { method: 'GET', url: '/workspace/api/workspaces/feat-dcu-mlu?sessionId=s1' } as IncomingMessage,
+      res,
+    )
+    const detail = JSON.parse(body) as {
+      ok: boolean
+      value: { workspace: { repos: unknown[]; docs: Array<{ path: string }> } }
+    }
+    assert.equal(detail.ok, true)
+    assert.equal(detail.value.workspace.repos.length, 1)
+    assert.equal(detail.value.workspace.docs.some(doc => doc.path === 'docs/prd.md'), true)
 
     body = ''
     await route.handler(
@@ -848,6 +868,733 @@ function fakeResponse(): { res: ServerResponse; read: () => string } {
   }
 }
 
+describe('git call counter', () => {
+  test('counts calls by command and can be reset', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+
+    resetGitCallStats()
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} })
+    await currentBranch(repo)
+    await isDirty(repo)
+
+    const stats = gitCallStats()
+    assert.equal(stats.total, 2)
+    assert.equal(stats.byCommand['rev-parse'], 1)
+    assert.equal(stats.byCommand['status'], 1)
+    // The reader hands out a copy: a later call must not mutate a snapshot.
+    await currentBranch(repo)
+    assert.equal(stats.total, 2)
+    resetGitCallStats()
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} })
+  })
+
+  test('git calls never exceed the configured concurrency limit', { timeout: 60_000 }, async () => {
+    const previous = gitConcurrencyLimit()
+    try {
+      configureGitConcurrency(2)
+      resetGitConcurrencyPeak()
+      resetGitCallStats()
+      // Every Git process starts through `git()`, so eight concurrent readers
+      // are eight candidates for the limiter's two slots.
+      const results = await Promise.all(Array.from({ length: 8 }, () => git(['--version'])))
+      assert.equal(results.every(result => result.ok), true, 'every limiter slot drains')
+      const stats = gitCallStats()
+      assert.ok(stats.total > 0, 'the limiter still runs the calls it bounds')
+      assert.equal(stats.total, 8)
+      const state = gitConcurrencyState()
+      assert.ok(state.peak >= 1, `a call actually ran: ${JSON.stringify(state)}`)
+      assert.ok(state.peak <= 2, `peak ${state.peak} must stay inside the configured limit: ${JSON.stringify(state)}`)
+    } finally {
+      configureGitConcurrency(previous)
+    }
+  })
+
+  test('the concurrency limit is a setting, bounded when it is unusable', async () => {
+    assert.equal(normalizeConfig({}).gitConcurrency, 4, 'four Git processes by default')
+    assert.equal(normalizeConfig({ gitConcurrency: 2 }).gitConcurrency, 2)
+    assert.equal(normalizeConfig({ gitConcurrency: 0 }).gitConcurrency, 4, 'zero is not a usable cap')
+    assert.equal(normalizeConfig({ gitConcurrency: 'many' }).gitConcurrency, 4)
+    assert.equal(normalizeConfig({ gitConcurrency: 64 }).gitConcurrency, 4, 'an absurd cap falls back to the default')
+
+    const root = await tempProject()
+    const previous = gitConcurrencyLimit()
+    try {
+      install(root, { gitConcurrency: 3 })
+      assert.equal(gitConcurrencyLimit(), 3, 'installing the plugin applies its configured cap')
+    } finally {
+      configureGitConcurrency(previous)
+    }
+  })
+})
+
+/** The panel route a harness registered, asserted to exist. */
+function panelRouteOf(built: Harness): PanelRoute {
+  const route = built.routes.find(candidate => candidate.path === '/workspace/api')
+  assert.ok(route !== undefined, 'panel route registered')
+  return route
+}
+
+/**
+ * Serve one panel GET through the exported handler and parse the envelope.
+ * @param route - registered panel route.
+ * @param url - request URL below `/workspace/api`.
+ * @returns the parsed JSON envelope.
+ */
+async function panelEnvelope(route: PanelRoute, url: string): Promise<{ ok: boolean, value: any, error?: string }> {
+  const response = fakeResponse()
+  await route.handler(fakeRequest('GET', url), response.res)
+  return JSON.parse(response.read()) as { ok: boolean, value: any, error?: string }
+}
+
+/** A Git budget: a fixed part plus a part that grows with the project. */
+interface GitBudget {
+  /** Git calls allowed per worktree the request describes. */
+  perWorktree: number
+  /** Git calls allowed no matter how many worktrees there are. */
+  constant: number
+}
+
+/**
+ * What one panel request may spend in Git processes.
+ *
+ * The cost of a request is "a fixed part plus a part per worktree", never an
+ * absolute number: opening a project with one more repository must cost one more
+ * repository's worth of Git, not trip a magic constant. Each subcommand carries
+ * its own budget, so a regression is reported by the command that caused it
+ * instead of as a bare total.
+ */
+interface GitBudgetPlan {
+  total: GitBudget
+  byCommand: Record<string, GitBudget>
+}
+
+/**
+ * Allowed Git calls for one budget at a given project size.
+ * @param budget - the budget.
+ * @param worktrees - worktrees the request describes.
+ * @returns the allowed call count.
+ */
+function allowance(budget: GitBudget, worktrees: number): number {
+  return budget.perWorktree * worktrees + budget.constant
+}
+
+/**
+ * Assert one panel request's Git cost against its budget.
+ *
+ * A failure names every subcommand that overran, so the report says
+ * `worktree list: 6 > 4` instead of "20 is too many".
+ * @param label - the request being measured.
+ * @param stats - counters taken around the request.
+ * @param worktrees - worktrees the request describes.
+ * @param plan - the total budget and every allowed subcommand's budget.
+ */
+function assertGitBudget(label: string, stats: GitCallStats, worktrees: number, plan: GitBudgetPlan): void {
+  const calls = Object.entries(stats.byCommand)
+    .sort((left, right) => right[1] - left[1])
+    .map(([command, count]) => `${command}×${count}`)
+    .join(', ')
+  const totalLimit = allowance(plan.total, worktrees)
+  const problems: string[] = []
+  if (stats.total > totalLimit) {
+    problems.push(`total ${stats.total} > ${totalLimit} = ${plan.total.perWorktree}/worktree × ${worktrees} + ${plan.total.constant}`)
+  }
+  for (const [command, count] of Object.entries(stats.byCommand)) {
+    const budget = plan.byCommand[command]
+    const limit = budget === undefined ? 0 : allowance(budget, worktrees)
+    if (count <= limit) continue
+    problems.push(budget === undefined
+      ? `${command}: ${count} calls, a command this request never runs`
+      : `${command}: ${count} > ${limit} = ${budget.perWorktree}/worktree × ${worktrees} + ${budget.constant}`)
+  }
+  if (problems.length === 0) return
+  assert.fail(`${label} over its Git budget — ${problems.join('; ')} [calls: ${calls}]`)
+}
+
+/**
+ * A list read describes its worktrees and nothing else: no status, no documents,
+ * no legacy walk. One `git worktree list` answers all three questions a card
+ * header asks (is this directory a worktree, which checkout owns it, which
+ * branch is out), so that is the whole per-worktree cost.
+ */
+const LIST_BUDGET: GitBudgetPlan = {
+  total: { perWorktree: 1, constant: 1 },
+  byCommand: {
+    'worktree list': { perWorktree: 1, constant: 0 },
+  },
+}
+
+/** A detail read is a list read that also asks the open card's worktrees for status. */
+const DETAIL_BUDGET: GitBudgetPlan = {
+  total: { perWorktree: 2, constant: 1 },
+  byCommand: {
+    'worktree list': { perWorktree: 1, constant: 0 },
+    status: { perWorktree: 1, constant: 0 },
+  },
+}
+
+describe('panel read path', () => {
+  test('reopening the panel shows a Workspace created after the first render', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    const first = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(first.ok, true)
+    assert.deepEqual(first.value.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-one'])
+
+    await call(built, 'workspace_create', { workspace: 'feat-two', repos: [] }, root)
+    const second = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.deepEqual(
+      second.value.workspaces.map((workspace: { name: string }) => workspace.name).sort(),
+      ['feat-one', 'feat-two'],
+    )
+  })
+
+  test('reconciles once, then reads leave the ledger untouched and silent', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    built.addSession('session-worker', join(root, 'feat-one'))
+    const route = panelRouteOf(built)
+
+    const changes: unknown[] = []
+    const unsubscribe = onWorkbenchChange(change => changes.push(change))
+    try {
+      // The ledger has no owner for the directory yet, so this read heals it.
+      const cold = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      assert.equal(cold.ok, true)
+      assert.equal((await bindingsOf(root))['feat-one']?.owner, 'session-worker')
+      assert.deepEqual(changes, [], 'a read-path reconciliation must not broadcast an SSE echo')
+
+      const bytes = await readFile(ledgerFile(), 'utf8')
+      const info = await stat(ledgerFile())
+      resetGitCallStats()
+      const sessionTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      const adminTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      assert.equal(sessionTab.ok, true)
+      assert.equal(adminTab.ok, true)
+
+      assert.equal(await readFile(ledgerFile(), 'utf8'), bytes, 'switching tabs must not rewrite bindings.json')
+      assert.equal((await stat(ledgerFile())).ino, info.ino, 'no atomic rewrite happened')
+      assert.deepEqual(changes, [])
+
+      // A repeat open is the cheap case: the two tabs share one lightweight scan,
+      // so switching between them costs no Git calls and neither ever runs
+      // `git status` — that belongs to the detail query.
+      const stats = gitCallStats()
+      assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+      assert.equal(stats.total, 0, `a warm list open costs no Git calls: ${JSON.stringify(stats.byCommand)}`)
+      assert.equal(
+        Object.values(stats.byCommand).reduce((sum, count) => sum + count, 0),
+        stats.total,
+        'every counted call belongs to a command',
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  test('releases a binding whose Workspace vanished, without broadcasting', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const route = panelRouteOf(built)
+    // The plugin prunes the ledger in the background on install; let that land
+    // before seeding the inconsistent entry this test is about.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await bindInLedger(root, 'ghost', 'session-ghost')
+    assert.equal((await bindingsOf(root)).ghost?.owner, 'session-ghost')
+
+    const changes: unknown[] = []
+    const unsubscribe = onWorkbenchChange(change => changes.push(change))
+    try {
+      const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      assert.equal(body.ok, true)
+      assert.deepEqual(changes, [], 'self-heal writes must not trigger an SSE refresh')
+    } finally {
+      unsubscribe()
+    }
+    const healed = (await bindingsOf(root)).ghost
+    assert.equal(healed?.owner, '', 'the vanished Workspace is released')
+    assert.equal(healed?.releasedFrom, 'session-ghost')
+  })
+
+  test('keeps the title probe off the production request path', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    const plain = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(plain.ok, true)
+    assert.equal('titleDebug' in plain.value, false, 'no diagnostic payload on a normal open')
+
+    const debug = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&debug=1')
+    assert.equal(debug.ok, true)
+    assert.equal(typeof debug.value.titleDebug, 'object', 'the probe is available when asked for')
+  })
+})
+
+describe('panel list and detail', () => {
+  test('the list is a lightweight summary: no repository table, no documents, no git status', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', {
+      workspace: 'feat-one',
+      repos: [{ name: 'taichu-info' }, { name: 'taichu-api' }],
+    }, root)
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'prd',
+      title: 'PRD',
+      content: '## 背景',
+      mode: 'overwrite',
+    }, root)
+    // A dirty worktree must stay invisible to the list: status is a detail concern,
+    // and reading it is what made opening the panel wait for every repository.
+    await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
+    built.addSession('session-worker', join(root, 'feat-one'))
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    const row = body.value.workspaces.find((workspace: { name: string }) => workspace.name === 'feat-one')
+    assert.equal(row.name, 'feat-one')
+    assert.equal(row.dir, await canonicalPath(join(root, 'feat-one')))
+    // Name, branch, repository count, binding, and Session attribution: the
+    // fields a card header can paint without any detail request.
+    assert.equal(row.repoCount, 2)
+    assert.deepEqual(row.branches, ['feat/one'])
+    assert.equal(row.owner, 'session-worker')
+    assert.deepEqual(row.sessions, ['session-worker'])
+    // Nothing that belongs to a detail response may ride along.
+    assert.equal('repos' in row, false, 'no repository table in the list')
+    assert.equal('docs' in row, false, 'no document list in the list')
+    assert.equal('references' in row, false, 'no reference repositories in the list')
+    assert.equal('dirty' in row, false, 'no dirty flag in the list')
+    assert.equal('release' in row, false, 'no integration/release state in the list')
+    assert.equal('integrationBranch' in row, false, 'no integration branch in the list')
+    // A miss really did the work: with a cache hit the budget below would pass
+    // by doing nothing, which is the tautology this assertion rules out.
+    const stats = gitCallStats()
+    assert.ok(stats.total > 0, `a cold list reads Git: ${JSON.stringify(stats.byCommand)}`)
+    assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path must not run git status')
+    assertGitBudget('list of one Workspace with two worktrees', stats, 2, LIST_BUDGET)
+  })
+
+  test('the detail request describes one workspace, with its repositories, documents and dirty state', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', {
+      workspace: 'feat-one',
+      repos: [{ name: 'taichu-info' }, { name: 'taichu-api' }],
+    }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-two', repos: [] }, root)
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'prd',
+      title: 'PRD',
+      content: '## 背景',
+      mode: 'overwrite',
+    }, root)
+    await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    const workspace = body.value.workspace
+    assert.equal(workspace.name, 'feat-one')
+    assert.deepEqual(
+      workspace.repos.map((repo: { name: string }) => repo.name).sort(),
+      ['taichu-api', 'taichu-info'],
+    )
+    assert.equal(workspace.repos.find((repo: { name: string }) => repo.name === 'taichu-info').dirty, true)
+    assert.equal(workspace.repos.find((repo: { name: string }) => repo.name === 'taichu-api').dirty, false)
+    assert.equal(workspace.docs.some((doc: { path: string }) => doc.path === 'docs/prd.md'), true)
+    // The detail is where Git state belongs, so this is the one path that reads it.
+    assert.ok((gitCallStats().byCommand['status'] ?? 0) >= 1, 'the detail request is what runs git status')
+    // One workspace per detail request: no other card's data rides along.
+    assert.equal('workspaces' in body.value, false)
+
+    const missing = await panelEnvelope(route, '/workspace/api/workspaces/nope?sessionId=s1')
+    assert.equal(missing.ok, false)
+    assert.match(missing.error ?? '', /nope/u)
+  })
+
+  test('a detail request reads only the workspace its card asked about', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    // A second Workspace with more worktrees: a project-wide scan would read
+    // every one of them, so their absence from the counters is the assertion.
+    await call(built, 'workspace_create', {
+      workspace: 'feat-other',
+      repos: [{ name: 'taichu-api' }, { name: 'taichu-info', slot: 'info-two' }],
+    }, root)
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.deepEqual(
+      body.value.workspace.repos.map((repo: { name: string }) => repo.name),
+      ['taichu-info'],
+    )
+    const stats = gitCallStats()
+    // feat-one holds exactly one worktree; feat-other holds two. Reading the
+    // detail of feat-one must cost one workspace, not the project.
+    assert.equal(stats.byCommand['status'] ?? 0, 1, `only feat-one's repository is asked for status: ${JSON.stringify(stats.byCommand)}`)
+    assert.equal(stats.byCommand['worktree list'] ?? 0, 1, `only feat-one's worktree is described: ${JSON.stringify(stats.byCommand)}`)
+    assertGitBudget('detail of one Workspace', stats, 1, DETAIL_BUDGET)
+  })
+
+  test('a repeated detail read is cached, and a change invalidates it', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'prd',
+      title: 'PRD',
+      content: '# PRD',
+      mode: 'overwrite',
+    }, root)
+    const route = panelRouteOf(built)
+
+    const first = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(first.ok, true, first.error ?? '')
+    const docCount = first.value.workspace.docs.length
+
+    // Re-expanding a card within the freshness window is the cheap case: the
+    // answer is already on hand, so it costs nothing.
+    resetGitCallStats()
+    const again = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(again.ok, true, again.error ?? '')
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} }, 'a warm detail read costs no Git calls')
+    assert.deepEqual(again.value.workspace.docs, first.value.workspace.docs)
+
+    // An explicit refresh always reads Git again.
+    resetGitCallStats()
+    const refreshed = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1&refresh=1')
+    assert.equal(refreshed.ok, true, refreshed.error ?? '')
+    assert.ok(gitCallStats().total > 0, 'refresh bypasses the cache')
+
+    // A write invalidates the entry, so the next read shows the new document
+    // instead of the cached list.
+    await call(built, 'workspace_docs_write', {
+      workspace: 'feat-one',
+      kind: 'note',
+      title: '笔记',
+      content: '排查记录',
+    }, root)
+    const after = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(after.ok, true, after.error ?? '')
+    assert.equal(after.value.workspace.docs.length, docCount + 1, 'the detail cache is dropped when the workspace changes')
+  })
+
+  test('the management list never walks the project root\'s non-workspace directories', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const main = await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    // A stray worktree parked directly in the root, plus the main checkout it
+    // came from: an unconditional legacy walk would spend two Git calls on each
+    // of them before the list could answer.
+    await run('git', ['worktree', 'add', '-b', 'feat/parked', join(root, 'taichu-info-parked'), 'HEAD'], { cwd: main })
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    // Opening the management tab is a plain list read: the legacy walk is its
+    // own explicit action, so nothing here scans the root.
+    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal('legacy' in body.value, false, 'the list no longer carries a legacy walk')
+    assert.deepEqual(body.value.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-one'])
+    const stats = gitCallStats()
+    assert.ok(stats.total > 0, `a cold list reads Git: ${JSON.stringify(stats.byCommand)}`)
+    assert.equal(
+      stats.byCommand['worktree list'] ?? 0,
+      1,
+      `only the Workspace's own worktree is listed: ${JSON.stringify(stats.byCommand)}`,
+    )
+    assertGitBudget('management list over one Workspace', stats, 1, LIST_BUDGET)
+    assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+  })
+
+  test('scanning legacy worktrees is an explicit action whose result is cached on disk for 24 hours', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const main = await initRepo(join(root, 'taichu-info'))
+    const parked = join(root, 'taichu-info-parked')
+    await run('git', ['worktree', 'add', '-b', 'feat/parked', parked, 'HEAD'], { cwd: main })
+    const built = install(root, {})
+    const route = panelRouteOf(built)
+
+    // Nothing is parked in the list response any more: the walk is its own call.
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(list.ok, true, list.error ?? '')
+    assert.equal('legacy' in list.value, false)
+
+    resetGitCallStats()
+    const first = await panelEnvelope(route, '/workspace/api/legacy-worktrees?sessionId=s1')
+    assert.equal(first.ok, true, first.error ?? '')
+    assert.deepEqual(first.value.legacy.map((item: { path: string }) => item.path), [await canonicalPath(parked)])
+    assert.equal(first.value.cached, false, 'the first explicit scan really walks the root')
+    assert.ok(gitCallStats().total > 0, 'the first explicit scan reads Git')
+
+    // The answer lives in the plugin's own data directory, not in the project.
+    const cachePath = legacyScanFile()
+    const stored = JSON.parse(await readFile(cachePath, 'utf8')) as {
+      roots: Record<string, { at: string, legacy: Array<{ path: string }> }>
+    }
+    assert.equal(typeof stored.roots[await canonicalPath(root)]?.at, 'string', 'the result is written to disk')
+    await assert.rejects(stat(join(root, 'legacy-scan.json')), 'nothing is written into the project')
+
+    // Within the day the cached result answers the action without touching Git.
+    resetGitCallStats()
+    const second = await panelEnvelope(route, '/workspace/api/legacy-worktrees?sessionId=s1')
+    assert.equal(second.ok, true, second.error ?? '')
+    assert.equal(second.value.cached, true)
+    assert.deepEqual(second.value.legacy, first.value.legacy)
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} }, 'a cached scan runs no Git at all')
+
+    // A day later the answer is stale, so the action scans again.
+    stored.roots[await canonicalPath(root)].at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
+    await writeFile(cachePath, `${JSON.stringify(stored)}\n`, 'utf8')
+    resetGitCallStats()
+    const third = await panelEnvelope(route, '/workspace/api/legacy-worktrees?sessionId=s1')
+    assert.equal(third.ok, true, third.error ?? '')
+    assert.equal(third.value.cached, false, 'an expired cache is not served')
+    assert.ok(gitCallStats().total > 0, 'an expired cache scans the root again')
+  })
+
+  test('the Session tab costs a per-worktree part plus a constant, and no list path runs git status', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const main = await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-two', repos: [{ name: 'taichu-api' }] }, root)
+    await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
+    // The root also holds a plain checkout and a stray worktree. They are what an
+    // unconditional walk used to read; opening either tab must now cost nothing
+    // for them, which is why the per-worktree budget can be this small.
+    await run('git', ['worktree', 'add', '-b', 'feat/parked', join(root, 'taichu-info-parked'), 'HEAD'], { cwd: main })
+    const route = panelRouteOf(built)
+
+    // Opening the Session tab: the lightweight list, then the bound card's detail.
+    resetGitCallStats()
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(list.ok, true, list.error ?? '')
+    const listStats = gitCallStats()
+    assert.equal(listStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+    // Two Workspaces with one repository each: two worktrees described.
+    assertGitBudget('management list', listStats, 2, LIST_BUDGET)
+
+    resetGitCallStats()
+    const detail = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(detail.ok, true, detail.error ?? '')
+    const detailStats = gitCallStats()
+    assertGitBudget('Session tab detail', detailStats, 1, DETAIL_BUDGET)
+    // Status belongs to the open card alone: one repository, one status read.
+    assert.equal(
+      detailStats.byCommand['status'] ?? 0,
+      1,
+      `only the bound Workspace is asked for status: ${JSON.stringify(detailStats.byCommand)}`,
+    )
+    // The tab as a whole is those two reads; the spec's absolute "≤ 15 Git calls"
+    // is their sum at fixture scale, which is what the two budgets above encode.
+  })
+
+  test('one more worktree costs one more worktree\'s worth of Git', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const small = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(small.ok, true, small.error ?? '')
+    const smallStats = gitCallStats()
+    assertGitBudget('list with one worktree', smallStats, 1, LIST_BUDGET)
+
+    // Three more Workspaces. Opening the list afterwards must cost their
+    // worktrees' worth of Git and nothing more: a project-wide walk, a legacy
+    // scan, or a status read would each show up as a cost that does not scale.
+    for (const [workspace, repo] of [['feat-two', 'taichu-api'], ['feat-three', 'taichu-web'], ['feat-four', 'taichu-ml']] as const) {
+      await initRepo(join(root, repo))
+      await call(built, 'workspace_create', { workspace, repos: [{ name: repo }] }, root)
+    }
+    resetGitCallStats()
+    const large = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&refresh=1')
+    assert.equal(large.ok, true, large.error ?? '')
+    assert.equal(large.value.workspaces.length, 4)
+    const largeStats = gitCallStats()
+    assertGitBudget('list with four worktrees', largeStats, 4, LIST_BUDGET)
+    assert.equal(largeStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+
+    // The marginal cost of the three added worktrees is the real guard: it is
+    // what would grow if a per-project scan came back.
+    const marginal = (largeStats.total - smallStats.total) / 3
+    assert.ok(
+      marginal <= LIST_BUDGET.total.perWorktree,
+      `three more worktrees added ${largeStats.total - smallStats.total} Git calls, `
+      + `${marginal} per worktree against a budget of ${LIST_BUDGET.total.perWorktree} `
+      + `[calls: ${JSON.stringify(largeStats.byCommand)}]`,
+    )
+  })
+
+  test('the fixed nine-Workspace fixture stays inside the spec\'s absolute Git caps', { timeout: 180_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    // The spec's absolute numbers are defined on 9 Workspaces / 18 worktrees, so
+    // build exactly that: two slots of one repository in each Workspace.
+    for (let index = 1; index <= 9; index += 1) {
+      const name = `feat-${String(index).padStart(2, '0')}`
+      const created = await call(built, 'workspace_create', {
+        workspace: name,
+        repos: [
+          { name: 'taichu-info' },
+          { name: 'taichu-info', slot: 'info-two', branch: `feat/${name}-two` },
+        ],
+      }, root)
+      assert.equal(created.ok, true, `${name}: ${created.error ?? ''}`)
+    }
+    const route = panelRouteOf(built)
+    // The Session sits in one Workspace, as it would on the Session tab.
+    built.setCwd(join(root, 'feat-01'))
+    const sessionId = 'session-under-test'
+
+    resetGitCallStats()
+    const list = await panelEnvelope(route, `/workspace/api/workspaces?sessionId=${sessionId}`)
+    assert.equal(list.ok, true, list.error ?? '')
+    assert.equal(list.value.workspaces.length, 9)
+    assert.equal(list.value.boundWorkspace, 'feat-01')
+    const listStats = gitCallStats()
+    assert.equal(listStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+    // Both guards are asserted: the formula, and the absolute cap it reduces to
+    // on this fixture.
+    assertGitBudget('management list on the fixed fixture', listStats, 18, LIST_BUDGET)
+    assert.ok(
+      listStats.total <= 20,
+      `management list spent ${listStats.total} Git calls, cap 20 [calls: ${JSON.stringify(listStats.byCommand)}]`,
+    )
+
+    resetGitCallStats()
+    const detail = await panelEnvelope(route, `/workspace/api/workspaces/feat-01?sessionId=${sessionId}`)
+    assert.equal(detail.ok, true, detail.error ?? '')
+    const detailStats = gitCallStats()
+    assert.ok(detailStats.total > 0, 'a cold detail reads Git')
+    assertGitBudget('detail on the fixed fixture', detailStats, 2, DETAIL_BUDGET)
+    // The Session page is the list plus the one open card's detail.
+    const page = listStats.total + detailStats.total
+    assert.ok(
+      page <= 26,
+      `Session page spent ${page} Git calls, cap 26 [list ${listStats.total} + detail ${detailStats.total}]`,
+    )
+  })
+
+  test('?perf=1 adds stage timings, and a normal open carries no timing fields', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    // The shape a client paints on every open. Timing fields must not ride along:
+    // the diagnostic is opt-in, so the normal response stays exactly what it was.
+    const plain = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(plain.ok, true, plain.error ?? '')
+    assert.equal('perf' in plain.value, false, 'a normal list open carries no timing payload')
+    const plainKeys = Object.keys(plain.value).sort()
+
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&perf=1')
+    assert.equal(list.ok, true, list.error ?? '')
+    const listPerf = list.value.perf as { totalMs: number, stagesMs: Record<string, number> }
+    assert.equal(typeof listPerf, 'object', 'perf=1 asks for the stage timings')
+    assert.deepEqual(Object.keys(listPerf.stagesMs).sort(), ['projection', 'scan', 'serialize', 'titles'])
+    for (const [stage, ms] of Object.entries(listPerf.stagesMs)) {
+      assert.equal(typeof ms, 'number', `${stage} is a duration`)
+      assert.ok(Number.isFinite(ms) && ms >= 0, `${stage}: ${ms}`)
+    }
+    // The total is wall clock, so it can never be smaller than a stage it covers.
+    assert.ok(
+      listPerf.totalMs >= Math.max(...Object.values(listPerf.stagesMs)),
+      `total ${listPerf.totalMs} covers ${JSON.stringify(listPerf.stagesMs)}`,
+    )
+    // Asking for timings adds fields and nothing else: it is the same contract.
+    assert.deepEqual(Object.keys(list.value).sort(), [...plainKeys, 'perf'].sort())
+
+    const detail = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1&perf=1')
+    assert.equal(detail.ok, true, detail.error ?? '')
+    assert.deepEqual(Object.keys(detail.value.perf.stagesMs).sort(), ['projection', 'scan', 'serialize', 'titles'])
+    assert.ok(detail.value.perf.totalMs >= 0)
+
+    // Timings observe the request, they do not change it: a warm timed open still
+    // reads no Git at all.
+    resetGitCallStats()
+    const again = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&perf=1')
+    assert.equal(again.ok, true, again.error ?? '')
+    assert.deepEqual(
+      gitCallStats(),
+      { total: 0, byCommand: {} },
+      'timings must not make a warm open read Git',
+    )
+  })
+})
+
+describe('perf timer', () => {
+  test('a disabled timer reads no clock and reports zeros', async () => {
+    const realNow = performance.now
+    let reads = 0
+    performance.now = () => {
+      reads += 1
+      return realNow.call(performance)
+    }
+    try {
+      const timer = createPerfTimer(false)
+      assert.equal(timer.enabled, false)
+      assert.equal(await timer.time('scan', async () => 'value'), 'value')
+      const report = timer.report({ ok: true, value: { text: 'x'.repeat(1024) } })
+      assert.deepEqual(report, {
+        totalMs: 0,
+        stagesMs: { scan: 0, titles: 0, projection: 0, serialize: 0 },
+      })
+      // The comment on the module promises this: a request without `?perf=1`
+      // pays no clock reads, so the implementation and the contract agree.
+      assert.equal(reads, 0, 'a normal open never reads the clock')
+    } finally {
+      performance.now = realNow
+    }
+  })
+
+  test('an enabled timer measures the stages it ran and the serialization', async () => {
+    const timer = createPerfTimer(true)
+    assert.equal(timer.enabled, true)
+    assert.equal(await timer.time('scan', async () => 42), 42)
+    const report = timer.report({ ok: true, value: { text: 'x'.repeat(1024) } })
+    assert.deepEqual(Object.keys(report.stagesMs).sort(), ['projection', 'scan', 'serialize', 'titles'])
+    for (const [stage, ms] of Object.entries(report.stagesMs)) {
+      assert.ok(Number.isFinite(ms) && ms >= 0, `${stage}: ${ms}`)
+    }
+    assert.ok(Number.isFinite(report.totalMs) && report.totalMs >= 0, `total: ${report.totalMs}`)
+  })
+})
+
 describe('gitee and settings', () => {
   test('parses Gitee remotes and matches pulls by branch', () => {
     assert.deepEqual(parseGiteeRemote('https://gitee.com/acme/taichu-info.git'), { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' })
@@ -882,15 +1629,17 @@ describe('gitee and settings', () => {
       built.ctx,
       settings,
       {},
-      fakeRequest('POST', '/workspace/settings-api/settings', { branchPrefix: 'workspace', autoEnter: true }),
+      fakeRequest('POST', '/workspace/settings-api/settings', { branchPrefix: 'workspace', autoEnter: true, gitConcurrency: 2 }),
       second.res,
     )
-    const saved = JSON.parse(second.read()) as { ok: boolean; value: { config: { branchPrefix: string; autoEnter: boolean; overridden: boolean }, overridden: boolean } }
+    const saved = JSON.parse(second.read()) as { ok: boolean; value: { config: { branchPrefix: string; autoEnter: boolean; gitConcurrency: number; overridden: boolean }, overridden: boolean } }
     assert.equal(saved.ok, true)
     assert.equal(saved.value.config.branchPrefix, 'workspace')
     assert.equal(saved.value.config.autoEnter, true)
+    assert.equal(saved.value.config.gitConcurrency, 2, 'the Git concurrency cap is editable')
     assert.equal(saved.value.overridden, true)
     assert.deepEqual(built.storedConfig().branchPrefix, 'workspace')
+    assert.equal(built.storedConfig().gitConcurrency, 2)
 
     const invalid = fakeResponse()
     await handleSettingsRequest(
@@ -903,6 +1652,18 @@ describe('gitee and settings', () => {
     const error = JSON.parse(invalid.read()) as { ok: boolean; error: string }
     assert.equal(error.ok, false)
     assert.match(error.error, /gitTimeoutMs/u)
+
+    const invalidConcurrency = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/workspace/settings-api/settings', { gitConcurrency: 2.5 }),
+      invalidConcurrency.res,
+    )
+    const concurrencyError = JSON.parse(invalidConcurrency.read()) as { ok: boolean; error: string }
+    assert.equal(concurrencyError.ok, false)
+    assert.match(concurrencyError.error, /gitConcurrency/u)
   })
 
   test('stores and clears the Gitee token through the credential seam', async () => {
@@ -1509,7 +2270,7 @@ describe('stale projection ownership', () => {
       write(chunk: string) { body += chunk; return true },
       end(chunk?: string) { if (typeof chunk === 'string') body += chunk },
     }
-    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-under-test&legacy=0' }
+    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-under-test' }
     await handlePanelRequest(built.ctx, normalizeConfig({ root }), req as never, res as never)
     const value = (JSON.parse(body) as { value: { workspaces: Array<{ name: string, owner?: string }> } }).value
     assert.equal(value.workspaces.find(row => row.name === 'faq-token')?.owner, undefined)
@@ -3222,7 +3983,19 @@ describe('session workspace', () => {
     assert.equal(snapshot.value.sessionLabel, '会话标题：dcu-mlu 监控')
     assert.equal(snapshot.value.sessionTitles?.['session-under-test'], '会话标题：dcu-mlu 监控')
     assert.deepEqual(snapshot.value.workspaces[0]?.sessions, ['session-under-test'])
-    assert.deepEqual(snapshot.value.workspaces[0]?.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
+
+    // Per-repository Session attribution lives in the detail, not the list.
+    const detailResponse = fakeResponse()
+    await route.handler(
+      { method: 'GET', url: '/workspace/api/workspaces/feat-demo?sessionId=s1' } as IncomingMessage,
+      detailResponse.res,
+    )
+    const detail = JSON.parse(detailResponse.read()) as {
+      ok: boolean
+      value: { workspace: { repos: Array<{ name: string, sessions?: string[] }> } }
+    }
+    assert.equal(detail.ok, true)
+    assert.deepEqual(detail.value.workspace.repos.find(repo => repo.name === 'taichu-info')?.sessions, ['session-under-test'])
 
     const scoped = await call(built, 'workspace_list', { scope: 'session' }, root)
     assert.deepEqual(scoped.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-demo'])

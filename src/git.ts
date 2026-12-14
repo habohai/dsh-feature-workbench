@@ -10,11 +10,61 @@ import { execFile } from 'node:child_process'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { createLimiter } from './async.js'
 
 const run = promisify(execFile)
 
 /** Output cap for one Git invocation. */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+
+/** Default number of Git processes allowed to run at once. */
+export const DEFAULT_GIT_CONCURRENCY = 4
+
+/** Every Git process queues at this one limiter, so the cap is global. */
+const gitLimiter = createLimiter(DEFAULT_GIT_CONCURRENCY)
+
+/**
+ * Change how many Git processes may run at once.
+ *
+ * One page open used to start dozens of processes at the same time; the cap is
+ * read from the plugin settings and applied to every call because this module is
+ * the only place that spawns Git.
+ * @param limit - new cap; below one is treated as one.
+ */
+export function configureGitConcurrency(limit: number): void {
+  gitLimiter.setLimit(limit)
+}
+
+/**
+ * Current concurrency cap.
+ * @returns the cap in force.
+ */
+export function gitConcurrencyLimit(): number {
+  return gitLimiter.limit
+}
+
+/** Observed use of the Git concurrency cap. */
+export interface GitConcurrencyState {
+  /** Cap in force. */
+  limit: number
+  /** Calls holding a slot right now. */
+  active: number
+  /** Highest number of calls that held a slot at once since the last reset. */
+  peak: number
+}
+
+/**
+ * Read the limiter's current and peak occupancy.
+ * @returns the limiter state.
+ */
+export function gitConcurrencyState(): GitConcurrencyState {
+  return { limit: gitLimiter.limit, active: gitLimiter.active(), peak: gitLimiter.peak() }
+}
+
+/** Forget the observed peak, so one test can measure its own calls. */
+export function resetGitConcurrencyPeak(): void {
+  gitLimiter.resetPeak()
+}
 
 /** Cancellation and timeout shared by a group of Git calls. */
 export interface GitOptions {
@@ -39,6 +89,68 @@ export interface WorktreeEntry {
   bare: boolean
   detached: boolean
   locked: boolean
+}
+
+/** How many Git processes one request started, grouped by subcommand. */
+export interface GitCallStats {
+  /** Every invocation, including the ones that failed. */
+  total: number
+  /** Invocation count per subcommand, such as `status` or `worktree list`. */
+  byCommand: Record<string, number>
+}
+
+const emptyStats = (): GitCallStats => ({ total: 0, byCommand: {} })
+
+/** Counters are process-wide on purpose: a test resets them around one request. */
+let stats: GitCallStats = emptyStats()
+
+/**
+ * Read a snapshot of the Git invocations since the last reset.
+ *
+ * The panel's cost is measured in Git processes, so tests assert on this rather
+ * than on internals. Each call returns a copy.
+ * @returns total count and the count per subcommand.
+ */
+export function gitCallStats(): GitCallStats {
+  return { total: stats.total, byCommand: { ...stats.byCommand } }
+}
+
+/** Forget every counted invocation. */
+export function resetGitCallStats(): void {
+  stats = emptyStats()
+}
+
+/**
+ * Name the Git subcommand an argument vector runs.
+ *
+ * Global options (`-C <dir>`, `-c <key=value>`, ...) come before the
+ * subcommand; worktree and remote subcommands are named with their action so a
+ * regression can tell `worktree list` from `worktree add`.
+ * @param args - argument vector, without the leading `git`.
+ * @returns the classification key.
+ */
+function commandOf(args: readonly string[]): string {
+  const withValue = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
+  let index = 0
+  while (index < args.length) {
+    const arg = args[index] ?? ''
+    if (withValue.has(arg)) {
+      index += 2
+      continue
+    }
+    if (arg.startsWith('-')) {
+      index += 1
+      continue
+    }
+    break
+  }
+  const command = args[index] ?? 'unknown'
+  const action = args[index + 1]
+  if (['worktree', 'remote', 'stash', 'submodule'].includes(command)
+    && action !== undefined && !action.startsWith('-')) {
+    return `${command} ${action}`
+  }
+  return command
 }
 
 /**
@@ -105,14 +217,19 @@ export function isInside(child: string, parent: string): boolean {
  */
 export async function git(args: readonly string[], options: GitOptions = {}): Promise<GitResult> {
   const { signal, timeoutMs = 120_000, allowFailure = false } = options
+  const command = commandOf(args)
+  stats.total += 1
+  stats.byCommand[command] = (stats.byCommand[command] ?? 0) + 1
   try {
-    const { stdout, stderr } = await run('git', args as string[], {
+    // Queue behind the global cap: a request that reads many worktrees must not
+    // start every process at once. The call's own timeout applies once it runs.
+    const { stdout, stderr } = await gitLimiter.run(() => run('git', args as string[], {
       signal,
       timeout: timeoutMs,
       encoding: 'utf8',
       maxBuffer: MAX_OUTPUT_BYTES,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    })
+    }))
     return { ok: true, stdout, stderr, detail: '' }
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string }

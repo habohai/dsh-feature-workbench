@@ -10,17 +10,69 @@ import type {
   GiteeTokenStatus,
   LocalRepository,
   PanelDocument,
+  PanelLegacyScan,
   PanelPulls,
   PanelSnapshot,
+  PanelWorkspaceDetail,
   SettingsSnapshot,
   WorkbenchConfigValues,
 } from '../panel-types.js'
+import { createReadCache } from '../read-cache.js'
 
 /** Route prefix of the read-only panel data. */
 const BASE = '/workspace/api'
 
 /** Route prefix of the routes that need configuration and credentials. */
 const SETTINGS_BASE = '/workspace/settings-api'
+
+/**
+ * How long a batch or a detail stays fresh.
+ *
+ * The Host caches a scan for the same window, so asking sooner would only return
+ * the same value; a visible tab catches up once the window passes.
+ */
+const READ_TTL_MS = 30_000
+
+/** Batch reads shared by every mounted panel surface, keyed by request URL. */
+const sharedReads = createReadCache<unknown>(READ_TTL_MS)
+
+/**
+ * Serve one batch read from a cache shared by every mounted panel surface.
+ *
+ * Opening the Session view and the management tab mounts two surfaces that want
+ * the same ownership and Session lists; without sharing them the project is
+ * read twice. Mutations and SSE changes clear this cache.
+ * @param key - request identity.
+ * @param run - the request to perform on a miss.
+ * @returns the response, possibly an earlier one issued by the other tab.
+ */
+function sharedGet<T>(key: string, run: () => Promise<T>): Promise<T> {
+  return sharedReads.load(key, run) as Promise<T>
+}
+
+/** One list response kept for the other tab. */
+const featureReads = createReadCache<PanelSnapshot>(READ_TTL_MS)
+
+/** Details the panel already fetched, keyed by Session and Workspace. */
+const detailReads = createReadCache<PanelWorkspaceDetail>(READ_TTL_MS)
+
+/** Self-heal runs already triggered per Session, so two tabs do not repeat one. */
+const cleanupRuns = new Map<string, Promise<{ removed: string[] }>>()
+
+/**
+ * Forget every shared batch after a mutation or an SSE change.
+ *
+ * A stale ownership list is worse than a duplicate request, so anything that
+ * changes state drops the cache instead of trusting its short TTL.
+ */
+export function invalidateSharedReads(): void {
+  sharedReads.clear()
+  featureReads.clear()
+  // A Workspace's repository table and documents change as often as the list:
+  // dropping the list but keeping a detail would show a card that disagrees with
+  // the header above it.
+  detailReads.clear()
+}
 
 /**
  * Call one Host route and unwrap its envelope.
@@ -49,18 +101,59 @@ async function callRoute<T>(method: string, params: Record<string, string | unde
  * Fetch one snapshot of the Session's project.
  * @param sessionId - Session the panel belongs to.
  * @param refresh - whether the Host should bypass its short-lived cache.
- * @returns workspaces, repository branches, documents, and legacy worktrees.
+ * @returns the card headers of every Workspace in the project.
  */
 export function fetchFeatures(
   sessionId: string | undefined,
   refresh: boolean,
-  options: { legacy?: boolean } = {},
 ): Promise<PanelSnapshot> {
-  return callRoute<PanelSnapshot>('workspaces', {
-    sessionId,
-    refresh: refresh ? '1' : undefined,
-    legacy: options.legacy === true ? '1' : '0',
-  })
+  const key = sessionId ?? ''
+  return featureReads.load(
+    key,
+    () => callRoute<PanelSnapshot>('workspaces', {
+      sessionId,
+      refresh: refresh ? '1' : undefined,
+    }),
+    { refresh },
+  )
+}
+
+/**
+ * Run the explicit `扫描遗留工作树` action.
+ *
+ * The Host caches the answer on disk for a day, so a second click inside that
+ * window runs no Git at all. Opening a tab never calls this.
+ * @param sessionId - Session whose project root to scan.
+ * @returns the stray worktrees and when they were read.
+ */
+export function fetchLegacyWorktrees(sessionId?: string): Promise<PanelLegacyScan> {
+  return callRoute<PanelLegacyScan>('legacy-worktrees', { sessionId })
+}
+
+/**
+ * Read one Workspace's detail: its repository table, documents, and Git state.
+ *
+ * The panel only asks for a Workspace whose card is expanded, so opening the
+ * page never pays for repositories nobody is looking at.
+ * @param sessionId - Session the panel belongs to.
+ * @param workspace - Workspace directory name.
+ * @param refresh - whether the Host should bypass its short-lived cache.
+ * @returns the detail payload for that Workspace.
+ */
+export function fetchWorkspaceDetail(
+  sessionId: string | undefined,
+  workspace: string,
+  refresh = false,
+): Promise<PanelWorkspaceDetail> {
+  const key = `${sessionId ?? ''}|${workspace}`
+  return detailReads.load(
+    key,
+    () => callRoute<PanelWorkspaceDetail>(`workspaces/${encodeURIComponent(workspace)}`, {
+      sessionId,
+      refresh: refresh ? '1' : undefined,
+    }),
+    { refresh },
+  )
 }
 
 /**
@@ -83,10 +176,17 @@ export function fetchDocument(
  * @param method - HTTP method.
  * @param path - route name below the settings prefix.
  * @param body - optional JSON body.
+ * @param options - set `invalidate: false` for a write that cannot change the
+ *   shared ownership and Session lists (a background self-heal, for example).
  * @returns the route value.
  * @throws with a readable message on transport or envelope failure.
  */
-async function callSettings<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function callSettings<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { invalidate?: boolean } = {},
+): Promise<T> {
   const url = new URL(`${SETTINGS_BASE}/${path}`, window.location.origin)
   const response = await fetch(url.toString(), {
     method,
@@ -103,6 +203,8 @@ async function callSettings<T>(method: string, path: string, body?: unknown): Pr
   const envelope = (await response.json()) as ApiEnvelope<T>
   if (!envelope.ok) throw new Error(envelope.error ?? '请求失败')
   if (envelope.value === undefined) throw new Error('响应缺少数据')
+  // Anything but a read may have changed the lists the other tab shares.
+  if (method !== 'GET' && options.invalidate !== false) invalidateSharedReads()
   return envelope.value
 }
 
@@ -154,10 +256,9 @@ export function fetchPulls(
   options: { scope?: 'session' | 'project' } = {},
 ): Promise<PanelPulls> {
   const scope = options.scope === 'session' ? '&scope=session' : ''
-  return callSettings<PanelPulls>(
-    'GET',
-    `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${scope}`,
-  )
+  const path = `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${scope}`
+  if (refresh) return callSettings<PanelPulls>('GET', path)
+  return sharedGet(path, () => callSettings<PanelPulls>('GET', path))
 }
 
 
@@ -249,10 +350,8 @@ export interface LiveSession {
  * @returns live sessions.
  */
 export function fetchSessions(sessionId: string | undefined, all = false): Promise<{ sessions: LiveSession[] }> {
-  return callSettings<{ sessions: LiveSession[] }>(
-    'GET',
-    `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}${all ? '&all=1' : ''}`,
-  )
+  const path = `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}${all ? '&all=1' : ''}`
+  return sharedGet(path, () => callSettings<{ sessions: LiveSession[] }>('GET', path))
 }
 
 /**
@@ -416,12 +515,28 @@ export interface LegacyReport {
 
 /** Remove empty DSH projects this plugin created for Workspaces. */
 export function cleanupProjects(sessionId?: string): Promise<{ removed: string[] }> {
-  return callSettings<{ removed: string[] }>('POST', `cleanup-projects?sessionId=${encodeURIComponent(sessionId ?? '')}`, {})
+  // Both tabs self-heal the same project on mount; one run per Session is
+  // enough, and it must not invalidate the batches the other tab is reading.
+  const key = sessionId ?? ''
+  const existing = cleanupRuns.get(key)
+  if (existing !== undefined) return existing
+  const task = callSettings<{ removed: string[] }>(
+    'POST',
+    `cleanup-projects?sessionId=${encodeURIComponent(key)}`,
+    {},
+    { invalidate: false },
+  ).catch((error: unknown) => {
+    cleanupRuns.delete(key)
+    throw error
+  })
+  cleanupRuns.set(key, task)
+  return task
 }
 
 /** Read the bindings that predate Workspace-created Sessions. */
 export function fetchLegacyBindings(sessionId?: string): Promise<LegacyReport> {
-  return callSettings<LegacyReport>('GET', `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+  const path = `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`
+  return sharedGet(path, () => callSettings<LegacyReport>('GET', path))
 }
 
 /** Move a bound Session into a Workspace-created Session that keeps a short digest. */
@@ -728,7 +843,8 @@ export interface BindingsSnapshot {
  * @returns remembered entries and the active one.
  */
 export function fetchBindings(sessionId: string | undefined): Promise<BindingsSnapshot> {
-  return callSettings<BindingsSnapshot>('GET', `bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+  const path = `bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`
+  return sharedGet(path, () => callSettings<BindingsSnapshot>('GET', path))
 }
 
 /**

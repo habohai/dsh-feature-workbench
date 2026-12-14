@@ -11,11 +11,11 @@
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import type { AgentLiveLike, WorkbenchContext } from './dsh.js'
 import { canonicalPath, isDirectory, pathExists } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
+import { pluginHomeDir } from './plugin-home.js'
 import { readSessionProjections } from './session-state.js'
 
 /** How many worktrees one Session remembers (most recent first). */
@@ -58,9 +58,7 @@ interface StoreFile {
  * @returns absolute path of the JSON file.
  */
 export function bindingsFile(): string {
-  const override = process.env.DSH_WORKBENCH_HOME
-  const base = override !== undefined && override !== '' ? override : join(homedir(), '.dsh', 'dsh-feature-workbench')
-  return join(base, 'sessions.json')
+  return join(pluginHomeDir(), 'sessions.json')
 }
 
 /**
