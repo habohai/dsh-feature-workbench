@@ -56,22 +56,19 @@ is_disposable() {
 
 # Pick the checkout whose `scripts/pre-commit` the hooks should point at.
 #
-# 1. The checkout this install runs from, unless it lives in a temporary
-#    directory and would take the hooks down with it.
-# 2. The checkout next to `$common`, which is where `.git` lives in a plain clone.
-# 3. Any worktree that survives. Needed because this repository's main checkout is
-#    marked `bare`, so there is no working copy next to `.git` at all and every
-#    real checkout is a linked worktree.
+# The choice must not depend on where the install happens to run: every worktree
+# shares one hooks directory, so "last install wins" would move the gate around
+# and could leave it pointing at a directory that is about to be deleted. It is
+# derived from the repository topology instead.
+#
+# 1. The checkout next to `$common`, which is where `.git` lives in a plain
+#    clone. This is the normal case and the canonical shape `../../scripts/...`.
+# 2. The first worktree that survives. Needed because this repository's main
+#    checkout is marked `bare`, so there is no working copy next to `.git` at
+#    all and every real checkout is a linked worktree. Agent worktrees under the
+#    temporary directory are skipped: a link into one dies with it and silently
+#    switches the gate off.
 choose_source() {
-  toplevel=$(git rev-parse --show-toplevel 2>/dev/null) || toplevel=
-  if [ -n "$toplevel" ]; then
-    toplevel=$(cd "$toplevel" && pwd -P) || toplevel=
-  fi
-  if [ -n "$toplevel" ] && ! is_disposable "$toplevel" && [ -f "$toplevel/scripts/pre-commit" ]; then
-    printf '%s\n' "$toplevel/scripts/pre-commit"
-    return 0
-  fi
-
   primary=$(dirname "$common")
   if [ -f "$primary/scripts/pre-commit" ]; then
     printf '%s\n' "$primary/scripts/pre-commit"
