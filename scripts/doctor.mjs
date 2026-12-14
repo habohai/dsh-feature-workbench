@@ -55,8 +55,14 @@ const HOOK_ENVIRONMENT = [
   'GIT_WORK_TREE',
 ]
 
-/** Usage text. */
-const USAGE = `用法: pnpm doctor [--fetch] [--json]
+/**
+ * Usage text.
+ *
+ * The `run` is not optional: pnpm ships its own `doctor` (installation
+ * diagnostics) and a built-in command is dispatched before a package script of
+ * the same name, so `pnpm doctor` never reaches this file.
+ */
+const USAGE = `用法: pnpm run doctor [--fetch] [--json]（pnpm 自带 \`pnpm doctor\`，所以脚本要用 run 调用）
 
 检查本地环境的三件事，每条一行结论，任一条不满足以非零退出：
 

@@ -258,7 +258,7 @@ pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/cli
 pnpm test             # 244 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
 pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开、正文进剪贴板
-pnpm doctor           # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
+pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
 ```
 
 `pnpm pr-link` 是给人用的绕行：**本仓库的 fine-grained PAT 没有 `Pull requests: write`，`gh pr create` 会被 GitHub 拒绝**，
@@ -273,11 +273,12 @@ pnpm doctor           # 环境体检：本地 main 漂移、上游配置多值�
 每次 push 与 PR 跑同一条 `pnpm install --frozen-lockfile && pnpm check`。`--no-verify` 能绕过本地钩子，
 但绕过的是唯一挡在假绿前面的检查：红了就修，别静默跳过。
 
-`pnpm doctor` 检查三件已经真实发生过的事：本地 `main` 是否落后/领先/分叉于 `origin/main`（事故：`main`
+`pnpm run doctor` 检查三件已经真实发生过的事：本地 `main` 是否落后/领先/分叉于 `origin/main`（事故：`main`
 卡在一个会清空 `src/` 的死提交上，存在了一整天）、每个分支的 `branch.<name>.remote` / `.merge` 是否单值
 （事故：`.git/config` 里重复的 `[branch "main"]` 让 `git pull` 报 `Cannot rebase onto multiple branches`）、
 以及 `pre-commit` / `pre-merge-commit` 是否已装、解析到 `scripts/pre-commit` 且内容逐字节一致（Git 对跑不起来
 的钩子静默跳过）。每条一行结论，失败时给出修法并以非零退出；默认离线，只有加 `--fetch` 才会 `git fetch`。
+**必须写 `pnpm run doctor`**：pnpm 自带同名的 `doctor`（检查 pnpm 安装本身），内置命令会先于同名脚本被派发。
 
 在 `main` 之外的 worktree 开发时，DSH 加载的是 profile `link:` 指向的那个检出，记得指过来再构建：
 

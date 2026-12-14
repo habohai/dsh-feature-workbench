@@ -417,7 +417,7 @@ describe('invocation', () => {
     const result = runDoctor(root, ['--help'])
 
     assert.equal(result.status, 0, output(result))
-    assert.match(result.stdout, /用法: pnpm doctor/)
+    assert.match(result.stdout, /用法: pnpm run doctor/)
   })
 
   test('an unknown option exits with a usage error', () => {
