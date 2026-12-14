@@ -9,7 +9,10 @@
 #
 # Git exports GIT_DIR, GIT_INDEX_FILE and friends to a hook. Anything the hook
 # runs inherits them, so the test suite's throwaway repositories would commit
-# into this one. Clearing them is mandatory, not tidiness.
+# into this one. Clearing them is mandatory, not tidiness. The identity gate
+# runs before the clear: `scripts/identity.mjs` strips the repository
+# variables for its own Git commands itself and keeps command-scope config, so
+# the rule for which variables to keep lives only there.
 
 # The shared hook is a relative symlink into the checkout that owns
 # `scripts/pre-commit`; the identity rule lives next to that file, so follow
@@ -34,8 +37,6 @@ case $0 in
 esac
 script_dir=$(cd "$(dirname "$(resolve_self "$hook_path")")" 2>/dev/null && pwd -P)
 
-unset $(git rev-parse --local-env-vars)
-
 cd "$(git rev-parse --show-toplevel)" || exit 0
 
 identity_script=$script_dir/identity.mjs
@@ -49,6 +50,11 @@ if [ ! -f "$identity_script" ]; then
   exit 1
 fi
 node "$identity_script" || exit 1
+
+# Now that the identity gate has judged the effective identity, clear every
+# repository-local variable (including command-scope config) before the checks:
+# fixture commits in the test suite must not inherit this repository or `git -c`.
+unset $(git rev-parse --local-env-vars)
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "pre-commit: pnpm not found; skipping checks" >&2
