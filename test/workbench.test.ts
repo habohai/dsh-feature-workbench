@@ -37,10 +37,11 @@ import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/pa
 import { legacyScanFile } from '../src/legacy-scan.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
-import { canonicalPath, currentBranch, gitCallStats, isDirty, resetGitCallStats } from '../src/git.js'
+import { canonicalPath, configureGitConcurrency, currentBranch, git, gitCallStats, gitConcurrencyLimit, gitConcurrencyState, isDirty, resetGitCallStats, resetGitConcurrencyPeak } from '../src/git.js'
 import type { GitCallStats } from '../src/git.js'
 import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
 import { branchForFeature, docRelativePath, requireWorkspaceName, slugify } from '../src/layout.js'
+import { createPerfTimer } from '../src/perf.js'
 
 const run = promisify(execFile)
 
@@ -887,6 +888,44 @@ describe('git call counter', () => {
     resetGitCallStats()
     assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} })
   })
+
+  test('git calls never exceed the configured concurrency limit', { timeout: 60_000 }, async () => {
+    const previous = gitConcurrencyLimit()
+    try {
+      configureGitConcurrency(2)
+      resetGitConcurrencyPeak()
+      resetGitCallStats()
+      // Every Git process starts through `git()`, so eight concurrent readers
+      // are eight candidates for the limiter's two slots.
+      const results = await Promise.all(Array.from({ length: 8 }, () => git(['--version'])))
+      assert.equal(results.every(result => result.ok), true, 'every limiter slot drains')
+      const stats = gitCallStats()
+      assert.ok(stats.total > 0, 'the limiter still runs the calls it bounds')
+      assert.equal(stats.total, 8)
+      const state = gitConcurrencyState()
+      assert.ok(state.peak >= 1, `a call actually ran: ${JSON.stringify(state)}`)
+      assert.ok(state.peak <= 2, `peak ${state.peak} must stay inside the configured limit: ${JSON.stringify(state)}`)
+    } finally {
+      configureGitConcurrency(previous)
+    }
+  })
+
+  test('the concurrency limit is a setting, bounded when it is unusable', async () => {
+    assert.equal(normalizeConfig({}).gitConcurrency, 4, 'four Git processes by default')
+    assert.equal(normalizeConfig({ gitConcurrency: 2 }).gitConcurrency, 2)
+    assert.equal(normalizeConfig({ gitConcurrency: 0 }).gitConcurrency, 4, 'zero is not a usable cap')
+    assert.equal(normalizeConfig({ gitConcurrency: 'many' }).gitConcurrency, 4)
+    assert.equal(normalizeConfig({ gitConcurrency: 64 }).gitConcurrency, 4, 'an absurd cap falls back to the default')
+
+    const root = await tempProject()
+    const previous = gitConcurrencyLimit()
+    try {
+      install(root, { gitConcurrency: 3 })
+      assert.equal(gitConcurrencyLimit(), 3, 'installing the plugin applies its configured cap')
+    } finally {
+      configureGitConcurrency(previous)
+    }
+  })
 })
 
 /** The panel route a harness registered, asserted to exist. */
@@ -1034,8 +1073,8 @@ describe('panel read path', () => {
       const bytes = await readFile(ledgerFile(), 'utf8')
       const info = await stat(ledgerFile())
       resetGitCallStats()
-      const sessionTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&legacy=0')
-      const adminTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&legacy=1')
+      const sessionTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      const adminTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
       assert.equal(sessionTab.ok, true)
       assert.equal(adminTab.ok, true)
 
@@ -1123,31 +1162,31 @@ describe('panel list and detail', () => {
     built.addSession('session-worker', join(root, 'feat-one'))
     const route = panelRouteOf(built)
 
-    for (const legacy of ['0', '1']) {
-      resetGitCallStats()
-      const body = await panelEnvelope(route, `/workspace/api/workspaces?sessionId=s1&legacy=${legacy}`)
-      assert.equal(body.ok, true, body.error ?? '')
-      const row = body.value.workspaces.find((workspace: { name: string }) => workspace.name === 'feat-one')
-      assert.equal(row.name, 'feat-one')
-      assert.equal(row.dir, await canonicalPath(join(root, 'feat-one')))
-      // Name, branch, repository count, binding, and Session attribution: the
-      // fields a card header can paint without any detail request.
-      assert.equal(row.repoCount, 2)
-      assert.deepEqual(row.branches, ['feat/one'])
-      assert.equal(row.owner, 'session-worker')
-      assert.deepEqual(row.sessions, ['session-worker'])
-      // Nothing that belongs to a detail response may ride along.
-      assert.equal('repos' in row, false, 'no repository table in the list')
-      assert.equal('docs' in row, false, 'no document list in the list')
-      assert.equal('references' in row, false, 'no reference repositories in the list')
-      assert.equal('dirty' in row, false, 'no dirty flag in the list')
-      assert.equal('release' in row, false, 'no integration/release state in the list')
-      assert.equal('integrationBranch' in row, false, 'no integration branch in the list')
-
-      const stats = gitCallStats()
-      assert.equal(stats.byCommand['status'] ?? 0, 0, `legacy=${legacy}: the list path must not run git status`)
-      assertGitBudget(`list (legacy=${legacy})`, stats, 2, LIST_BUDGET)
-    }
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    const row = body.value.workspaces.find((workspace: { name: string }) => workspace.name === 'feat-one')
+    assert.equal(row.name, 'feat-one')
+    assert.equal(row.dir, await canonicalPath(join(root, 'feat-one')))
+    // Name, branch, repository count, binding, and Session attribution: the
+    // fields a card header can paint without any detail request.
+    assert.equal(row.repoCount, 2)
+    assert.deepEqual(row.branches, ['feat/one'])
+    assert.equal(row.owner, 'session-worker')
+    assert.deepEqual(row.sessions, ['session-worker'])
+    // Nothing that belongs to a detail response may ride along.
+    assert.equal('repos' in row, false, 'no repository table in the list')
+    assert.equal('docs' in row, false, 'no document list in the list')
+    assert.equal('references' in row, false, 'no reference repositories in the list')
+    assert.equal('dirty' in row, false, 'no dirty flag in the list')
+    assert.equal('release' in row, false, 'no integration/release state in the list')
+    assert.equal('integrationBranch' in row, false, 'no integration branch in the list')
+    // A miss really did the work: with a cache hit the budget below would pass
+    // by doing nothing, which is the tautology this assertion rules out.
+    const stats = gitCallStats()
+    assert.ok(stats.total > 0, `a cold list reads Git: ${JSON.stringify(stats.byCommand)}`)
+    assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path must not run git status')
+    assertGitBudget('list of one Workspace with two worktrees', stats, 2, LIST_BUDGET)
   })
 
   test('the detail request describes one workspace, with its repositories, documents and dirty state', { timeout: 60_000 }, async () => {
@@ -1278,13 +1317,14 @@ describe('panel list and detail', () => {
     const route = panelRouteOf(built)
 
     resetGitCallStats()
-    // The management tab asks with `legacy=1`; the list must ignore it now that
-    // the walk is its own action.
-    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&legacy=1')
+    // Opening the management tab is a plain list read: the legacy walk is its
+    // own explicit action, so nothing here scans the root.
+    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
     assert.equal(body.ok, true, body.error ?? '')
     assert.equal('legacy' in body.value, false, 'the list no longer carries a legacy walk')
     assert.deepEqual(body.value.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-one'])
     const stats = gitCallStats()
+    assert.ok(stats.total > 0, `a cold list reads Git: ${JSON.stringify(stats.byCommand)}`)
     assert.equal(
       stats.byCommand['worktree list'] ?? 0,
       1,
@@ -1417,6 +1457,57 @@ describe('panel list and detail', () => {
     )
   })
 
+  test('the fixed nine-Workspace fixture stays inside the spec\'s absolute Git caps', { timeout: 180_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    // The spec's absolute numbers are defined on 9 Workspaces / 18 worktrees, so
+    // build exactly that: two slots of one repository in each Workspace.
+    for (let index = 1; index <= 9; index += 1) {
+      const name = `feat-${String(index).padStart(2, '0')}`
+      const created = await call(built, 'workspace_create', {
+        workspace: name,
+        repos: [
+          { name: 'taichu-info' },
+          { name: 'taichu-info', slot: 'info-two', branch: `feat/${name}-two` },
+        ],
+      }, root)
+      assert.equal(created.ok, true, `${name}: ${created.error ?? ''}`)
+    }
+    const route = panelRouteOf(built)
+    // The Session sits in one Workspace, as it would on the Session tab.
+    built.setCwd(join(root, 'feat-01'))
+    const sessionId = 'session-under-test'
+
+    resetGitCallStats()
+    const list = await panelEnvelope(route, `/workspace/api/workspaces?sessionId=${sessionId}`)
+    assert.equal(list.ok, true, list.error ?? '')
+    assert.equal(list.value.workspaces.length, 9)
+    assert.equal(list.value.boundWorkspace, 'feat-01')
+    const listStats = gitCallStats()
+    assert.equal(listStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+    // Both guards are asserted: the formula, and the absolute cap it reduces to
+    // on this fixture.
+    assertGitBudget('management list on the fixed fixture', listStats, 18, LIST_BUDGET)
+    assert.ok(
+      listStats.total <= 20,
+      `management list spent ${listStats.total} Git calls, cap 20 [calls: ${JSON.stringify(listStats.byCommand)}]`,
+    )
+
+    resetGitCallStats()
+    const detail = await panelEnvelope(route, `/workspace/api/workspaces/feat-01?sessionId=${sessionId}`)
+    assert.equal(detail.ok, true, detail.error ?? '')
+    const detailStats = gitCallStats()
+    assert.ok(detailStats.total > 0, 'a cold detail reads Git')
+    assertGitBudget('detail on the fixed fixture', detailStats, 2, DETAIL_BUDGET)
+    // The Session page is the list plus the one open card's detail.
+    const page = listStats.total + detailStats.total
+    assert.ok(
+      page <= 26,
+      `Session page spent ${page} Git calls, cap 26 [list ${listStats.total} + detail ${detailStats.total}]`,
+    )
+  })
+
   test('?perf=1 adds stage timings, and a normal open carries no timing fields', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))
@@ -1466,6 +1557,44 @@ describe('panel list and detail', () => {
   })
 })
 
+describe('perf timer', () => {
+  test('a disabled timer reads no clock and reports zeros', async () => {
+    const realNow = performance.now
+    let reads = 0
+    performance.now = () => {
+      reads += 1
+      return realNow.call(performance)
+    }
+    try {
+      const timer = createPerfTimer(false)
+      assert.equal(timer.enabled, false)
+      assert.equal(await timer.time('scan', async () => 'value'), 'value')
+      const report = timer.report({ ok: true, value: { text: 'x'.repeat(1024) } })
+      assert.deepEqual(report, {
+        totalMs: 0,
+        stagesMs: { scan: 0, titles: 0, projection: 0, serialize: 0 },
+      })
+      // The comment on the module promises this: a request without `?perf=1`
+      // pays no clock reads, so the implementation and the contract agree.
+      assert.equal(reads, 0, 'a normal open never reads the clock')
+    } finally {
+      performance.now = realNow
+    }
+  })
+
+  test('an enabled timer measures the stages it ran and the serialization', async () => {
+    const timer = createPerfTimer(true)
+    assert.equal(timer.enabled, true)
+    assert.equal(await timer.time('scan', async () => 42), 42)
+    const report = timer.report({ ok: true, value: { text: 'x'.repeat(1024) } })
+    assert.deepEqual(Object.keys(report.stagesMs).sort(), ['projection', 'scan', 'serialize', 'titles'])
+    for (const [stage, ms] of Object.entries(report.stagesMs)) {
+      assert.ok(Number.isFinite(ms) && ms >= 0, `${stage}: ${ms}`)
+    }
+    assert.ok(Number.isFinite(report.totalMs) && report.totalMs >= 0, `total: ${report.totalMs}`)
+  })
+})
+
 describe('gitee and settings', () => {
   test('parses Gitee remotes and matches pulls by branch', () => {
     assert.deepEqual(parseGiteeRemote('https://gitee.com/acme/taichu-info.git'), { host: 'gitee.com', owner: 'acme', repo: 'taichu-info' })
@@ -1500,15 +1629,17 @@ describe('gitee and settings', () => {
       built.ctx,
       settings,
       {},
-      fakeRequest('POST', '/workspace/settings-api/settings', { branchPrefix: 'workspace', autoEnter: true }),
+      fakeRequest('POST', '/workspace/settings-api/settings', { branchPrefix: 'workspace', autoEnter: true, gitConcurrency: 2 }),
       second.res,
     )
-    const saved = JSON.parse(second.read()) as { ok: boolean; value: { config: { branchPrefix: string; autoEnter: boolean; overridden: boolean }, overridden: boolean } }
+    const saved = JSON.parse(second.read()) as { ok: boolean; value: { config: { branchPrefix: string; autoEnter: boolean; gitConcurrency: number; overridden: boolean }, overridden: boolean } }
     assert.equal(saved.ok, true)
     assert.equal(saved.value.config.branchPrefix, 'workspace')
     assert.equal(saved.value.config.autoEnter, true)
+    assert.equal(saved.value.config.gitConcurrency, 2, 'the Git concurrency cap is editable')
     assert.equal(saved.value.overridden, true)
     assert.deepEqual(built.storedConfig().branchPrefix, 'workspace')
+    assert.equal(built.storedConfig().gitConcurrency, 2)
 
     const invalid = fakeResponse()
     await handleSettingsRequest(
@@ -1521,6 +1652,18 @@ describe('gitee and settings', () => {
     const error = JSON.parse(invalid.read()) as { ok: boolean; error: string }
     assert.equal(error.ok, false)
     assert.match(error.error, /gitTimeoutMs/u)
+
+    const invalidConcurrency = fakeResponse()
+    await handleSettingsRequest(
+      built.ctx,
+      settings,
+      {},
+      fakeRequest('POST', '/workspace/settings-api/settings', { gitConcurrency: 2.5 }),
+      invalidConcurrency.res,
+    )
+    const concurrencyError = JSON.parse(invalidConcurrency.read()) as { ok: boolean; error: string }
+    assert.equal(concurrencyError.ok, false)
+    assert.match(concurrencyError.error, /gitConcurrency/u)
   })
 
   test('stores and clears the Gitee token through the credential seam', async () => {
@@ -2127,7 +2270,7 @@ describe('stale projection ownership', () => {
       write(chunk: string) { body += chunk; return true },
       end(chunk?: string) { if (typeof chunk === 'string') body += chunk },
     }
-    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-under-test&legacy=0' }
+    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-under-test' }
     await handlePanelRequest(built.ctx, normalizeConfig({ root }), req as never, res as never)
     const value = (JSON.parse(body) as { value: { workspaces: Array<{ name: string, owner?: string }> } }).value
     assert.equal(value.workspaces.find(row => row.name === 'faq-token')?.owner, undefined)

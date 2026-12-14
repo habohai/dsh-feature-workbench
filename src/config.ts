@@ -19,6 +19,8 @@ export interface WorkbenchSettings {
   autoEnter: boolean
   /** Timeout for one Git invocation. */
   gitTimeoutMs: number
+  /** How many Git processes may run at once, across every request. */
+  gitConcurrency: number
   /** Gitee instances whose remotes get a PR column; `gitee.com` covers the SaaS instance. */
   giteeHosts: string[]
   /** GitHub instances whose remotes get a PR column; `github.com` covers the SaaS instance. */
@@ -33,9 +35,13 @@ export const DEFAULTS: Readonly<WorkbenchSettings> = Object.freeze({
   promptSection: true,
   autoEnter: false,
   gitTimeoutMs: 120_000,
+  gitConcurrency: 4,
   giteeHosts: ['gitee.com'],
   githubHosts: ['github.com'],
 })
+
+/** Largest Git concurrency a settings value may ask for. */
+const MAX_GIT_CONCURRENCY = 32
 
 /** One Gitee instance host, optionally with a port and no scheme. */
 const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/u
@@ -90,6 +96,7 @@ export function normalizeConfig(raw: unknown): WorkbenchSettings {
     }
   }
   const timeout = Number(value.gitTimeoutMs)
+  const concurrency = Number(value.gitConcurrency)
   return {
     giteeHosts: normalizeHosts(value.giteeHosts),
     githubHosts: normalizeHosts(value.githubHosts ?? DEFAULTS.githubHosts, 'githubHosts', DEFAULTS.githubHosts),
@@ -99,5 +106,8 @@ export function normalizeConfig(raw: unknown): WorkbenchSettings {
     promptSection: typeof value.promptSection === 'boolean' ? value.promptSection : DEFAULTS.promptSection,
     autoEnter: typeof value.autoEnter === 'boolean' ? value.autoEnter : DEFAULTS.autoEnter,
     gitTimeoutMs: Number.isFinite(timeout) && timeout >= 5_000 ? timeout : DEFAULTS.gitTimeoutMs,
+    gitConcurrency: Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= MAX_GIT_CONCURRENCY
+      ? concurrency
+      : DEFAULTS.gitConcurrency,
   }
 }

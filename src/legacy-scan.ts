@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
 import type { PanelLegacy, PanelLegacyScan } from './panel-types.js'
 import { pluginHomeDir } from './plugin-home.js'
+import { createReadCache } from './read-cache.js'
 import { findLegacyWorktrees } from './workspaces.js'
 
 /** How long an explicit scan answer is reused before the action walks again. */
@@ -33,8 +34,14 @@ interface StoredFile {
 /** Serialises writes so a scan of one root cannot erase another's answer. */
 let writeChain: Promise<void> = Promise.resolve()
 
-/** Scans currently walking the same root share one result. */
-const inflight = new Map<string, Promise<PanelLegacyScan>>()
+/**
+ * Walks already running.
+ *
+ * The reuse window is the answer's disk timestamp, so the cache here supplies
+ * the other half of the shared read-cache contract: two clicks on the same
+ * button share one walk.
+ */
+const walking = createReadCache<StoredScan>(LEGACY_SCAN_TTL_MS)
 
 /**
  * Path of the legacy-scan cache.
@@ -106,21 +113,20 @@ export async function scanLegacyWorktrees(
   if (stored !== undefined && isFresh(stored, Date.now())) {
     return { root, legacy: stored.legacy, scannedAt: stored.at, cached: true }
   }
-  // Two clicks on the same button share one walk.
-  const pending = inflight.get(root)
-  if (pending !== undefined) return pending
-  const run = findLegacyWorktrees(root, settings, { signal: options.signal }).then(async (legacy) => {
+  // The disk answer is stale or gone, so anything remembered for this root is
+  // stale too and a new walk has to happen. An in-flight walk has no entry yet,
+  // so it is kept and joined instead of being restarted.
+  if (walking.read(root) !== undefined) walking.delete(root)
+  const fresh = await walking.load(root, async () => {
+    const legacy = await findLegacyWorktrees(root, settings, { signal: options.signal })
     const at = new Date().toISOString()
     // Re-read before writing: a concurrent scan of another root may have landed.
     const next = await readStore()
     next.roots[root] = { at, legacy }
     await writeStore(next)
-    return { root, legacy, scannedAt: at, cached: false }
-  }).finally(() => {
-    inflight.delete(root)
+    return { at, legacy }
   })
-  inflight.set(root, run)
-  return run
+  return { root, legacy: fresh.legacy, scannedAt: fresh.at, cached: false }
 }
 
 /**
@@ -131,6 +137,8 @@ export async function scanLegacyWorktrees(
  * @param root - project root, or every root when omitted.
  */
 export async function invalidateLegacyScan(root?: string): Promise<void> {
+  if (root === undefined) walking.clear()
+  else walking.delete(root)
   const store = await readStore()
   if (root === undefined) {
     if (Object.keys(store.roots).length === 0) return

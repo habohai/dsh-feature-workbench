@@ -29,30 +29,59 @@ import { describeReferences } from './refs.js'
 import { releaseStatus } from './integration.js'
 import { publishWorkbenchChange } from './events.js'
 import { invalidateLegacyScan } from './legacy-scan.js'
+import { createReadCache } from './read-cache.js'
 
 /** Largest document the panel serves to the browser. */
 export const MAX_DOCUMENT_BYTES = 512 * 1024
 
-/** How long one scan is reused for repeated panel loads. */
+/** How long one scan or detail is reused for repeated panel loads. */
 const CACHE_TTL_MS = 30_000
 
-/** Stale window served immediately while a refresh runs behind the request. */
-const STALE_TTL_MS = 10 * 60_000
+/** Workspace details: two open cards and a remount share one read. */
+const detailCache = createReadCache<PanelWorkspaceDetail>(CACHE_TTL_MS)
 
-/** One cached Workspace detail and the time it was produced. */
-interface DetailCacheEntry {
-  at: number
-  value: PanelWorkspaceDetail
+/** Raw scans, so the panel and the PR column do not walk the project twice. */
+const scanCache = createReadCache<Awaited<ReturnType<typeof scanProject>>>(CACHE_TTL_MS)
+
+/** Which slices of the project one scan covered. */
+interface ScanSlices {
+  /** Whether `git status` was read. */
+  status: 0 | 1
+  /** Whether the scan stopped at card headers. */
+  light: 0 | 1
 }
 
-/** Details already read, keyed by project root and Workspace name. */
-const detailCache = new Map<string, DetailCacheEntry>()
-/** Details currently being read, so two cards of one Workspace share the read. */
-const detailInflight = new Map<string, Promise<PanelWorkspaceDetail>>()
+/** Every slice combination a scan can cover, narrowest first. */
+const SCAN_SLICES: readonly ScanSlices[] = [
+  { status: 0, light: 0 },
+  { status: 0, light: 1 },
+  { status: 1, light: 0 },
+  { status: 1, light: 1 },
+]
 
-/** Shared raw scans, so the panel and the PR column do not scan twice. */
-const scanCache = new Map<string, { at: number, value: Awaited<ReturnType<typeof scanProject>> }>()
-const scanInflight = new Map<string, Promise<Awaited<ReturnType<typeof scanProject>>>>()
+/**
+ * Cache key of one scan.
+ *
+ * The key names the project and the slices the scan covered; the root alone is
+ * not a key, because one project holds a status and a status-less scan at once.
+ * @param root - canonical project root.
+ * @param slices - what the scan read.
+ * @returns the cache key.
+ */
+function scanKeyOf(root: string, slices: ScanSlices): string {
+  return `${root}|${slices.status}|${slices.light}`
+}
+
+/**
+ * Whether a cached scan already read everything a request needs.
+ * @param have - slices a cached scan covered.
+ * @param want - slices the request asks for.
+ * @returns whether the cached value can answer the request.
+ */
+function scanCovers(have: ScanSlices, want: ScanSlices): boolean {
+  // A status read answers a status-less one; a full scan answers a light one.
+  return have.status >= want.status && have.light <= want.light
+}
 
 /**
  * Scan the project once and reuse the result briefly.
@@ -61,57 +90,44 @@ const scanInflight = new Map<string, Promise<Awaited<ReturnType<typeof scanProje
  * caching the raw scan keeps the two requests from walking the project twice.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param options - status, legacy worktrees, cache bypass, and cancellation.
+ * @param options - status, cache bypass, and cancellation. The legacy walk is
+ *   its own explicit action, so this cache never covers it.
  * @returns the raw scan.
  */
 export async function scanProjectCached(
   root: string,
   settings: WorkbenchSettings,
-  options: { includeStatus?: boolean, includeLegacy?: boolean, lightweight?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+  options: { includeStatus?: boolean, lightweight?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
 ): Promise<Awaited<ReturnType<typeof scanProject>>> {
-  const status = options.includeStatus === true ? 1 : 0
-  const legacy = options.includeLegacy === false ? 0 : 1
-  const light = options.lightweight === true ? 1 : 0
-  const key = `${root}|${status}|${legacy}|${light}`
-  // A scan that already read a superset of the slices can serve a narrower
-  // request: a status read covers a status-less one, a legacy walk covers a list
-  // that skips it, and a full scan covers a lightweight one.
-  const supersets: string[] = []
-  for (const scannedStatus of [0, 1]) {
-    for (const scannedLegacy of [0, 1]) {
-      for (const scannedLight of [0, 1]) {
-        if (scannedStatus < status || scannedLegacy < legacy || scannedLight > light) continue
-        if (scannedStatus === status && scannedLegacy === legacy && scannedLight === light) continue
-        supersets.push(`${root}|${scannedStatus}|${scannedLegacy}|${scannedLight}`)
-      }
-    }
+  const want: ScanSlices = {
+    status: options.includeStatus === true ? 1 : 0,
+    light: options.lightweight === true ? 1 : 0,
   }
-  let cached = scanCache.get(key)
+  const key = scanKeyOf(root, want)
+  // A scan that already read a superset of the slices can serve a narrower
+  // request, so a full scan can answer the light list without reading the
+  // project again.
+  let cached = options.refresh === true ? undefined : scanCache.read(key)
   if (cached === undefined && options.refresh !== true) {
-    for (const candidate of supersets) {
-      const hit = scanCache.get(candidate)
-      if (hit !== undefined && Date.now() - hit.at < CACHE_TTL_MS) {
-        cached = hit
+    for (const candidate of SCAN_SLICES) {
+      if (!scanCovers(candidate, want)) continue
+      if (candidate.status === want.status && candidate.light === want.light) continue
+      const hit = scanCache.entry(scanKeyOf(root, candidate))
+      if (hit !== undefined && scanCache.fresh(hit)) {
+        cached = hit.value
         break
       }
     }
   }
-  if (options.refresh !== true && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
-  const pending = scanInflight.get(key)
-  if (pending !== undefined) return pending
-  const run = scanProject(root, settings, {
+  if (cached !== undefined) return cached
+  return scanCache.load(key, () => scanProject(root, settings, {
     includeStatus: options.includeStatus === true,
-    includeLegacy: options.includeLegacy !== false,
+    // Only the explicit legacy action walks the project root; a cached scan
+    // never pays for it, whichever slices it is asked to cover.
+    includeLegacy: false,
     lightweight: options.lightweight === true,
     signal: options.signal,
-  }).then((value) => {
-    scanCache.set(key, { at: Date.now(), value })
-    return value
-  }).finally(() => {
-    scanInflight.delete(key)
-  })
-  scanInflight.set(key, run)
-  return run
+  }), { refresh: options.refresh })
 }
 
 /**
@@ -167,8 +183,6 @@ export async function scanPanelList(
 ): Promise<PanelSnapshot> {
   const scan = await scanProjectCached(root, settings, {
     includeStatus: false,
-    // Stray worktrees are found by the explicit scan, never by opening a tab.
-    includeLegacy: false,
     lightweight: true,
     ...(options.refresh === true ? { refresh: true } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -215,19 +229,13 @@ export async function scanPanelDetail(
   const name = requireWorkspaceName(slot)
   if (!(await isWorkspaceDirectory(join(root, name)))) throw new Error(`没有名为 ${name} 的 Workspace`)
   const key = `${root}|detail|${name}`
-  const cached = detailCache.get(key)
-  if (options.refresh !== true && cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.value
-  // Two cards that expand at once ask for the same Workspace; they share one read.
-  const pending = detailInflight.get(key)
-  if (pending !== undefined) return pending
-  const run = readPanelWorkspace(root, settings, name, options.signal).then((value) => {
-    detailCache.set(key, { at: Date.now(), value })
-    return value
-  }).finally(() => {
-    detailInflight.delete(key)
-  })
-  detailInflight.set(key, run)
-  return run
+  // Two cards that expand at once ask for the same Workspace; the cache shares
+  // one read between them, and a warm re-expansion costs nothing.
+  return detailCache.load(
+    key,
+    () => readPanelWorkspace(root, settings, name, options.signal),
+    { refresh: options.refresh },
+  )
 }
 
 /**
@@ -297,18 +305,14 @@ export function invalidatePanel(root?: string): void {
   void invalidateLegacyScan(root).catch(() => undefined)
   if (root === undefined) {
     detailCache.clear()
-    detailInflight.clear()
     scanCache.clear()
-    scanInflight.clear()
     return
   }
   // Cache keys are `<root>|...`, never the bare root: deleting the root itself
   // would leave every variant in place, so a cache hit outlived the change that
   // should have invalidated it.
-  for (const key of [...detailCache.keys()]) if (key.startsWith(`${root}|`)) detailCache.delete(key)
-  for (const key of [...detailInflight.keys()]) if (key.startsWith(`${root}|`)) detailInflight.delete(key)
-  for (const key of [...scanCache.keys()]) if (key.startsWith(`${root}|`)) scanCache.delete(key)
-  for (const key of [...scanInflight.keys()]) if (key.startsWith(`${root}|`)) scanInflight.delete(key)
+  detailCache.deleteWhere(key => key.startsWith(`${root}|`))
+  scanCache.deleteWhere(key => key.startsWith(`${root}|`))
 }
 
 /**

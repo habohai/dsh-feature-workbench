@@ -55,7 +55,9 @@ function elapsed(from: number): number {
  * @returns a timer that does nothing when disabled.
  */
 export function createPerfTimer(enabled: boolean): PerfTimer {
-  const started = performance.now()
+  // A disabled timer must not read the clock even once: the contract above is
+  // that a normal request pays nothing for the probe.
+  const started = enabled ? performance.now() : 0
   const stagesMs: Record<PerfStage, number> = { scan: 0, titles: 0, projection: 0, serialize: 0 }
   return {
     enabled,
@@ -70,6 +72,7 @@ export function createPerfTimer(enabled: boolean): PerfTimer {
       }
     },
     report(payload) {
+      if (!enabled) return { totalMs: 0, stagesMs: { ...stagesMs } }
       const begin = performance.now()
       JSON.stringify(payload)
       stagesMs.serialize += elapsed(begin)

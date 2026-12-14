@@ -10,11 +10,61 @@ import { execFile } from 'node:child_process'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { createLimiter } from './async.js'
 
 const run = promisify(execFile)
 
 /** Output cap for one Git invocation. */
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+
+/** Default number of Git processes allowed to run at once. */
+export const DEFAULT_GIT_CONCURRENCY = 4
+
+/** Every Git process queues at this one limiter, so the cap is global. */
+const gitLimiter = createLimiter(DEFAULT_GIT_CONCURRENCY)
+
+/**
+ * Change how many Git processes may run at once.
+ *
+ * One page open used to start dozens of processes at the same time; the cap is
+ * read from the plugin settings and applied to every call because this module is
+ * the only place that spawns Git.
+ * @param limit - new cap; below one is treated as one.
+ */
+export function configureGitConcurrency(limit: number): void {
+  gitLimiter.setLimit(limit)
+}
+
+/**
+ * Current concurrency cap.
+ * @returns the cap in force.
+ */
+export function gitConcurrencyLimit(): number {
+  return gitLimiter.limit
+}
+
+/** Observed use of the Git concurrency cap. */
+export interface GitConcurrencyState {
+  /** Cap in force. */
+  limit: number
+  /** Calls holding a slot right now. */
+  active: number
+  /** Highest number of calls that held a slot at once since the last reset. */
+  peak: number
+}
+
+/**
+ * Read the limiter's current and peak occupancy.
+ * @returns the limiter state.
+ */
+export function gitConcurrencyState(): GitConcurrencyState {
+  return { limit: gitLimiter.limit, active: gitLimiter.active(), peak: gitLimiter.peak() }
+}
+
+/** Forget the observed peak, so one test can measure its own calls. */
+export function resetGitConcurrencyPeak(): void {
+  gitLimiter.resetPeak()
+}
 
 /** Cancellation and timeout shared by a group of Git calls. */
 export interface GitOptions {
@@ -171,13 +221,15 @@ export async function git(args: readonly string[], options: GitOptions = {}): Pr
   stats.total += 1
   stats.byCommand[command] = (stats.byCommand[command] ?? 0) + 1
   try {
-    const { stdout, stderr } = await run('git', args as string[], {
+    // Queue behind the global cap: a request that reads many worktrees must not
+    // start every process at once. The call's own timeout applies once it runs.
+    const { stdout, stderr } = await gitLimiter.run(() => run('git', args as string[], {
       signal,
       timeout: timeoutMs,
       encoding: 'utf8',
       maxBuffer: MAX_OUTPUT_BYTES,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    })
+    }))
     return { ok: true, stdout, stderr, detail: '' }
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string }
