@@ -22,6 +22,63 @@ const BASE = '/workspace/api'
 /** Route prefix of the routes that need configuration and credentials. */
 const SETTINGS_BASE = '/workspace/settings-api'
 
+/** How long a batch read stays shared between the two mounted panel tabs. */
+const SHARED_READ_TTL_MS = 5_000
+
+/** One response kept for the other tab; the key is the request URL. */
+const sharedReads = new Map<string, { at: number; value: unknown }>()
+const sharedInflight = new Map<string, Promise<unknown>>()
+
+/**
+ * Serve one batch read from a cache shared by every mounted panel surface.
+ *
+ * Opening the Session view and the management tab mounts two surfaces that want
+ * the same ownership and Session lists; without sharing them the project is
+ * read twice. Mutations and SSE changes clear this cache.
+ * @param key - request identity.
+ * @param run - the request to perform on a miss.
+ * @returns the response, possibly an earlier one issued by the other tab.
+ */
+function sharedGet<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const cached = sharedReads.get(key)
+  if (cached !== undefined && Date.now() - cached.at < SHARED_READ_TTL_MS) return Promise.resolve(cached.value as T)
+  const pending = sharedInflight.get(key)
+  if (pending !== undefined) return pending as Promise<T>
+  const task = run().then((value) => {
+    sharedReads.set(key, { at: Date.now(), value })
+    return value
+  }).finally(() => {
+    sharedInflight.delete(key)
+  })
+  sharedInflight.set(key, task)
+  return task
+}
+
+/** One list response kept for the other tab, with what it already contains. */
+interface FeatureRead {
+  at: number
+  includesLegacy: boolean
+  value: PanelSnapshot
+}
+
+const featureReads = new Map<string, FeatureRead>()
+const featureInflight = new Map<string, { includesLegacy: boolean; promise: Promise<PanelSnapshot> }>()
+
+/** Self-heal runs already triggered per Session, so two tabs do not repeat one. */
+const cleanupRuns = new Map<string, Promise<{ removed: string[] }>>()
+
+/**
+ * Forget every shared batch after a mutation or an SSE change.
+ *
+ * A stale ownership list is worse than a duplicate request, so anything that
+ * changes state drops the cache instead of trusting its short TTL.
+ */
+export function invalidateSharedReads(): void {
+  sharedReads.clear()
+  featureReads.clear()
+  featureInflight.clear()
+}
+
 /**
  * Call one Host route and unwrap its envelope.
  * @param method - route name below the prefix.
@@ -56,11 +113,30 @@ export function fetchFeatures(
   refresh: boolean,
   options: { legacy?: boolean } = {},
 ): Promise<PanelSnapshot> {
-  return callRoute<PanelSnapshot>('workspaces', {
+  const wantedLegacy = options.legacy === true
+  const key = sessionId ?? ''
+  // The management tab already carries the legacy list, so the Session view can
+  // reuse its response; the reverse needs the extra batch, so it refetches.
+  if (!refresh) {
+    const cached = featureReads.get(key)
+    if (cached !== undefined && Date.now() - cached.at < SHARED_READ_TTL_MS && (!wantedLegacy || cached.includesLegacy)) {
+      return Promise.resolve(cached.value)
+    }
+    const pending = featureInflight.get(key)
+    if (pending !== undefined && (!wantedLegacy || pending.includesLegacy)) return pending.promise
+  }
+  const request = callRoute<PanelSnapshot>('workspaces', {
     sessionId,
     refresh: refresh ? '1' : undefined,
-    legacy: options.legacy === true ? '1' : '0',
+    legacy: wantedLegacy ? '1' : '0',
+  }).then((value) => {
+    featureReads.set(key, { at: Date.now(), includesLegacy: wantedLegacy, value })
+    return value
+  }).finally(() => {
+    if (featureInflight.get(key)?.promise === request) featureInflight.delete(key)
   })
+  featureInflight.set(key, { includesLegacy: wantedLegacy, promise: request })
+  return request
 }
 
 /**
@@ -83,10 +159,17 @@ export function fetchDocument(
  * @param method - HTTP method.
  * @param path - route name below the settings prefix.
  * @param body - optional JSON body.
+ * @param options - set `invalidate: false` for a write that cannot change the
+ *   shared ownership and Session lists (a background self-heal, for example).
  * @returns the route value.
  * @throws with a readable message on transport or envelope failure.
  */
-async function callSettings<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function callSettings<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { invalidate?: boolean } = {},
+): Promise<T> {
   const url = new URL(`${SETTINGS_BASE}/${path}`, window.location.origin)
   const response = await fetch(url.toString(), {
     method,
@@ -103,6 +186,8 @@ async function callSettings<T>(method: string, path: string, body?: unknown): Pr
   const envelope = (await response.json()) as ApiEnvelope<T>
   if (!envelope.ok) throw new Error(envelope.error ?? '请求失败')
   if (envelope.value === undefined) throw new Error('响应缺少数据')
+  // Anything but a read may have changed the lists the other tab shares.
+  if (method !== 'GET' && options.invalidate !== false) invalidateSharedReads()
   return envelope.value
 }
 
@@ -154,10 +239,9 @@ export function fetchPulls(
   options: { scope?: 'session' | 'project' } = {},
 ): Promise<PanelPulls> {
   const scope = options.scope === 'session' ? '&scope=session' : ''
-  return callSettings<PanelPulls>(
-    'GET',
-    `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${scope}`,
-  )
+  const path = `pulls?sessionId=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${scope}`
+  if (refresh) return callSettings<PanelPulls>('GET', path)
+  return sharedGet(path, () => callSettings<PanelPulls>('GET', path))
 }
 
 
@@ -249,10 +333,8 @@ export interface LiveSession {
  * @returns live sessions.
  */
 export function fetchSessions(sessionId: string | undefined, all = false): Promise<{ sessions: LiveSession[] }> {
-  return callSettings<{ sessions: LiveSession[] }>(
-    'GET',
-    `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}${all ? '&all=1' : ''}`,
-  )
+  const path = `sessions?sessionId=${encodeURIComponent(sessionId ?? '')}${all ? '&all=1' : ''}`
+  return sharedGet(path, () => callSettings<{ sessions: LiveSession[] }>('GET', path))
 }
 
 /**
@@ -416,12 +498,28 @@ export interface LegacyReport {
 
 /** Remove empty DSH projects this plugin created for Workspaces. */
 export function cleanupProjects(sessionId?: string): Promise<{ removed: string[] }> {
-  return callSettings<{ removed: string[] }>('POST', `cleanup-projects?sessionId=${encodeURIComponent(sessionId ?? '')}`, {})
+  // Both tabs self-heal the same project on mount; one run per Session is
+  // enough, and it must not invalidate the batches the other tab is reading.
+  const key = sessionId ?? ''
+  const existing = cleanupRuns.get(key)
+  if (existing !== undefined) return existing
+  const task = callSettings<{ removed: string[] }>(
+    'POST',
+    `cleanup-projects?sessionId=${encodeURIComponent(key)}`,
+    {},
+    { invalidate: false },
+  ).catch((error: unknown) => {
+    cleanupRuns.delete(key)
+    throw error
+  })
+  cleanupRuns.set(key, task)
+  return task
 }
 
 /** Read the bindings that predate Workspace-created Sessions. */
 export function fetchLegacyBindings(sessionId?: string): Promise<LegacyReport> {
-  return callSettings<LegacyReport>('GET', `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+  const path = `legacy-bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`
+  return sharedGet(path, () => callSettings<LegacyReport>('GET', path))
 }
 
 /** Move a bound Session into a Workspace-created Session that keeps a short digest. */
@@ -728,7 +826,8 @@ export interface BindingsSnapshot {
  * @returns remembered entries and the active one.
  */
 export function fetchBindings(sessionId: string | undefined): Promise<BindingsSnapshot> {
-  return callSettings<BindingsSnapshot>('GET', `bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`)
+  const path = `bindings?sessionId=${encodeURIComponent(sessionId ?? '')}`
+  return sharedGet(path, () => callSettings<BindingsSnapshot>('GET', path))
 }
 
 /**

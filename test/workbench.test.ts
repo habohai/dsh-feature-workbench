@@ -28,15 +28,15 @@ import { commitFiles, commitPatch, listHistory, worktreePatch } from '../src/his
 import { apply } from '../src/index.js'
 import { inferFeature } from '../src/migrate.js'
 import { handlePanelRequest, resolveRouteRoot } from '../src/panel-routes.js'
-import { publishWorkbenchChange } from '../src/events.js'
+import { onWorkbenchChange, publishWorkbenchChange } from '../src/events.js'
 import { invalidateSessionProjections } from '../src/session-state.js'
-import { bindInLedger, bindingsOf, releaseInLedger } from '../src/ledger.js'
+import { bindInLedger, bindingsOf, ledgerFile, releaseInLedger } from '../src/ledger.js'
 import { setIntegrationBranchAll } from '../src/workspace-manifest.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
-import { canonicalPath } from '../src/git.js'
+import { canonicalPath, currentBranch, gitCallStats, isDirty, resetGitCallStats } from '../src/git.js'
 import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
 import { branchForFeature, docRelativePath, requireWorkspaceName, slugify } from '../src/layout.js'
 
@@ -847,6 +847,152 @@ function fakeResponse(): { res: ServerResponse; read: () => string } {
     read: () => body,
   }
 }
+
+describe('git call counter', () => {
+  test('counts calls by command and can be reset', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+
+    resetGitCallStats()
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} })
+    await currentBranch(repo)
+    await isDirty(repo)
+
+    const stats = gitCallStats()
+    assert.equal(stats.total, 2)
+    assert.equal(stats.byCommand['rev-parse'], 1)
+    assert.equal(stats.byCommand['status'], 1)
+    // The reader hands out a copy: a later call must not mutate a snapshot.
+    await currentBranch(repo)
+    assert.equal(stats.total, 2)
+    resetGitCallStats()
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} })
+  })
+})
+
+/** The panel route a harness registered, asserted to exist. */
+function panelRouteOf(built: Harness): PanelRoute {
+  const route = built.routes.find(candidate => candidate.path === '/workspace/api')
+  assert.ok(route !== undefined, 'panel route registered')
+  return route
+}
+
+/**
+ * Serve one panel GET through the exported handler and parse the envelope.
+ * @param route - registered panel route.
+ * @param url - request URL below `/workspace/api`.
+ * @returns the parsed JSON envelope.
+ */
+async function panelEnvelope(route: PanelRoute, url: string): Promise<{ ok: boolean, value: any, error?: string }> {
+  const response = fakeResponse()
+  await route.handler(fakeRequest('GET', url), response.res)
+  return JSON.parse(response.read()) as { ok: boolean, value: any, error?: string }
+}
+
+describe('panel read path', () => {
+  test('reopening the panel shows a Workspace created after the first render', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    const first = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(first.ok, true)
+    assert.deepEqual(first.value.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-one'])
+
+    await call(built, 'workspace_create', { workspace: 'feat-two', repos: [] }, root)
+    const second = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.deepEqual(
+      second.value.workspaces.map((workspace: { name: string }) => workspace.name).sort(),
+      ['feat-one', 'feat-two'],
+    )
+  })
+
+  test('reconciles once, then reads leave the ledger untouched and silent', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    built.addSession('session-worker', join(root, 'feat-one'))
+    const route = panelRouteOf(built)
+
+    const changes: unknown[] = []
+    const unsubscribe = onWorkbenchChange(change => changes.push(change))
+    try {
+      // The ledger has no owner for the directory yet, so this read heals it.
+      const cold = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      assert.equal(cold.ok, true)
+      assert.equal((await bindingsOf(root))['feat-one']?.owner, 'session-worker')
+      assert.deepEqual(changes, [], 'a read-path reconciliation must not broadcast an SSE echo')
+
+      const bytes = await readFile(ledgerFile(), 'utf8')
+      const info = await stat(ledgerFile())
+      resetGitCallStats()
+      const sessionTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&legacy=0')
+      const adminTab = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&legacy=1')
+      assert.equal(sessionTab.ok, true)
+      assert.equal(adminTab.ok, true)
+
+      assert.equal(await readFile(ledgerFile(), 'utf8'), bytes, 'switching tabs must not rewrite bindings.json')
+      assert.equal((await stat(ledgerFile())).ino, info.ino, 'no atomic rewrite happened')
+      assert.deepEqual(changes, [])
+
+      // One request's cost is readable per subcommand, which every later slice
+      // asserts against.
+      const stats = gitCallStats()
+      assert.ok(stats.total > 0)
+      assert.ok((stats.byCommand['status'] ?? 0) > 0, 'the list still reads status before the lazy split')
+      assert.equal(
+        Object.values(stats.byCommand).reduce((sum, count) => sum + count, 0),
+        stats.total,
+        'every counted call belongs to a command',
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  test('releases a binding whose Workspace vanished, without broadcasting', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    const route = panelRouteOf(built)
+    // The plugin prunes the ledger in the background on install; let that land
+    // before seeding the inconsistent entry this test is about.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await bindInLedger(root, 'ghost', 'session-ghost')
+    assert.equal((await bindingsOf(root)).ghost?.owner, 'session-ghost')
+
+    const changes: unknown[] = []
+    const unsubscribe = onWorkbenchChange(change => changes.push(change))
+    try {
+      const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+      assert.equal(body.ok, true)
+      assert.deepEqual(changes, [], 'self-heal writes must not trigger an SSE refresh')
+    } finally {
+      unsubscribe()
+    }
+    const healed = (await bindingsOf(root)).ghost
+    assert.equal(healed?.owner, '', 'the vanished Workspace is released')
+    assert.equal(healed?.releasedFrom, 'session-ghost')
+  })
+
+  test('keeps the title probe off the production request path', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    const plain = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(plain.ok, true)
+    assert.equal('titleDebug' in plain.value, false, 'no diagnostic payload on a normal open')
+
+    const debug = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&debug=1')
+    assert.equal(debug.ok, true)
+    assert.equal(typeof debug.value.titleDebug, 'object', 'the probe is available when asked for')
+  })
+})
 
 describe('gitee and settings', () => {
   test('parses Gitee remotes and matches pulls by branch', () => {

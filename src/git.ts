@@ -41,6 +41,68 @@ export interface WorktreeEntry {
   locked: boolean
 }
 
+/** How many Git processes one request started, grouped by subcommand. */
+export interface GitCallStats {
+  /** Every invocation, including the ones that failed. */
+  total: number
+  /** Invocation count per subcommand, such as `status` or `worktree list`. */
+  byCommand: Record<string, number>
+}
+
+const emptyStats = (): GitCallStats => ({ total: 0, byCommand: {} })
+
+/** Counters are process-wide on purpose: a test resets them around one request. */
+let stats: GitCallStats = emptyStats()
+
+/**
+ * Read a snapshot of the Git invocations since the last reset.
+ *
+ * The panel's cost is measured in Git processes, so tests assert on this rather
+ * than on internals. Each call returns a copy.
+ * @returns total count and the count per subcommand.
+ */
+export function gitCallStats(): GitCallStats {
+  return { total: stats.total, byCommand: { ...stats.byCommand } }
+}
+
+/** Forget every counted invocation. */
+export function resetGitCallStats(): void {
+  stats = emptyStats()
+}
+
+/**
+ * Name the Git subcommand an argument vector runs.
+ *
+ * Global options (`-C <dir>`, `-c <key=value>`, ...) come before the
+ * subcommand; worktree and remote subcommands are named with their action so a
+ * regression can tell `worktree list` from `worktree add`.
+ * @param args - argument vector, without the leading `git`.
+ * @returns the classification key.
+ */
+function commandOf(args: readonly string[]): string {
+  const withValue = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
+  let index = 0
+  while (index < args.length) {
+    const arg = args[index] ?? ''
+    if (withValue.has(arg)) {
+      index += 2
+      continue
+    }
+    if (arg.startsWith('-')) {
+      index += 1
+      continue
+    }
+    break
+  }
+  const command = args[index] ?? 'unknown'
+  const action = args[index + 1]
+  if (['worktree', 'remote', 'stash', 'submodule'].includes(command)
+    && action !== undefined && !action.startsWith('-')) {
+    return `${command} ${action}`
+  }
+  return command
+}
+
 /**
  * Whether a path exists, without throwing for permission errors on the parent.
  * @param target - absolute path.
@@ -105,6 +167,9 @@ export function isInside(child: string, parent: string): boolean {
  */
 export async function git(args: readonly string[], options: GitOptions = {}): Promise<GitResult> {
   const { signal, timeoutMs = 120_000, allowFailure = false } = options
+  const command = commandOf(args)
+  stats.total += 1
+  stats.byCommand[command] = (stats.byCommand[command] ?? 0) + 1
   try {
     const { stdout, stderr } = await run('git', args as string[], {
       signal,

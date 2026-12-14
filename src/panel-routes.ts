@@ -66,7 +66,8 @@ async function pluginVersion(): Promise<string> {
 }
 import { boundWorkspaceOf } from './bound.js'
 import { workspaceNameOf } from './ledger.js'
-import { bindingsOf, bindInLedger, forgetInLedger, settleInLedger } from './ledger.js'
+import type { LedgerBindPlan } from './ledger.js'
+import { bindingsOf, reconcileInLedger } from './ledger.js'
 
 /** Prefix of every route this bundle serves. */
 export const PANEL_API_PATH = '/workspace/api'
@@ -457,20 +458,38 @@ export async function handlePanelRequest(
       }
       // The ledger is the authority; live cwd only fills bindings it lacks.
       let bindings = await bindingsOf(root)
+      const ledgerRoot = await canonicalPath(root)
+      // Read paths derive ownership every time but persist it only when the disk
+      // disagrees, in one write, and never broadcast: the response already shows
+      // the reconciled state, so an SSE event would only make the browser refetch.
+      const reconciliation: { bind: LedgerBindPlan[], forget: string[] } = { bind: [], forget: [] }
       // A pending assignment is NOT applied automatically: moving another
       // Session's cwd in the background injects a working-directory notice the
       // user never asked for. The owner sees the card and switches explicitly.
       for (const row of sessionCwds) {
-        const name = workspaceNameOf(row.cwd, await canonicalPath(root))
-        if (name !== undefined && bindings[name] === undefined) {
-          await bindInLedger(root, name, row.id, { source: 'cwd' })
+        const name = workspaceNameOf(row.cwd, ledgerRoot)
+        // A binding only matters for a directory this panel manages; a Session
+        // parked in a plain project subdirectory must not enter the ledger.
+        if (name !== undefined && bindings[name] === undefined && snapshot.workspaces.some(workspace => workspace.name === name)) {
+          reconciliation.bind.push({ workspace: name, owner: row.id })
           bindings[name] = { owner: row.id, boundAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'cwd' }
         }
       }
       for (const name of Object.keys(bindings)) {
         if (!snapshot.workspaces.some(workspace => workspace.name === name)) {
-          await forgetInLedger(root, name)
-          delete bindings[name]
+          const previous = bindings[name]
+          if (previous !== undefined && previous.owner !== '') {
+            const now = new Date().toISOString()
+            reconciliation.forget.push(name)
+            bindings[name] = {
+              owner: '',
+              boundAt: previous.boundAt,
+              releasedFrom: previous.owner,
+              releasedAt: now,
+              updatedAt: now,
+              source: 'bind',
+            }
+          }
         }
       }
       // DSH's projections remember which Session last worked in a directory,
@@ -483,10 +502,10 @@ export async function handlePanelRequest(
         // A live Session's projection can lag its real cwd (for example right
         // after an explicit unbind); live cwd reconciliation already covers it.
         if (liveIdSet.has(id)) continue
-        const name = workspaceNameOf(await canonicalPath(projection.cwd), await canonicalPath(root))
+        const name = workspaceNameOf(await canonicalPath(projection.cwd), ledgerRoot)
         if (name === undefined || bindings[name] !== undefined) continue
         if (!snapshot.workspaces.some(workspace => workspace.name === name)) continue
-        await bindInLedger(root, name, id, { source: 'cwd', ...(projection.title === undefined ? {} : { title: projection.title }) })
+        reconciliation.bind.push({ workspace: name, owner: id, ...(projection.title === undefined ? {} : { title: projection.title }) })
         bindings[name] = {
           owner: id,
           ...(projection.title === undefined ? {} : { ownerTitle: projection.title }),
@@ -495,6 +514,7 @@ export async function handlePanelRequest(
           source: 'cwd',
         }
       }
+      await reconcileInLedger(root, reconciliation)
       // A Workspace directory may already be a DSH project: the platform keys its
       // projects by path, so that project's Sessions are the only ones the
       // directory really belongs to.
@@ -541,7 +561,9 @@ export async function handlePanelRequest(
           workspaces,
           ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
           titleSource,
-          titleDebug: await probeTitleSeams(ctx),
+          // Diagnostics cost a projection-cache read of their own; they are opt-in
+          // so a normal open never pays for them.
+          ...(url.searchParams.get('debug') === '1' ? { titleDebug: await probeTitleSeams(ctx) } : {}),
           pluginVersion: await pluginVersion(),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
           boundWorkspace: bound?.workspace ?? '',

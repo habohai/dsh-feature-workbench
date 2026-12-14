@@ -347,3 +347,103 @@ test('a crashing panel reports the error instead of rendering blank', async () =
     rootReact.unmount()
   }
 })
+
+test('the two tabs share one request per batch', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://localhost:1234/',
+    pretendToBeVisual: true,
+  })
+  const { window } = dom
+  globalThis.window = window
+  globalThis.document = window.document
+  try {
+    Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true })
+  } catch {
+    // Node's own navigator is getter-only and unused by React.
+  }
+  globalThis.HTMLElement = window.HTMLElement
+  globalThis.Node = window.Node
+  globalThis.getComputedStyle = window.getComputedStyle.bind(window)
+
+  const workspaces = {
+    root: '/tmp/project',
+    workspaces: [{
+      name: 'feat-demo',
+      dir: '/tmp/project/feat-demo',
+      repos: [{ name: 'taichu-info', path: '/tmp/project/feat-demo/taichu-info', branch: 'feat/demo', dirty: false }],
+      docs: [{ path: 'docs/prd.md', kind: 'prd', label: 'PRD' }],
+    }],
+    legacy: [],
+    warnings: [],
+    boundWorkspace: 'feat-demo',
+    boundRepo: 'taichu-info',
+    sessionLabel: 'dcu-mlu 监控',
+    scannedAt: new Date().toISOString(),
+    truncated: false,
+  }
+  const calls = []
+  globalThis.fetch = async url => {
+    calls.push(String(url))
+    if (String(url).includes('/bindings')) return envelope({ active: undefined, entries: [] })
+    if (String(url).includes('/sessions')) return envelope({ sessions: [] })
+    if (String(url).includes('/legacy-bindings')) return envelope({ bindings: [], superseded: [] })
+    if (String(url).includes('/pulls')) return envelope({ tokenConfigured: false, workspaces: [], notes: [], scannedAt: '' })
+    if (String(url).includes('/cleanup-projects')) return envelope({ removed: [] })
+    return envelope(workspaces)
+  }
+
+  let loaded
+  window.__ModuleLoader__ = { load(definition) { loaded = definition } }
+  const code = await readFile(resolve(root, 'lib', 'client.js'), 'utf8')
+  new Function('window', 'document', code)(window, window.document)
+  const module = loaded.factory(require)
+
+  const registered = new Map()
+  const ctx = {
+    effect(callback) { callback() },
+    slots: {
+      inject(_name, factory) { return factory() },
+      register(spec, component) {
+        registered.set(`${spec.name}:${spec.key ?? spec.id ?? ''}`, component)
+        return () => {}
+      },
+    },
+    sidebarRightTabs: { register() { return () => {} } },
+    sidebarRight: {
+      mounted: { subscribe() { return () => {} }, getSnapshot() { return 'session-x' } },
+    },
+  }
+  module.apply(ctx)
+  const SessionBody = registered.get('conversation.view:dsh-feature-workbench')
+  const AdminBody = registered.get('sidebar.right.pane.tab:dsh-feature-workbench-admin')
+  assert.ok(SessionBody !== undefined, 'session body registered')
+  assert.ok(AdminBody !== undefined, 'admin body registered')
+
+  const { createRoot } = await import('react-dom/client')
+  const sessionContainer = window.document.createElement('div')
+  const adminContainer = window.document.createElement('div')
+  window.document.body.append(sessionContainer, adminContainer)
+  const sessionRoot = createRoot(sessionContainer)
+  const adminRoot = createRoot(adminContainer)
+  const originalError = console.error
+  console.error = () => {}
+  try {
+    // Open the management tab first, then switch to the Session view: the list
+    // it already loaded covers the narrower read, so nothing is fetched twice.
+    adminRoot.render(React.createElement(AdminBody))
+    await new Promise(resolveNext => setTimeout(resolveNext, 80))
+    sessionRoot.render(React.createElement(SessionBody))
+    await new Promise(resolveNext => setTimeout(resolveNext, 120))
+
+    const count = fragment => calls.filter(url => url.includes(fragment)).length
+    assert.equal(count('/workspace/api/workspaces'), 1, 'switching tabs reuses the loaded list')
+    assert.equal(count('/settings-api/bindings'), 1, 'bindings are one batch for both tabs')
+    assert.equal(count('/settings-api/sessions'), 1, 'sessions are one batch for both tabs')
+    assert.equal(count('/settings-api/legacy-bindings'), 1, 'legacy bindings are one batch for both tabs')
+    assert.equal(count('/cleanup-projects'), 1, 'the self-heal cleanup runs once per page')
+  } finally {
+    console.error = originalError
+    sessionRoot.unmount()
+    adminRoot.unmount()
+  }
+})
