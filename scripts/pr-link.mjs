@@ -18,7 +18,7 @@
  * built, and `lib/` is gitignored and absent in a fresh checkout.
  *
  * Usage: `pnpm pr-link [PR_BODY.md] [--base main] [--head <branch>] [--title <t>]
- * [--no-open] [--no-clipboard]`.
+ * [--no-open] [--no-clipboard] [--print-url]`.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -63,6 +63,7 @@ export function parseArgs(argv) {
     title: undefined,
     open: true,
     clipboard: true,
+    printUrl: false,
     help: false,
   }
   const positional = []
@@ -93,6 +94,9 @@ export function parseArgs(argv) {
         break
       case '--no-clipboard':
         options.clipboard = false
+        break
+      case '--print-url':
+        options.printUrl = true
         break
       case '-h':
       case '--help':
@@ -204,12 +208,14 @@ const USAGE = `usage: pnpm pr-link [body-file] [options]
   --base <branch>    target branch (default: ${DEFAULT_BASE})
   --head <branch>    source branch (default: the current branch)
   --title <text>     title (default: the body's first heading line)
-  --no-open          print the link without opening a browser
-  --no-clipboard     print the link without touching the clipboard
+  --no-open          skip the browser and print the link
+  --no-clipboard     skip the clipboard and print the link
+  --print-url        print the link even when open and copy succeed
   -h, --help         show this text
 
-Prints https://github.com/${REPOSITORY}/compare/<base>...<head>?expand=1&quick_pull=1
-and copies the body to the clipboard.`
+Opens https://github.com/${REPOSITORY}/compare/<base>...<head>?expand=1&quick_pull=1
+and copies the body to the clipboard. Prints one confirmation line when both
+succeed; prints the full link when either is skipped or fails.`
 
 /**
  * Put text on the system clipboard.
@@ -319,18 +325,34 @@ function main(argv) {
   }
 
   const plan = planPrLink({ body, base: options.base, head, title: options.title })
-  console.log(plan.url)
-  if (plan.degraded) console.log(`pr-link: ${plan.reason}`)
-
+  let opened
+  let copied
   if (options.open) {
-    const opened = openInBrowser(plan.url)
-    if (opened.ok) console.log(`pr-link: opened the compare page with ${opened.command}`)
-    else console.error(`pr-link: ${opened.reason}`)
+    opened = openInBrowser(plan.url)
   }
   if (options.clipboard) {
-    const copied = copyToClipboard(body)
-    if (copied.ok) console.log(`pr-link: body copied to the clipboard with ${copied.command}`)
-    else console.error(`pr-link: ${copied.reason}`)
+    copied = copyToClipboard(body)
+  }
+  // The URL is ~7 KB of percent-encoded body once a real description goes in.
+  // When the browser opened and the clipboard took the body, it has done its
+  // job and repeating it only crowds the terminal; keep it for the paths where
+  // a human still needs to paste or retry it.
+  const bothSucceeded = opened?.ok === true && copied?.ok === true
+  const quiet = bothSucceeded && !options.printUrl
+  if (!quiet) console.log(plan.url)
+  if (plan.degraded) console.log(`pr-link: ${plan.reason}`)
+
+  if (bothSucceeded) {
+    console.log(`pr-link: opened the compare page with ${opened.command} and copied the body to the clipboard with ${copied.command}`)
+  } else {
+    if (opened !== undefined) {
+      if (opened.ok) console.log(`pr-link: opened the compare page with ${opened.command}`)
+      else console.error(`pr-link: ${opened.reason}`)
+    }
+    if (copied !== undefined) {
+      if (copied.ok) console.log(`pr-link: body copied to the clipboard with ${copied.command}`)
+      else console.error(`pr-link: ${copied.reason}`)
+    }
   }
 }
 
