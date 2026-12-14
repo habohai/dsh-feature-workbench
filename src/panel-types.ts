@@ -123,6 +123,30 @@ export interface PanelWorkspaceDetail {
   pluginVersion?: string
 }
 
+/** One piece of basic information a Workspace still owes. */
+export interface PanelCompletenessItem {
+  /** An `AGENTS.md` slot key, or `workspace.repos` for the repository table. */
+  key: string
+  /** Short Chinese label the panel lists and the tooltip shows. */
+  label: string
+}
+
+/**
+ * How much of a Workspace's basic information nobody has answered yet.
+ *
+ * Read from the two files that own the facts — the slots in `AGENTS.md` and the
+ * repository table in `WORKSPACE.md` — on every request, so it carries no
+ * version and no stored state. `count` 0 means there is nothing to show.
+ */
+export interface PanelCompleteness {
+  workspace: string
+  /** How many items are missing; the panel hides the badge at 0. */
+  count: number
+  missing: PanelCompletenessItem[]
+  /** ISO timestamp of the read that produced this value. */
+  scannedAt: string
+}
+
 /** A worktree that still sits directly in the project root. */
 export interface PanelLegacy {
   repo: string

@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -67,10 +67,32 @@ process.env.DSH_HOME = SUITE_DSH_HOME
 /** Temporary project directories to delete after the run. */
 const temporary: string[] = []
 
+/**
+ * Remove a disposable cache directory, retrying a non-empty tree.
+ *
+ * The caches under the plugin home are written atomically — a staging file and a
+ * rename. A background write that lands between the recursive walk and the final
+ * `rmdir` leaves the directory non-empty, and the content is disposable either
+ * way, so a short retry is the whole fix.
+ * @param directory - directory to delete.
+ */
+async function removeTree(directory: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rm(directory, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOTEMPTY' || attempt >= 4) throw error
+      await new Promise(resolveNext => setTimeout(resolveNext, 50))
+    }
+  }
+}
+
 after(async () => {
-  await Promise.all(temporary.map(directory => rm(directory, { recursive: true, force: true })))
-  await rm(SUITE_CACHE, { recursive: true, force: true })
-  await rm(SUITE_DSH_HOME, { recursive: true, force: true })
+  await Promise.all(temporary.map(directory => removeTree(directory)))
+  await removeTree(SUITE_CACHE)
+  await removeTree(SUITE_DSH_HOME)
 })
 
 /**
@@ -4395,6 +4417,113 @@ describe('session workspace', () => {
     assert.equal(isRemoteSource('/Users/me/code/ai-platform/taichu-info'), false)
     assert.equal(nameFromRemote('https://gitee.com/acme/taichu-info.git'), 'taichu-info')
     assert.equal(nameFromRemote('git@gitee.com:acme/taichu-info-api.git'), 'taichu-info-api')
+  })
+})
+
+describe('completeness route', () => {
+  test('a fresh Workspace reports its unanswered slots, reading no Git and writing nothing', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const workspaceDir = join(root, 'feat-one')
+    const before = (await readdir(workspaceDir)).sort()
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const body = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal(body.value.workspace, 'feat-one')
+    assert.equal(body.value.count, SLOT_KEYS.length)
+    assert.deepEqual(body.value.missing.map((item: { key: string }) => item.key), [...SLOT_KEYS])
+    // The badge is a separate cheap request: no Git, and no state of its own.
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} }, 'the badge read runs no Git')
+    assert.deepEqual((await readdir(workspaceDir)).sort(), before, 'the badge read writes no state file')
+  })
+
+  test('every request re-derives, so filling the slots clears the badge without a restart', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+    const first = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(first.ok, true, first.error ?? '')
+    assert.equal(first.value.count, SLOT_KEYS.length)
+
+    // Answering happens in a Session, writing the file; the next read must see it.
+    const agentsPath = join(root, 'feat-one', 'AGENTS.md')
+    const template = await readFile(agentsPath, 'utf8')
+    await writeFile(agentsPath, fillSlots(template, {
+      'proto.link': 'https://demo.example.com',
+      'test.env.front': 'http://127.0.0.1:5173',
+      'test.env.back': 'http://127.0.0.1:8080',
+      'test.env.creds': '账号在 1Password',
+      'repo.start': 'pnpm dev',
+      conventions: '不要直接在 main 上提交',
+    }), 'utf8')
+
+    const second = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(second.ok, true, second.error ?? '')
+    assert.equal(second.value.count, 0, `no stored state may answer the second read: ${JSON.stringify(second.value.missing)}`)
+    assert.deepEqual(second.value.missing, [])
+
+    // The list still carries card headers only: the badge is not a list field.
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(list.ok, true, list.error ?? '')
+    assert.equal('completeness' in list.value.workspaces[0], false, 'the list must not grow a badge field')
+  })
+
+  test('a deleted slot marker is not missing, and a missing repository table is', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const agentsPath = join(root, 'feat-one', 'AGENTS.md')
+    const template = await readFile(agentsPath, 'utf8')
+    // The user took the conventions section over by deleting its marker.
+    await writeFile(agentsPath, template.replace('<!-- wb:conventions --> <!-- TODO -->', '我们自己的约定'), 'utf8')
+    // The generated index is gone (a hand-made Workspace, or a deleted file):
+    // the repository table is then genuinely unknown.
+    await rm(join(root, 'feat-one', 'WORKSPACE.md'))
+
+    const body = await panelEnvelope(panelRouteOf(built), '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(body.ok, true, body.error ?? '')
+    const keys = body.value.missing.map((item: { key: string }) => item.key) as string[]
+    assert.equal(keys.includes('conventions'), false, 'a deleted marker is the user taking that section over')
+    assert.equal(keys.includes('workspace.repos'), true, 'the repository table is part of the badge')
+    assert.equal(body.value.count, SLOT_KEYS.length, 'five slots plus the repository table')
+  })
+
+  test('a completeness read for a Workspace that does not exist fails like the detail read', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const built = install(root, {})
+    // The old parser treated `nope/completeness` as one slot name and rejected it
+    // with "must be one directory name"; stripping the suffix first is what makes
+    // the error name the Workspace the caller actually asked about.
+    const body = await panelEnvelope(panelRouteOf(built), '/workspace/api/workspaces/nope/completeness?sessionId=s1')
+    assert.equal(body.ok, false)
+    assert.match(body.error ?? '', /没有名为 nope 的 Workspace/u)
+  })
+
+  test('the badge read measures its own stage, so it stays observable', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    // Issue #4's rule: every panel request reports scan/titles/projection
+    // timings. The badge is a separate request, so it needs its own numbers
+    // rather than riding on the list's.
+    const measured = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1&perf=1')
+    assert.equal(measured.ok, true, measured.error ?? '')
+    assert.equal(typeof measured.value.perf?.stagesMs?.scan, 'number', 'the scan stage is measured')
+
+    // A normal open carries no timing fields, exactly like the other routes.
+    const plain = await panelEnvelope(route, '/workspace/api/workspaces/feat-one/completeness?sessionId=s1')
+    assert.equal(plain.ok, true, plain.error ?? '')
+    assert.equal('perf' in plain.value, false)
   })
 })
 

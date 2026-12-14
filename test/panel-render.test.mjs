@@ -88,6 +88,18 @@ test('the panel renders and opens the create form', async () => {
   const calls = []
   globalThis.fetch = async (url) => {
     calls.push(String(url))
+    // Basic information is its own read-only request: the list never carries it.
+    if (/\/workspace\/api\/workspaces\/feat-demo\/completeness(?:\?|$)/u.test(String(url))) {
+      return envelope({
+        workspace: 'feat-demo',
+        count: 2,
+        missing: [
+          { key: 'proto.link', label: '产品原型' },
+          { key: 'repo.start', label: '启动命令' },
+        ],
+        scannedAt: new Date().toISOString(),
+      })
+    }
     if (/\/workspace\/api\/workspaces\/feat-demo(?:\?|$)/u.test(String(url))) return envelope(demoDetail)
     if (String(url).includes('/repos')) {
       return envelope([{
@@ -180,6 +192,21 @@ test('the panel renders and opens the create form', async () => {
     assert.match(container.textContent, /\/tmp\/project\/feat-demo/u)
     assert.equal([...container.querySelectorAll('span')].filter(node => node.textContent === 'feat-demo').length, 1)
     assert.doesNotMatch(container.textContent, /最近使用 · 2/u)
+
+    // Basic information is a badge next to the ownership pill, listing what is
+    // still unanswered and saying how to complete it.
+    assert.match(container.textContent, /基本信息 2 项待补/u)
+    assert.match(container.textContent, /产品原型、启动命令/u)
+    assert.match(container.textContent, /在会话里说「补全这个需求的基本信息」/u)
+    const missingBadge = [...container.querySelectorAll('span')]
+      .find(node => node.textContent === '基本信息 2 项待补')
+    assert.ok(missingBadge !== undefined, 'missing-items badge rendered')
+    assert.equal(missingBadge.tagName, 'SPAN', 'the badge is read-only, not a button')
+    // The only click it can cause is the card toggle it sits in: interviews are
+    // started by an Agent turn, never by the panel.
+    const badgeOwner = missingBadge.closest('button')
+    assert.ok(badgeOwner !== undefined, 'the badge sits in the card header')
+    assert.equal(badgeOwner.getAttribute('title'), '/tmp/project/feat-demo', 'a click only toggles this card')
 
     // Documents are grouped by directory and start collapsed, so the row is
     // only reachable after opening its group.
@@ -542,9 +569,14 @@ async function mountPanel(options) {
   globalThis.fetch = async url => {
     const target = String(url)
     calls.push(target)
+    // Basic information is a read-only badge request, answered separately so the
+    // list never has to carry it; these tests only need "nothing is missing".
+    if (/\/workspace\/api\/workspaces\/[^/?#]+\/completeness(?:\?|$)/u.test(target)) {
+      return envelope({ workspace: '', count: 0, missing: [], scannedAt: new Date().toISOString() })
+    }
     // A card's detail is `GET /workspace/api/workspaces/<slot>`; the list is the
     // bare `/workspaces` route without a trailing segment.
-    const asked = /\/workspace\/api\/workspaces\/([^/?#]+)/u.exec(target)
+    const asked = /\/workspace\/api\/workspaces\/([^/?#]+)(?:\?|$)/u.exec(target)
     if (asked !== null) {
       const name = decodeURIComponent(asked[1])
       if (detailDelayMs > 0) await new Promise(resolveNext => setTimeout(resolveNext, detailDelayMs))
@@ -646,7 +678,7 @@ async function mountPanel(options) {
     )),
     /** Workspaces whose detail was requested, in request order. */
     detailCalls: () => calls
-      .map(url => /\/workspace\/api\/workspaces\/([^/?#]+)/u.exec(url)?.[1])
+      .map(url => /\/workspace\/api\/workspaces\/([^/?#]+)(?:\?|$)/u.exec(url)?.[1])
       .filter(name => name !== undefined)
       .map(name => decodeURIComponent(name)),
     /** One Workspace's card element, found by the name in its header. */
@@ -718,6 +750,8 @@ test('a card is a header until opened, and only open cards ask for detail', asyn
     assert.match(panel.text(), /feat-other/u)
     assert.match(panel.text(), /2 仓库/u)
     assert.match(panel.text(), /feat\/other/u)
+    // These cards are complete, so no badge is painted at all.
+    assert.doesNotMatch(panel.text(), /基本信息/u)
     // The management tab starts fully collapsed: no card asks for detail.
     assert.deepEqual(panel.detailCalls(), [])
     panel.clickButton('feat-demo', panel.sectionOf('feat-demo'))
