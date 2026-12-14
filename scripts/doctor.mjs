@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `pnpm doctor`: the three environment checks that each came out of an accident.
+ * `pnpm doctor`: the four environment checks that each came out of an accident.
  *
  * 1. `main` once sat on a dead commit that emptied `src/` for a whole day,
  *    because nobody compared the local branch with `origin/main`. A stale or
@@ -18,6 +18,12 @@
  *    branch that edits `scripts/pre-commit` is not the shared source, so it
  *    cannot produce a failure whose prescribed fix leaves the failure in place.
  *    A copy is already a failure: it is the drift the links exist to prevent.
+ * 4. A shared `.git/config` carried a repo-local `[user]` override to a
+ *    placeholder address, so every local gate stayed green while the commits
+ *    landed outside the author's account. `identity` prints the effective
+ *    `name <email>` and its source (repo-local / global), shows a repo-local
+ *    override of global, and fails on a placeholder address using the same
+ *    rule as the pre-commit hook (`scripts/identity.mjs`).
  *
  * The script is offline by default. It trusts the `origin/main` ref that is
  * already on disk and only touches the network with `--fetch`, because a
@@ -27,6 +33,7 @@
 import { spawnSync } from 'node:child_process'
 import { accessSync, constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { evaluateIdentity, readIdentity } from './identity.mjs'
 
 /** The two hooks the gate owns. Both must be installed. */
 const HOOKS = ['pre-commit', 'pre-merge-commit']
@@ -40,11 +47,12 @@ const HOOKS = ['pre-commit', 'pre-merge-commit']
  */
 const USAGE = `用法: pnpm run doctor [--fetch] [--json]（pnpm 自带 \`pnpm doctor\`，所以脚本要用 run 调用）
 
-检查本地环境的三件事，每条一行结论，任一条不满足以非零退出：
+检查本地环境的四件事，每条一行结论，任一条不满足以非零退出：
 
   main      本地 main 不落后、不领先 origin/main（分叉也算漂移）
   upstream  每个本地分支的 branch.<name>.remote / .merge 是单值
   hooks     pre-commit / pre-merge-commit 已装、解析到 scripts/pre-commit 且内容一致
+  identity  生效的提交身份 name <email> 与来源（global / repo-local）；占位邮箱直接失败
 
 默认离线：用本地已有的 origin/main 比较，不联网。
 
@@ -528,6 +536,19 @@ function checkHooks(repository) {
 }
 
 /**
+ * Check 4: the effective commit identity must not be a placeholder.
+ *
+ * The placeholder rule, the report label and the repair commands come from
+ * `scripts/identity.mjs`, the same file the pre-commit hook runs, so the two
+ * never disagree.
+ * @returns the check result.
+ */
+function checkIdentity() {
+  const verdict = evaluateIdentity(readIdentity(git))
+  return verdict.ok ? ok('identity', verdict.summary) : failed('identity', verdict.summary, verdict.fixes)
+}
+
+/**
  * Render the checks for a person.
  * @param checks - check results.
  * @returns the report text, ending in a newline.
@@ -574,7 +595,7 @@ function main(argv) {
   }
 
   const fetched = options.fetch ? fetchOrigin() : undefined
-  const checks = [checkMain(fetched), checkUpstream(), checkHooks(repository)]
+  const checks = [checkMain(fetched), checkUpstream(), checkHooks(repository), checkIdentity()]
   const healthy = checks.every((check) => check.status === 'ok')
 
   if (options.json) process.stdout.write(`${JSON.stringify({ ok: healthy, checks }, null, 2)}\n`)

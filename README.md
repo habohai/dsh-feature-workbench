@@ -259,7 +259,7 @@ pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/cli
 pnpm test             # 目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
 pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打开浏览器、正文进剪贴板，成功只打印一行确认
-pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
+pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态、提交身份（默认离线）
 ```
 
 **改了 host 的 `src/`**：`pnpm check` 只重建客户端产物；要 `pnpm build` 重建 host 的 `lib/`，再重启 DSH 才生效——顺序是先 build 再重启。
@@ -283,16 +283,20 @@ pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值�
 同一份正文重复执行结果一致，不改任何文件。
 
 `pnpm install` 会顺带跑 `prepare`（`scripts/install-hooks.sh`），把 `scripts/pre-commit` 链成 `.git/hooks/pre-commit`
-与 `.git/hooks/pre-merge-commit`：提交与合并都要过 `pnpm check`。CI 在 `.github/workflows/ci.yml`，
+与 `.git/hooks/pre-merge-commit`：提交与合并先过提交身份检查（占位邮箱拒绝，并给出清掉 repo-local `[user]` 的修法），
+再跑 `pnpm check`。身份检查只在本地钩子里，CI 不跑钩子、不受影响。CI 在 `.github/workflows/ci.yml`，
 每次 push 与 PR 都先用 `jdx/mise-action` 按同一份 `mise.toml` 装工具链，再跑同一条
 `pnpm install --frozen-lockfile && pnpm check`。`--no-verify` 能绕过本地钩子，
 但绕过的是唯一挡在假绿前面的检查：红了就修，别静默跳过。
 
-`pnpm run doctor` 检查三件已经真实发生过的事：本地 `main` 是否落后/领先/分叉于 `origin/main`（事故：`main`
+`pnpm run doctor` 检查四件已经真实发生过的事：本地 `main` 是否落后/领先/分叉于 `origin/main`（事故：`main`
 卡在一个会清空 `src/` 的死提交上，存在了一整天）、每个分支的 `branch.<name>.remote` / `.merge` 是否单值
 （事故：`.git/config` 里重复的 `[branch "main"]` 让 `git pull` 报 `Cannot rebase onto multiple branches`）、
-以及 `pre-commit` / `pre-merge-commit` 是否已装、解析到 `scripts/pre-commit` 且内容逐字节一致（Git 对跑不起来
-的钩子静默跳过）。每条一行结论，失败时给出修法并以非零退出；默认离线，只有加 `--fetch` 才会 `git fetch`。
+`pre-commit` / `pre-merge-commit` 是否已装、解析到 `scripts/pre-commit` 且内容逐字节一致（Git 对跑不起来
+的钩子静默跳过），以及生效的提交身份 `name <email>` 与来源（global / repo-local）：repo-local `[user]` 覆盖
+global 时会在来源里标出，占位邮箱（`example.com`、`.invalid` 等保留示例/测试域，判定与钩子共用
+`scripts/identity.mjs`）直接失败并给出修法（事故：共享 `.git/config` 的 repo-local `[user]` 覆盖成
+`test <test@example.com>`，一批提交落在本人账号之外，而本地门禁与 CI 全绿）。每条一行结论，失败时给出修法并以非零退出；默认离线，只有加 `--fetch` 才会 `git fetch`。
 **必须写 `pnpm run doctor`**：pnpm 自带同名的 `doctor`（检查 pnpm 安装本身），内置命令会先于同名脚本被派发。
 
 在 `main` 之外的 worktree 开发时，DSH 加载的是 profile `link:` 指向的那个检出，记得指过来再构建：
