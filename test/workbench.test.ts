@@ -34,6 +34,7 @@ import { bindInLedger, bindingsOf, ledgerFile, releaseInLedger } from '../src/le
 import { setIntegrationBranchAll } from '../src/workspace-manifest.js'
 import { isRemoteSource, nameFromRemote } from '../src/workspaces.js'
 import { classifyDoc, listLocalRepositories, readPanelDocument } from '../src/panel-data.js'
+import { legacyScanFile } from '../src/legacy-scan.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath, currentBranch, gitCallStats, isDirty, resetGitCallStats } from '../src/git.js'
@@ -1176,6 +1177,122 @@ describe('panel list and detail', () => {
     const after = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
     assert.equal(after.ok, true, after.error ?? '')
     assert.equal(after.value.workspace.docs.length, docCount + 1, 'the detail cache is dropped when the workspace changes')
+  })
+
+  test('the management list never walks the project root\'s non-workspace directories', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const main = await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    // A stray worktree parked directly in the root, plus the main checkout it
+    // came from: an unconditional legacy walk would spend two Git calls on each
+    // of them before the list could answer.
+    await run('git', ['worktree', 'add', '-b', 'feat/parked', join(root, 'taichu-info-parked'), 'HEAD'], { cwd: main })
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    // The management tab asks with `legacy=1`; the list must ignore it now that
+    // the walk is its own action.
+    const body = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&legacy=1')
+    assert.equal(body.ok, true, body.error ?? '')
+    assert.equal('legacy' in body.value, false, 'the list no longer carries a legacy walk')
+    assert.deepEqual(body.value.workspaces.map((workspace: { name: string }) => workspace.name), ['feat-one'])
+    const stats = gitCallStats()
+    assert.equal(
+      stats.byCommand['worktree list'] ?? 0,
+      1,
+      `only the Workspace's own worktree is listed: ${JSON.stringify(stats.byCommand)}`,
+    )
+    assert.equal(stats.total, 3, `listing one Workspace costs three Git calls: ${JSON.stringify(stats.byCommand)}`)
+    assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+  })
+
+  test('scanning legacy worktrees is an explicit action whose result is cached on disk for 24 hours', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const main = await initRepo(join(root, 'taichu-info'))
+    const parked = join(root, 'taichu-info-parked')
+    await run('git', ['worktree', 'add', '-b', 'feat/parked', parked, 'HEAD'], { cwd: main })
+    const built = install(root, {})
+    const route = panelRouteOf(built)
+
+    // Nothing is parked in the list response any more: the walk is its own call.
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(list.ok, true, list.error ?? '')
+    assert.equal('legacy' in list.value, false)
+
+    resetGitCallStats()
+    const first = await panelEnvelope(route, '/workspace/api/legacy-worktrees?sessionId=s1')
+    assert.equal(first.ok, true, first.error ?? '')
+    assert.deepEqual(first.value.legacy.map((item: { path: string }) => item.path), [await canonicalPath(parked)])
+    assert.equal(first.value.cached, false, 'the first explicit scan really walks the root')
+    assert.ok(gitCallStats().total > 0, 'the first explicit scan reads Git')
+
+    // The answer lives in the plugin's own data directory, not in the project.
+    const cachePath = legacyScanFile()
+    const stored = JSON.parse(await readFile(cachePath, 'utf8')) as {
+      roots: Record<string, { at: string, legacy: Array<{ path: string }> }>
+    }
+    assert.equal(typeof stored.roots[await canonicalPath(root)]?.at, 'string', 'the result is written to disk')
+    await assert.rejects(stat(join(root, 'legacy-scan.json')), 'nothing is written into the project')
+
+    // Within the day the cached result answers the action without touching Git.
+    resetGitCallStats()
+    const second = await panelEnvelope(route, '/workspace/api/legacy-worktrees?sessionId=s1')
+    assert.equal(second.ok, true, second.error ?? '')
+    assert.equal(second.value.cached, true)
+    assert.deepEqual(second.value.legacy, first.value.legacy)
+    assert.deepEqual(gitCallStats(), { total: 0, byCommand: {} }, 'a cached scan runs no Git at all')
+
+    // A day later the answer is stale, so the action scans again.
+    stored.roots[await canonicalPath(root)].at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
+    await writeFile(cachePath, `${JSON.stringify(stored)}\n`, 'utf8')
+    resetGitCallStats()
+    const third = await panelEnvelope(route, '/workspace/api/legacy-worktrees?sessionId=s1')
+    assert.equal(third.ok, true, third.error ?? '')
+    assert.equal(third.value.cached, false, 'an expired cache is not served')
+    assert.ok(gitCallStats().total > 0, 'an expired cache scans the root again')
+  })
+
+  test('opening the Session tab stays within 15 Git calls and neither list path runs git status', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const main = await initRepo(join(root, 'taichu-info'))
+    await initRepo(join(root, 'taichu-api'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-two', repos: [{ name: 'taichu-api' }] }, root)
+    await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
+    // The root also holds a plain checkout and a stray worktree. They are what an
+    // unconditional walk used to read; opening either tab must now cost nothing
+    // for them, which is why the budgets below can be this small.
+    await run('git', ['worktree', 'add', '-b', 'feat/parked', join(root, 'taichu-info-parked'), 'HEAD'], { cwd: main })
+    const route = panelRouteOf(built)
+
+    // Opening the Session tab: the lightweight list, then the bound card's detail.
+    resetGitCallStats()
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(list.ok, true, list.error ?? '')
+    const listStats = gitCallStats()
+    assert.equal(listStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+    assert.ok(listStats.total <= 20, `management list budget: ${listStats.total} (${JSON.stringify(listStats.byCommand)})`)
+    // Two Workspaces with one repository each: three Git calls per worktree
+    // (repository root, branch, worktree list), and nothing for the root's own
+    // checkout or the parked worktree.
+    assert.equal(listStats.total, 6, `management list: ${JSON.stringify(listStats.byCommand)}`)
+
+    const detail = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
+    assert.equal(detail.ok, true, detail.error ?? '')
+    const sessionStats = gitCallStats()
+    assert.ok(
+      sessionStats.total <= 15,
+      `Session tab budget: ${sessionStats.total} (${JSON.stringify(sessionStats.byCommand)})`,
+    )
+    assert.equal(sessionStats.total, 9, `Session tab: ${JSON.stringify(sessionStats.byCommand)}`)
+    // Status belongs to the open card alone: one repository, one status read.
+    assert.equal(
+      sessionStats.byCommand['status'] ?? 0,
+      1,
+      `only the bound Workspace is asked for status: ${JSON.stringify(sessionStats.byCommand)}`,
+    )
   })
 })
 

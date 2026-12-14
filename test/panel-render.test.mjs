@@ -859,6 +859,68 @@ test('the expansion state is remembered when the panel is opened again', async (
   }
 })
 
+test('the management tab offers the legacy scan as an explicit action, never on open', async () => {
+  const { list, detail } = twoCardProject()
+  const scan = {
+    root: '/tmp/project',
+    legacy: [{ repo: 'taichu-info', path: '/tmp/project/taichu-info-parked', branch: 'feat/parked' }],
+    scannedAt: new Date().toISOString(),
+    cached: false,
+  }
+  const panel = await mountPanel({
+    mode: 'admin',
+    list,
+    detail,
+    replies: [['/workspace/api/legacy-worktrees', scan]],
+  })
+  try {
+    await panel.settle(80)
+    // Opening the tab fetches the list and one card's detail; the legacy walk is
+    // a user action, so it must not have been requested.
+    assert.equal(
+      panel.calls.filter(url => url.includes('/legacy-worktrees')).length,
+      0,
+      'opening the tab does not scan the project root',
+    )
+    assert.match(panel.text(), /扫描遗留工作树/u, 'the action is visible')
+    assert.doesNotMatch(panel.text(), /taichu-info-parked/u)
+
+    panel.clickButton('扫描遗留工作树')
+    await panel.settle(100)
+    assert.equal(panel.calls.filter(url => url.includes('/legacy-worktrees')).length, 1, 'the action scans once')
+    assert.match(panel.text(), /taichu-info-parked/u)
+    assert.match(panel.text(), /遗留工作树 · 1/u)
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('the Session tab asks only for its bound Workspace detail, never the others', async () => {
+  const { list, detail } = twoCardProject()
+  // The Session owns a second Workspace, so both cards render; only the bound
+  // one is allowed to cost a detail request.
+  list.workspaces[1].owner = 'session-x'
+  const key = 'dsh-feature-workbench.expanded'
+  const panel = await mountPanel({
+    mode: 'session',
+    list,
+    detail,
+    // A previous visit left another card open. On the management tab that state
+    // is restored; the Session tab must not turn it into a detail request for a
+    // Workspace this Session is not bound to.
+    stored: { [key]: JSON.stringify(['feat-other']) },
+  })
+  try {
+    await panel.settle(100)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'only the bound Workspace is read')
+    assert.match(panel.sectionOf('feat-demo').textContent, /taichu-info/u)
+    // The other Workspace stays in the list for switching, without a request.
+    assert.match(panel.text(), /feat-other/u)
+  } finally {
+    panel.unmount()
+  }
+})
+
 test('a failed detail load says so, can be retried, and leaves the list usable', async () => {
   const { list, detail } = twoCardProject()
   const panel = await mountPanel({

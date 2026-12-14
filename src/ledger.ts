@@ -8,11 +8,11 @@
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { canonicalPath } from './git.js'
 import { isWorkspaceDirectory } from './docs.js'
 import { publishWorkbenchChange } from './events.js'
+import { pluginHomeDir } from './plugin-home.js'
 
 /** How a binding came into being. */
 export type BindingSource = 'create' | 'bind' | 'assign' | 'switch' | 'adopt' | 'cwd'
@@ -66,9 +66,7 @@ let writeChain: Promise<void> = Promise.resolve()
  * @returns absolute path under the plugin home.
  */
 export function ledgerFile(): string {
-  const home = process.env.DSH_WORKBENCH_HOME
-  const base = home !== undefined && home !== '' ? home : join(homedir(), '.dsh', 'dsh-feature-workbench')
-  return join(base, 'bindings.json')
+  return join(pluginHomeDir(), 'bindings.json')
 }
 
 /**

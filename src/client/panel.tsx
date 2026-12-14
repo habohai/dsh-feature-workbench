@@ -12,6 +12,7 @@ import type {
   LocalRepository,
   PanelDoc,
   PanelDocument,
+  PanelLegacyScan,
   PanelWorkspace,
   PanelFeaturePulls,
   PanelPull,
@@ -19,7 +20,7 @@ import type {
   PanelRepo,
   PanelSnapshot,
 } from '../panel-types.js'
-import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, fetchWorkspaceDetail, forgetWorktreeRecord, integrationAction, invalidateSharedReads, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
+import { adoptIntoFeature, archiveSession, assignWorkspace, cleanupProjects, createSessionInWorkspace, fetchLegacyBindings, fetchLegacyWorktrees, migrateSession, fetchCommitFiles, fetchCommitFilePatch, fetchHistory, fetchPrDiff, fetchPrPatch, fetchWorktreePatch, bindWorkspace, createWorkspace, deleteSingleWorktree, deleteWorktrees, eventsUrl, fetchBindings, fetchBranches, fetchDocument, fetchFeatures, fetchLocalRepositories, fetchOccupancy, fetchPulls, fetchSessions, fetchWorkspaceDetail, forgetWorktreeRecord, integrationAction, invalidateSharedReads, leaveWorkspace, referenceAction, releaseWorkspace, switchWorktree, unbindWorkspace , switchDevBranch } from './api.js'
 import type { BindingEntry, BindingsSnapshot, BranchChoices, ChangeFile, CommitFile, CommitRow, HistoryPage, LegacyBinding, LiveSession, OccupiedSession, PrDiffFile, PrDiffSummary, SupersededSession } from './api.js'
 import type { CreatedWorkspace } from './api.js'
 import { ErrorBoundary } from './boundary.js'
@@ -3572,6 +3573,11 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
   const [legacyBindings, setLegacyBindings] = useState<LegacyBinding[]>([])
+  // The stray-worktree walk is an explicit action with a 24-hour cache, so its
+  // result is state of its own rather than a field of the list response.
+  const [legacyScan, setLegacyScan] = useState<PanelLegacyScan>()
+  const [legacyScanning, setLegacyScanning] = useState(false)
+  const legacyScanningRef = useRef(false)
   const [superseded, setSuperseded] = useState<SupersededSession[]>([])
   const [migrating, setMigrating] = useState<{ workspace: string, owner: string, ownerTitle: string, ownerLive: boolean }>()
   const [migrated, setMigrated] = useState<{ previous: string, previousTitle: string }>()
@@ -3632,7 +3638,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
       ...(projectSessions === undefined ? {} : { projectSessions }),
     }
   })
-  const legacy = snapshot?.legacy ?? []
+  const legacy = legacyScan?.legacy ?? []
   const bound = workspaces.find(workspace => workspace.name === boundName)
   const others = workspaces.filter(workspace => workspace.name !== boundName)
   /** Human label of a Session: its title, never the raw id. */
@@ -3663,7 +3669,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
     loadingRef.current = true
     try {
-      const next = await fetchFeatures(sessionId, refresh, { legacy: mode === 'admin' })
+      const next = await fetchFeatures(sessionId, refresh)
       // A list that actually came back may describe a different project; the open
       // cards reload their detail once the new headers are on screen.
       const sameSnapshot = snapshotRef.current === next
@@ -3734,6 +3740,27 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [sessionId])
 
+  /**
+   * Run the explicit legacy-worktree scan.
+   *
+   * The Host answers from its 24-hour cache when it can, so pressing the button
+   * again inside that window is free. It is never called while opening the tab.
+   */
+  const scanLegacy = useCallback(async (): Promise<void> => {
+    if (legacyScanningRef.current) return
+    legacyScanningRef.current = true
+    setLegacyScanning(true)
+    try {
+      setLegacyScan(await fetchLegacyWorktrees(sessionId))
+      setError(undefined)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      legacyScanningRef.current = false
+      setLegacyScanning(false)
+    }
+  }, [sessionId])
+
   useEffect(() => {
     setView(undefined)
     // The list is the only request on the first-paint path: cards appear while
@@ -3748,18 +3775,20 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     })()
   }, [load, loadPulls, loadBindings, loadSessions, loadLegacy])
 
-  // The first list decides what starts open: the Workspace this Session sits in,
-  // unless the user's own choice is remembered.
+  // The first list decides what starts open. The management tab restores the
+  // user's own expansion; the Session tab always starts from the Workspace this
+  // Session is bound to, because its other cards are switch targets and a
+  // remembered choice must not turn into their detail reads.
   useEffect(() => {
     if (snapshot === undefined || expansionSeeded.current) return
     expansionSeeded.current = true
-    const remembered = readExpandedNames()
+    const remembered = mode === 'admin' ? readExpandedNames() : undefined
     if (remembered !== undefined) {
       setExpanded(new Set(remembered))
       return
     }
     setExpanded(new Set(snapshot.boundWorkspace === '' ? [] : [snapshot.boundWorkspace]))
-  }, [snapshot])
+  }, [snapshot, mode])
 
   const toggleWorkspace = useCallback((name: string): void => {
     setExpanded(current => {
@@ -4792,6 +4821,28 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
           <div style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6, marginTop: 8 }}>
             {pulls.notes.join('；')}
           </div>
+        )}
+
+        {!session && (
+          <section style={{ border: `1px solid ${TOKEN.border}`, borderRadius: 9, padding: '8px 10px', marginTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" style={ghostButton()} disabled={legacyScanning} onClick={() => void scanLegacy()}>
+                {legacyScanning ? '扫描中…' : '扫描遗留工作树'}
+              </button>
+              <span style={{ color: TOKEN.muted, fontSize: 11, lineHeight: 1.6 }}>
+                {legacyScan === undefined
+                  ? '按需扫描项目根目录，结果缓存 24 小时'
+                  : legacyScan.cached
+                    ? `缓存结果 · ${clockTime(legacyScan.scannedAt)} 扫描`
+                    : `扫描于 ${clockTime(legacyScan.scannedAt)}`}
+              </span>
+            </div>
+            {legacyScan !== undefined && legacy.length === 0 && (
+              <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginTop: 4 }}>
+                项目根目录没有遗留工作树。
+              </div>
+            )}
+          </section>
         )}
 
         {!session && legacy.length > 0 && (
