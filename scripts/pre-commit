@@ -34,6 +34,14 @@ case $0 in
 esac
 script_dir=$(cd "$(dirname "$(resolve_self "$hook_path")")" 2>/dev/null && pwd -P)
 
+# Command-scope config (`git -c ...`) reaches the hook through these two
+# variables. Keep them for the identity gate only; the checks below still run
+# without them so a fixture commit cannot inherit the caller's config.
+git_config_count_set=${GIT_CONFIG_COUNT+x}
+git_config_count=${GIT_CONFIG_COUNT-}
+git_config_parameters_set=${GIT_CONFIG_PARAMETERS+x}
+git_config_parameters=${GIT_CONFIG_PARAMETERS-}
+
 unset $(git rev-parse --local-env-vars)
 
 cd "$(git rev-parse --show-toplevel)" || exit 0
@@ -48,7 +56,10 @@ if [ ! -f "$identity_script" ]; then
   echo "pre-commit: scripts/identity.mjs not found; refusing the commit without the identity check" >&2
   exit 1
 fi
+if [ "$git_config_count_set" = x ]; then export GIT_CONFIG_COUNT=$git_config_count; fi
+if [ "$git_config_parameters_set" = x ]; then export GIT_CONFIG_PARAMETERS=$git_config_parameters; fi
 node "$identity_script" || exit 1
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "pre-commit: pnpm not found; skipping checks" >&2

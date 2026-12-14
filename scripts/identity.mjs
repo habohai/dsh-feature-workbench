@@ -7,9 +7,15 @@
  * documentation and tests. GitHub attributes a commit by its email, so a
  * commit made as `test <test@example.com>` passes every local check and
  * silently lands outside the author's account. The hook rejects such a commit;
- * doctor reports the effective identity, where it comes from, and fails on the
- * same rule. An unset identity is not a failure in either consumer: the hook
- * lets Git decide, and doctor reports it as `(未设置)` / `未配置` and passes.
+ * doctor reports the effective author and committer identities, where they come
+ * from, and fails on the same rule.
+ *
+ * "Effective" means what Git itself will use: `git var GIT_AUTHOR_IDENT` and
+ * `git var GIT_COMMITTER_IDENT`, including `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
+ * environment overrides. The source is the layer that supplied each field:
+ * `env`, `command`, `system`, `global`, `repo-local` or `worktree`. An unset
+ * identity is not a failure in either consumer: the hook lets Git decide, and
+ * doctor reports it as `(未设置)` / `未配置` and passes.
  *
  * Run directly (`node scripts/identity.mjs`) to act as the pre-commit gate: it
  * exits 0 for an acceptable identity and 1 with the repair for a placeholder.
@@ -74,7 +80,7 @@ function readField(runGit, key) {
       const raw = line.slice(separator + 1).trim()
       if (raw !== '') {
         value = raw
-        source = scope === 'local' ? 'repo-local' : scope === 'command' ? 'other' : scope
+        source = scope === 'local' ? 'repo-local' : scope
       }
     }
   }
@@ -92,14 +98,82 @@ function readField(runGit, key) {
 }
 
 /**
- * Read the effective commit identity and the scope each field comes from.
+ * Parse the `name <email> timestamp timezone` line `git var` prints.
+ * @param output - command stdout.
+ * @returns the name and email, or undefined when the output is not an ident.
+ */
+function parseIdent(output) {
+  const line = (output ?? '').trim().split('\n')[0] ?? ''
+  const match = /^(.*) <([^<>]*)> [+-]?\d+ [+-]\d{4}$/u.exec(line)
+  if (!match) return undefined
+  return { name: match[1], email: match[2] }
+}
+
+/**
+ * Pick the layer supplying one identity field.
+ * @param environment - environment of the Git commands.
+ * @param specific - the role-specific variable, such as `GIT_AUTHOR_EMAIL`.
+ * @param fallback - the generic fallback variable Git consults after config,
+ *   or undefined for names.
+ * @param config - config value and scope for `user.name` / `user.email`.
+ * @returns the chosen value, source and variable name.
+ */
+function chooseField(environment, specific, fallback, config) {
+  const layers = { local: config.local, global: config.global }
+  if (Object.prototype.hasOwnProperty.call(environment, specific)) {
+    return { value: environment[specific], source: 'env', variable: specific, ...layers }
+  }
+  if (config.value !== undefined) {
+    return { value: config.value, source: config.source, variable: undefined, ...layers }
+  }
+  if (fallback && Object.prototype.hasOwnProperty.call(environment, fallback)) {
+    return { value: environment[fallback], source: 'env', variable: fallback, ...layers }
+  }
+  return { value: undefined, source: undefined, variable: undefined, ...layers }
+}
+
+/**
+ * Resolve the two fields of one role (author or committer).
+ * @param environment - environment of the Git commands.
+ * @param prefix - `GIT_AUTHOR` or `GIT_COMMITTER`.
+ * @param configName - config value and scope for `user.name`.
+ * @param configEmail - config value and scope for `user.email`.
+ * @param effective - ident `git var` reports for this role.
+ * @returns the name and email fields with their effective values and sources.
+ */
+function resolveRole(environment, prefix, configName, configEmail, effective) {
+  const name = chooseField(environment, `${prefix}_NAME`, undefined, configName)
+  const email = chooseField(environment, `${prefix}_EMAIL`, 'EMAIL', configEmail)
+  const field = (chosen, effectiveValue) => {
+    const value = chosen.source === undefined
+      ? undefined
+      : effectiveValue !== undefined ? effectiveValue : chosen.value
+    const resolved = { value, source: chosen.source, local: chosen.local, global: chosen.global }
+    if (chosen.variable !== undefined) resolved.variable = chosen.variable
+    return resolved
+  }
+  return {
+    name: field(name, effective?.name),
+    email: field(email, effective?.email),
+  }
+}
+
+/**
+ * Read the effective commit identity Git will use and where each field comes
+ * from. Author and committer are resolved separately because `GIT_AUTHOR_*`
+ * and `GIT_COMMITTER_*` overrides apply to only one side.
  * @param runGit - runner for `git` with the given arguments.
- * @returns the `user.name` and `user.email` fields.
+ * @returns the `author` and `committer` name/email fields.
  */
 export function readIdentity(runGit) {
+  const environment = runGit.environment ?? {}
+  const configName = readField(runGit, 'user.name')
+  const configEmail = readField(runGit, 'user.email')
+  const author = parseIdent(runGit(['var', 'GIT_AUTHOR_IDENT']).stdout)
+  const committer = parseIdent(runGit(['var', 'GIT_COMMITTER_IDENT']).stdout)
   return {
-    name: readField(runGit, 'user.name'),
-    email: readField(runGit, 'user.email'),
+    author: resolveRole(environment, 'GIT_AUTHOR', configName, configEmail, author),
+    committer: resolveRole(environment, 'GIT_COMMITTER', configName, configEmail, committer),
   }
 }
 
@@ -110,7 +184,10 @@ export function readIdentity(runGit) {
  */
 function overridesGlobal(identity) {
   return [identity.name, identity.email].some((field) =>
-    field.local !== undefined && field.global !== undefined && field.local !== field.global,
+    field.source === 'repo-local'
+      && field.local !== undefined
+      && field.global !== undefined
+      && field.local !== field.global,
   )
 }
 
@@ -135,25 +212,74 @@ function label(identity) {
 }
 
 /**
+ * The role-specific variable a placeholder repair unsets when the field did
+ * not record which variable supplied it.
+ * @param role - `author` or `committer`.
+ * @returns the variable name.
+ */
+function roleEmailVariable(role) {
+  return role === 'author' ? 'GIT_AUTHOR_EMAIL' : 'GIT_COMMITTER_EMAIL'
+}
+
+/**
+ * The repair for one placeholder field, chosen by the layer that supplied it.
+ * @param role - `author` or `committer`.
+ * @param field - the placeholder email field.
+ * @returns repair instructions that change that layer.
+ */
+function repairFor(role, field) {
+  switch (field.source) {
+    case 'env':
+      return [`unset ${field.variable ?? roleEmailVariable(role)}`]
+    case 'command':
+      return ['去掉命令里的 -c user.email=…（或 GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS）覆盖后重试']
+    case 'repo-local':
+      return ['git config --local --remove-section user']
+    case 'global':
+      return ['git config --global user.email <你的真实邮箱>']
+    case 'system':
+      return ['git config --system user.email <你的真实邮箱>']
+    case 'worktree':
+      return ['git config --worktree user.email <你的真实邮箱>']
+    default:
+      return ['git config --show-origin --get user.email']
+  }
+}
+
+/**
+ * The effective author and committer for a report line.
+ * @param identity - identity from `readIdentity`.
+ * @returns the labeled author and committer.
+ */
+function describeIdentity(identity) {
+  return `author ${label(identity.author)}；committer ${label(identity.committer)}`
+}
+
+/**
  * Judge an identity, returning the report summary and repair commands.
  * @param identity - identity from `readIdentity`.
  * @returns the verdict.
  */
 export function evaluateIdentity(identity) {
-  const placeholder = identity.email.value !== undefined && isPlaceholderEmail(identity.email.value)
-  if (!placeholder) return { ok: true, summary: label(identity), fixes: [] }
-  const fixes = identity.email.source === 'repo-local'
-    ? ['git config --local --remove-section user']
-    : identity.email.source === 'global'
-      ? ['git config --global user.email <你的真实邮箱>']
-      : identity.email.source === 'system'
-        ? ['git config --system user.email <你的真实邮箱>']
-        : identity.email.source === 'worktree'
-          ? ['git config --worktree user.email <你的真实邮箱>']
-          : ['git config --show-origin --get user.email']
+  const failures = []
+  for (const role of ['author', 'committer']) {
+    const field = identity[role]?.email
+    if (field?.value !== undefined && isPlaceholderEmail(field.value)) {
+      failures.push({ role, field })
+    }
+  }
+  if (failures.length === 0) return { ok: true, summary: describeIdentity(identity), fixes: [] }
+  const fixes = []
+  for (const { role, field } of failures) {
+    for (const fix of repairFor(role, field)) {
+      if (!fixes.includes(fix)) fixes.push(fix)
+    }
+  }
   return {
     ok: false,
-    summary: `占位邮箱不会被 GitHub 归属到你的账号：${label(identity)}`,
+    summary: `占位邮箱不会被 GitHub 归属到你的账号：${failures
+      .map(({ role }) => `${role} ${label(identity[role])}`)
+      .join('；')}`,
     fixes,
   }
 }
@@ -164,7 +290,10 @@ export function evaluateIdentity(identity) {
  *
  * Git exports `GIT_DIR`, `GIT_INDEX_FILE` and friends to a hook, and anything
  * the hook runs inherits them. The list comes from `git rev-parse
- * --local-env-vars`, queried before they are removed.
+ * --local-env-vars`, queried before they are removed. Command-scope config
+ * (`GIT_CONFIG_PARAMETERS` from `git -c`, `GIT_CONFIG_COUNT` from the
+ * environment) is not repository location, so it stays: it is part of the
+ * effective identity this module judges.
  * @param base - environment to copy; defaults to the current process.
  * @returns a copy without Git's repository-local variables.
  */
@@ -172,7 +301,7 @@ export function hookFreeEnvironment(base = process.env) {
   const environment = { ...base }
   const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: environment })
   for (const name of (listing.stdout ?? '').split('\n')) {
-    if (name) delete environment[name]
+    if (name && name !== 'GIT_CONFIG_PARAMETERS' && name !== 'GIT_CONFIG_COUNT') delete environment[name]
   }
   return environment
 }
@@ -185,11 +314,13 @@ export function hookFreeEnvironment(base = process.env) {
  * @returns a runner taking arguments after `git`.
  */
 export function createGitRunner(environment = hookFreeEnvironment()) {
-  return (argv) => {
+  const run = (argv) => {
     const result = spawnSync('git', argv, { encoding: 'utf8', env: environment })
     if (result.error) return { status: -1, stdout: '', stderr: result.error.message }
     return { status: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
   }
+  run.environment = environment
+  return run
 }
 
 /**
@@ -202,7 +333,7 @@ function runGate() {
   process.stderr.write(`pre-commit: 拒绝提交：${verdict.summary}\n`)
   process.stderr.write('修法（可照抄）：\n')
   for (const fix of verdict.fixes) process.stderr.write(`  ${fix}\n`)
-  process.stderr.write('改完用 git config user.name 与 git config user.email 确认生效身份后再提交。\n')
+  process.stderr.write('改完用 git var GIT_AUTHOR_IDENT 与 git var GIT_COMMITTER_IDENT 确认生效身份后再提交。\n')
   return 1
 }
 

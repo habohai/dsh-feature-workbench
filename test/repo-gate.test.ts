@@ -108,17 +108,33 @@ function stubPnpm(): string {
 }
 
 /**
+ * Environment for a fixture commit: the developer's environment without the
+ * identity overrides that would make the fixture non-deterministic.
+ * @param bin - directory with the stand-in `pnpm`.
+ * @param overrides - extra environment variables for the commit.
+ * @returns the environment for the commit.
+ */
+function commitEnvironment(bin: string, overrides: Record<string, string> = {}) {
+  const environment: Record<string, string> = { ...process.env } as Record<string, string>
+  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) {
+    delete environment[name]
+  }
+  return { ...environment, PATH: `${bin}:${process.env.PATH ?? ''}`, ...overrides }
+}
+
+/**
  * Attempt an empty commit through the installed gate.
  * @param repo - absolute repository path.
  * @param bin - directory with the stand-in `pnpm`.
  * @param subject - commit subject.
+ * @param overrides - extra environment variables for the commit.
  * @returns the completed result, whatever its exit status.
  */
-function commit(repo: string, bin: string, subject: string) {
+function commit(repo: string, bin: string, subject: string, overrides: Record<string, string> = {}) {
   return spawnSync('git', ['commit', '-q', '--allow-empty', '-m', subject], {
     cwd: repo,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+    env: commitEnvironment(bin, overrides),
   })
 }
 
@@ -261,6 +277,85 @@ describe('commit identity gate', () => {
 
     assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
     assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%s']).stdout.trim(), 'real identity')
+  })
+
+  test('a GIT_AUTHOR_EMAIL placeholder is rejected even when the configured identity is real', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = commit(repo, stubPnpm(), 'author env placeholder', {
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+    })
+
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /author test <test@example\.com>（来源：env）/u)
+    assert.match(output, /unset GIT_AUTHOR_EMAIL/u)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('a GIT_COMMITTER_EMAIL placeholder is rejected too', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = commit(repo, stubPnpm(), 'committer env placeholder', {
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    })
+
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /committer test <test@example\.invalid>（来源：env）/u)
+    assert.match(output, /unset GIT_COMMITTER_EMAIL/u)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
+  })
+
+  test('a real env override commits even when the config holds a placeholder', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    succeed(repo, 'git', ['config', 'user.email', 'test@example.com'])
+    succeed(repo, 'git', ['config', 'user.name', 'test'])
+
+    const result = commit(repo, stubPnpm(), 'real env identity', {
+      GIT_AUTHOR_NAME: 'Real Author',
+      GIT_AUTHOR_EMAIL: 'author@fixture.dev',
+      GIT_COMMITTER_NAME: 'Real Committer',
+      GIT_COMMITTER_EMAIL: 'committer@fixture.dev',
+    })
+
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
+    assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%s']).stdout.trim(), 'real env identity')
+    assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%ae']).stdout.trim(), 'author@fixture.dev')
+    assert.equal(succeed(repo, 'git', ['log', '-1', '--format=%ce']).stdout.trim(), 'committer@fixture.dev')
+  })
+
+  test('a command-scope -c user.email placeholder is rejected before the commit lands', () => {
+    const repo = repository()
+    assert.equal(installHooks(repo).status, 0)
+    const before = succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim()
+
+    const result = spawnSync('git', [
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'command scope placeholder',
+    ], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: commitEnvironment(stubPnpm()),
+    })
+
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}${result.stderr}`
+    assert.match(output, /email=command/u)
+    assert.match(output, /-c user\.email/u)
+    assert.equal(succeed(repo, 'git', ['rev-parse', 'HEAD']).stdout.trim(), before, 'no commit may land')
   })
 
   test('the hook refuses the commit when scripts/identity.mjs is missing', () => {

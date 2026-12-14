@@ -50,6 +50,9 @@ function cleanEnvironment() {
   for (const name of (listing.stdout ?? '').split('\n')) {
     if (name) delete environment[name]
   }
+  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) {
+    delete environment[name]
+  }
   return environment
 }
 
@@ -95,7 +98,7 @@ function repository(environment) {
  * @returns a runner that never throws.
  */
 function runner(cwd, environment) {
-  return (args) => {
+  const run = (args) => {
     const result = spawnSync('git', args, { cwd, env: environment, encoding: 'utf8' })
     return {
       status: result.status ?? -1,
@@ -103,6 +106,8 @@ function runner(cwd, environment) {
       stderr: result.stderr ?? '',
     }
   }
+  run.environment = environment
+  return run
 }
 
 describe('placeholder email rule', () => {
@@ -172,13 +177,15 @@ describe('identity sources and repairs', () => {
 
     const identity = readIdentity(runner(cwd, environment))
 
-    assert.equal(identity.email.value, 'system@example.com')
-    assert.equal(identity.email.source, 'system')
+    assert.equal(identity.author.email.value, 'system@example.com')
+    assert.equal(identity.author.email.source, 'system')
+    assert.equal(identity.committer.email.value, 'system@example.com')
+    assert.equal(identity.committer.email.source, 'system')
     const verdict = evaluateIdentity(identity)
     assert.equal(verdict.ok, false)
     assert.equal(
       verdict.summary,
-      '占位邮箱不会被 GitHub 归属到你的账号：System Placeholder <system@example.com>（来源：system）',
+      '占位邮箱不会被 GitHub 归属到你的账号：author System Placeholder <system@example.com>（来源：system）；committer System Placeholder <system@example.com>（来源：system）',
     )
     assert.deepEqual(verdict.fixes, ['git config --system user.email <你的真实邮箱>'])
   })
@@ -195,8 +202,10 @@ describe('identity sources and repairs', () => {
 
     const identity = readIdentity(runner(cwd, environment))
 
-    assert.equal(identity.email.value, 'worktree@example.com')
-    assert.equal(identity.email.source, 'worktree')
+    assert.equal(identity.author.email.value, 'worktree@example.com')
+    assert.equal(identity.author.email.source, 'worktree')
+    assert.equal(identity.committer.email.value, 'worktree@example.com')
+    assert.equal(identity.committer.email.source, 'worktree')
     const verdict = evaluateIdentity(identity)
     assert.equal(verdict.ok, false)
     assert.match(verdict.summary, /来源：name=repo-local，email=worktree/u)
@@ -204,9 +213,13 @@ describe('identity sources and repairs', () => {
   })
 
   test('an unknown source points at show-origin to locate the effective value', () => {
-    const verdict = evaluateIdentity({
+    const unknown = {
       name: { value: 'Someone', source: 'other', local: undefined, global: undefined },
       email: { value: 'test@example.com', source: 'other', local: undefined, global: undefined },
+    }
+    const verdict = evaluateIdentity({
+      author: unknown,
+      committer: unknown,
     })
 
     assert.equal(verdict.ok, false)
@@ -221,8 +234,123 @@ describe('identity sources and repairs', () => {
 
     assert.deepEqual(verdict, {
       ok: true,
-      summary: '(未设置) <(未设置)>（来源：未配置）',
+      summary: 'author (未设置) <(未设置)>（来源：未配置）；committer (未设置) <(未设置)>（来源：未配置）',
       fixes: [],
     })
+  })
+
+  test('a GIT_AUTHOR_EMAIL placeholder fails even when the configured identity is real', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile('[user]\n\tname = Global Name\n\temail = global@fixture.dev\n'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'Repo Name'])
+    git(cwd, environment, ['config', 'user.email', 'repo@fixture.dev'])
+
+    const identity = readIdentity(runner(cwd, environment))
+
+    assert.equal(identity.author.name.value, 'test')
+    assert.equal(identity.author.name.source, 'env')
+    assert.equal(identity.author.email.value, 'test@example.com')
+    assert.equal(identity.author.email.source, 'env')
+    assert.equal(identity.committer.email.value, 'repo@fixture.dev')
+    assert.equal(identity.committer.email.source, 'repo-local')
+    const verdict = evaluateIdentity(identity)
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.summary, /author test <test@example\.com>（来源：env）/u)
+    assert.doesNotMatch(verdict.summary, /committer/u)
+    assert.deepEqual(verdict.fixes, ['unset GIT_AUTHOR_EMAIL'])
+  })
+
+  test('a GIT_COMMITTER_EMAIL placeholder is named as the committer and repaired in its env', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile('[user]\n\tname = Global Name\n\temail = global@fixture.dev\n'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'Repo Name'])
+    git(cwd, environment, ['config', 'user.email', 'repo@fixture.dev'])
+
+    const identity = readIdentity(runner(cwd, environment))
+    const verdict = evaluateIdentity(identity)
+
+    assert.equal(identity.author.email.source, 'repo-local')
+    assert.equal(identity.committer.email.value, 'test@example.invalid')
+    assert.equal(identity.committer.email.source, 'env')
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.summary, /committer test <test@example\.invalid>（来源：env）/u)
+    assert.deepEqual(verdict.fixes, ['unset GIT_COMMITTER_EMAIL'])
+  })
+
+  test('a real env override passes while the config still holds a placeholder', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile(''),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Real Author',
+      GIT_AUTHOR_EMAIL: 'author@fixture.dev',
+      GIT_COMMITTER_NAME: 'Real Committer',
+      GIT_COMMITTER_EMAIL: 'committer@fixture.dev',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'test'])
+    git(cwd, environment, ['config', 'user.email', 'test@example.com'])
+
+    const verdict = evaluateIdentity(readIdentity(runner(cwd, environment)))
+
+    assert.equal(verdict.ok, true)
+    assert.match(verdict.summary, /author Real Author <author@fixture\.dev>（来源：env）/u)
+    assert.match(verdict.summary, /committer Real Committer <committer@fixture\.dev>（来源：env）/u)
+  })
+
+  test('the EMAIL fallback Git uses is reported as env and judged too', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile(''),
+      GIT_CONFIG_NOSYSTEM: '1',
+      EMAIL: 'env@example.com',
+    }
+    const cwd = repository(environment)
+
+    const identity = readIdentity(runner(cwd, environment))
+
+    assert.equal(identity.author.email.value, 'env@example.com')
+    assert.equal(identity.author.email.source, 'env')
+    assert.equal(identity.committer.email.value, 'env@example.com')
+    assert.equal(identity.committer.email.source, 'env')
+    const verdict = evaluateIdentity(identity)
+    assert.equal(verdict.ok, false)
+    assert.deepEqual(verdict.fixes, ['unset EMAIL'])
+  })
+
+  test('a command-scope config override is reported as command', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile('[user]\n\tname = Global Name\n\temail = global@fixture.dev\n'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'user.email',
+      GIT_CONFIG_VALUE_0: 'cmd@example.com',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'Repo Name'])
+    git(cwd, environment, ['config', 'user.email', 'repo@fixture.dev'])
+
+    const identity = readIdentity(runner(cwd, environment))
+    const verdict = evaluateIdentity(identity)
+
+    assert.equal(identity.author.email.value, 'cmd@example.com')
+    assert.equal(identity.author.email.source, 'command')
+    assert.equal(identity.committer.email.source, 'command')
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.summary, /email=command/u)
+    assert.match(verdict.fixes[0], /-c user\.email|-c user\.email=…|GIT_CONFIG/u)
   })
 })
