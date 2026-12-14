@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { evaluateIdentity, isPlaceholderEmail, readIdentity } from '../scripts/identity.mjs'
+import { cleanEnvironment } from './helpers/clean-environment.mjs'
 
 /** Repository root, from `test/`. */
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -34,26 +35,6 @@ function scratch(prefix) {
   const directory = mkdtempSync(join(tmpdir(), prefix))
   created.push(directory)
   return directory
-}
-
-/**
- * Environment for the Git commands the tests run.
- *
- * `pnpm check` runs under the pre-commit hook, so a fixture commit would
- * otherwise be written into the plugin repository. `git rev-parse
- * --local-env-vars` is the same list `scripts/pre-commit` clears.
- * @returns a copy of the environment without Git's repository variables.
- */
-function cleanEnvironment() {
-  const environment = { ...process.env }
-  const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: environment })
-  for (const name of (listing.stdout ?? '').split('\n')) {
-    if (name) delete environment[name]
-  }
-  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) {
-    delete environment[name]
-  }
-  return environment
 }
 
 /**
@@ -106,8 +87,7 @@ function runner(cwd, environment) {
       stderr: result.stderr ?? '',
     }
   }
-  run.environment = environment
-  return run
+  return { run, environment }
 }
 
 describe('placeholder email rule', () => {
@@ -352,5 +332,79 @@ describe('identity sources and repairs', () => {
     assert.equal(verdict.ok, false)
     assert.match(verdict.summary, /email=command/u)
     assert.match(verdict.fixes[0], /-c user\.email|-c user\.email=…|GIT_CONFIG/u)
+  })
+
+  test('the author variables Git exports to a hook stay attributed to the config layer', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile('[user]\n\tname = Global Name\n\temail = global@fixture.dev\n'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      // `git commit` exports the resolved author to pre-commit, even when the
+      // value came from config. The layer is the one that supplied the value.
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'test'])
+    git(cwd, environment, ['config', 'user.email', 'test@example.com'])
+
+    const identity = readIdentity(runner(cwd, environment))
+    const verdict = evaluateIdentity(identity)
+
+    assert.equal(identity.author.name.source, 'repo-local')
+    assert.equal(identity.author.email.source, 'repo-local')
+    assert.equal(verdict.ok, false)
+    assert.deepEqual(verdict.fixes, ['git config --local --remove-section user'])
+  })
+
+  test('git -c exports command-scope values to the hook without turning them into env', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile(''),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'user.email',
+      GIT_CONFIG_VALUE_0: 'cmd@example.com',
+      GIT_AUTHOR_NAME: 'Repo Name',
+      GIT_AUTHOR_EMAIL: 'cmd@example.com',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'Repo Name'])
+    git(cwd, environment, ['config', 'user.email', 'repo@fixture.dev'])
+
+    const identity = readIdentity(runner(cwd, environment))
+    const verdict = evaluateIdentity(identity)
+
+    assert.equal(identity.author.name.source, 'repo-local')
+    assert.equal(identity.author.email.source, 'command')
+    assert.equal(identity.committer.email.source, 'command')
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.summary, /author Repo Name <cmd@example\.com>（来源：name=repo-local，email=command）/u)
+    assert.match(verdict.fixes[0], /-c user\.email/u)
+    assert.ok(!verdict.fixes.some((fix) => fix.includes('unset GIT_AUTHOR_EMAIL')), verdict.fixes.join('; '))
+  })
+
+  test('a real committer env override leaves only the config repair for the placeholder author', () => {
+    const environment = {
+      ...cleanEnvironment(),
+      GIT_CONFIG_GLOBAL: configFile('[user]\n\tname = Global Name\n\temail = global@fixture.dev\n'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Real Committer',
+      GIT_COMMITTER_EMAIL: 'real@fixture.dev',
+    }
+    const cwd = repository(environment)
+    git(cwd, environment, ['config', 'user.name', 'test'])
+    git(cwd, environment, ['config', 'user.email', 'test@example.com'])
+
+    const identity = readIdentity(runner(cwd, environment))
+    const verdict = evaluateIdentity(identity)
+
+    assert.equal(identity.author.email.source, 'repo-local')
+    assert.equal(identity.committer.email.value, 'real@fixture.dev')
+    assert.equal(identity.committer.email.source, 'env')
+    assert.equal(verdict.ok, false)
+    assert.deepEqual(verdict.fixes, ['git config --local --remove-section user'])
   })
 })

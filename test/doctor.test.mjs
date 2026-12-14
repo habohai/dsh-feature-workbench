@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { cleanEnvironment } from './helpers/clean-environment.mjs'
 
 /** Repository root, from `test/`. */
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -29,27 +30,6 @@ const created = []
 after(() => {
   for (const directory of created) rmSync(directory, { recursive: true, force: true })
 })
-
-/**
- * Environment for the Git commands the tests run.
- *
- * A hook exports its repository through `GIT_DIR`, `GIT_INDEX_FILE` and
- * friends; these tests themselves run under the pre-commit hook, so a fixture
- * commit would otherwise be written into the plugin repository. `git rev-parse
- * --local-env-vars` is the same list `scripts/pre-commit` clears.
- * @returns a copy of the environment without Git's repository variables.
- */
-function cleanEnvironment() {
-  const environment = { ...process.env }
-  const listing = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: environment })
-  for (const name of (listing.stdout ?? '').split('\n')) {
-    if (name) delete environment[name]
-  }
-  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) {
-    delete environment[name]
-  }
-  return environment
-}
 
 /**
  * Make a scratch directory that is deleted after the run.
@@ -733,6 +713,30 @@ describe('commit identity', () => {
     assert.deepEqual(identity.identity.author.email, { value: 'author@fixture.dev', source: 'env' })
     assert.deepEqual(identity.identity.committer.email, { value: 'doctor@fixture.dev', source: 'repo-local' })
   })
+
+  test('--json reports a repo-local placeholder even when git exported the author env', () => {
+    const repo = repository()
+    git(repo, ['config', 'user.email', 'test@example.com'])
+    git(repo, ['config', 'user.name', 'test'])
+
+    const result = runDoctor(repo, ['--json'], {
+      ...environment,
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+    })
+
+    assert.equal(result.status, 1, output(result))
+    const report = JSON.parse(result.stdout)
+    const identity = report.checks.find((check) => check.name === 'identity')
+    assert.equal(identity.status, 'fail')
+    assert.match(identity.summary, /author test <test@example\.com>（来源：repo-local/u)
+    assert.deepEqual(identity.identity.author.email, { value: 'test@example.com', source: 'repo-local' })
+    assert.ok(identity.fixes.includes('git config --local --remove-section user'))
+    assert.ok(
+      !identity.fixes.some((fix) => fix.includes('unset GIT_AUTHOR_EMAIL')),
+      `an exported author env is not the repair: ${identity.fixes.join('; ')}`,
+    )
+  })
 })
 
 describe('documentation', () => {
@@ -761,12 +765,26 @@ describe('documentation', () => {
     const usage = readFileSync(join(root, 'docs/USAGE.md'), 'utf8')
 
     for (const [file, text] of [['README.md', readme], ['docs/USAGE.md', usage]]) {
-      assert.match(text, /GIT_AUTHOR_IDENT/u, `${file} does not name the author ident source`)
-      assert.match(text, /GIT_COMMITTER_IDENT/u, `${file} does not name the committer ident source`)
-      assert.match(text, /GIT_AUTHOR_EMAIL/u, `${file} does not name the author env override`)
-      assert.match(text, /GIT_COMMITTER_EMAIL/u, `${file} does not name the committer env override`)
-      assert.match(text, /--author/u, `${file} does not state the single-command --author limit`)
-      assert.match(text, /pre-commit|提交前/u, `${file} does not say where the limit applies`)
+      const prose = text.replace(/`/gu, '').replace(/\s+/gu, ' ')
+      // The range is the effective ident Git actually uses, including the env
+      // overrides — not simply "some config exists".
+      assert.match(
+        prose,
+        /(?:身份检查读的是|检查的是) Git 实际生效的 ident/u,
+        `${file} does not say the check judges the effective ident Git uses`,
+      )
+      assert.match(
+        prose,
+        /GIT_AUTHOR_EMAIL \/ GIT_COMMITTER_EMAIL 等 ?(?:环境覆盖也算生效身份|env 覆盖也参与)/u,
+        `${file} does not say env overrides are part of the effective identity`,
+      )
+      // And it says explicitly that the one-shot --author override is outside
+      // the pre-commit check's reach, so the doc cannot read as "covered".
+      assert.match(
+        prose,
+        /git commit --author=… 这类[^。]*pre-commit 进程继承不到[^。]*不在(?:本轮)?(?:检查|拦截)范围内/u,
+        `${file} does not state that --author is outside the pre-commit check`,
+      )
     }
   })
 })

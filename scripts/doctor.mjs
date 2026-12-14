@@ -36,7 +36,7 @@
 import { spawnSync } from 'node:child_process'
 import { accessSync, constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { createGitRunner, evaluateIdentity, hookFreeEnvironment, readIdentity } from './identity.mjs'
+import { createGitRunner, evaluateIdentity, hookFreeEnvironment, readIdentity, serializeIdentity } from './identity.mjs'
 
 /** The two hooks the gate owns. Both must be installed. */
 const HOOKS = ['pre-commit', 'pre-merge-commit']
@@ -108,7 +108,7 @@ function parseArgs(argv) {
  * @returns the object name, or undefined when it does not exist.
  */
 function resolveRef(revision) {
-  const result = git(['rev-parse', '--verify', '--quiet', revision])
+  const result = git.run(['rev-parse', '--verify', '--quiet', revision])
   return result.status === 0 ? result.stdout.trim() : undefined
 }
 
@@ -118,7 +118,7 @@ function resolveRef(revision) {
  * @returns the count, or undefined when Git refuses the range.
  */
 function countCommits(range) {
-  const result = git(['rev-list', '--count', range])
+  const result = git.run(['rev-list', '--count', range])
   if (result.status !== 0) return undefined
   const count = Number.parseInt(result.stdout.trim(), 10)
   return Number.isNaN(count) ? undefined : count
@@ -195,11 +195,11 @@ function isExecutable(path) {
  * @returns the absolute checkout root, best effort.
  */
 function workingTreeRoot(commonDir) {
-  const top = git(['rev-parse', '--show-toplevel'])
+  const top = git.run(['rev-parse', '--show-toplevel'])
   if (top.status === 0 && top.stdout.trim()) return top.stdout.trim()
 
   const cwd = realpath(process.cwd()) ?? process.cwd()
-  const listing = git(['worktree', 'list', '--porcelain'])
+  const listing = git.run(['worktree', 'list', '--porcelain'])
   let best
   for (const block of listing.stdout.split('\n\n')) {
     const line = block.split('\n').find((entry) => entry.startsWith('worktree '))
@@ -222,11 +222,11 @@ function workingTreeRoot(commonDir) {
  * @returns the directories, or an error message.
  */
 function locateRepository() {
-  const rev = git(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])
+  const rev = git.run(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])
   let output = rev.stdout.trim()
   if (rev.status !== 0) {
     // Git older than 2.31 has no --path-format; its paths are relative to cwd.
-    const fallback = git(['rev-parse', '--git-dir', '--git-common-dir'])
+    const fallback = git.run(['rev-parse', '--git-dir', '--git-common-dir'])
     if (fallback.status !== 0) {
       return { error: `不是一个 Git 仓库（${firstLine(fallback.stderr) || firstLine(rev.stderr) || 'git rev-parse 失败'}）` }
     }
@@ -299,7 +299,7 @@ function checkMain(fetched) {
 
   const origin = resolveRef('refs/remotes/origin/main')
   if (origin === undefined) {
-    const remotes = git(['remote']).stdout.split('\n').filter(Boolean)
+    const remotes = git.run(['remote']).stdout.split('\n').filter(Boolean)
     const reason = remotes.includes('origin')
       ? '没有 origin/main（从未 fetch 过？）'
       : '这个仓库没有 origin 远端'
@@ -359,7 +359,7 @@ function branchOfKey(key) {
  * @returns the check result.
  */
 function checkUpstream() {
-  const result = git(['config', '--local', '--get-regexp', '^branch\\..*\\.(remote|merge)$'])
+  const result = git.run(['config', '--local', '--get-regexp', '^branch\\..*\\.(remote|merge)$'])
   if (result.status !== 0 && !(result.status === 1 && result.stdout.trim() === '')) {
     return failed('upstream', `无法读取仓库配置：${firstLine(result.stderr) || `退出码 ${result.status}`}`, [
       '检查 .git/config 是否可读：git config --local --list',
@@ -376,7 +376,7 @@ function checkUpstream() {
   }
 
   const duplicated = [...values].filter(([, list]) => list.length > 1)
-  const branches = git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).stdout.split('\n').filter(Boolean)
+  const branches = git.run(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).stdout.split('\n').filter(Boolean)
   const configured = new Set([...values.keys()].map(branchOfKey)).size
 
   if (duplicated.length > 0) {
@@ -525,16 +525,7 @@ function checkIdentity() {
   const identity = readIdentity(git)
   const verdict = evaluateIdentity(identity)
   const check = verdict.ok ? ok('identity', verdict.summary) : failed('identity', verdict.summary, verdict.fixes)
-  check.identity = {
-    author: {
-      name: { value: identity.author.name.value ?? null, source: identity.author.name.source ?? null },
-      email: { value: identity.author.email.value ?? null, source: identity.author.email.source ?? null },
-    },
-    committer: {
-      name: { value: identity.committer.name.value ?? null, source: identity.committer.name.source ?? null },
-      email: { value: identity.committer.email.value ?? null, source: identity.committer.email.source ?? null },
-    },
-  }
+  check.identity = serializeIdentity(identity)
   return check
 }
 
