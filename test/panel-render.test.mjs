@@ -562,9 +562,13 @@ async function mountPanel(options) {
     return envelope({})
   }
   const sources = []
+  const streams = []
   if (eventSource) {
     class FakeEventSource {
-      constructor(url) { sources.push(String(url)) }
+      constructor(url) {
+        sources.push(String(url))
+        streams.push(this)
+      }
       close() {}
     }
     window.EventSource = FakeEventSource
@@ -610,13 +614,29 @@ async function mountPanel(options) {
   const errors = []
   const originalError = console.error
   console.error = (...args) => { errors.push(args.join(' ')) }
-  rootReact.render(React.createElement(Body))
+  let renders = 0
+  const paint = () => {
+    rootReact.render(
+      React.createElement(
+        React.Profiler,
+        { id: 'panel', onRender: () => { renders += 1 } },
+        React.createElement(Body),
+      ),
+    )
+  }
+  paint()
   return {
     window,
     container,
     calls,
     sources,
     errors,
+    /** Committed renders of the panel root. */
+    renders: () => renders,
+    /** Deliver one SSE message, as the Host would. */
+    fireEvent: (data = '{}') => {
+      for (const stream of streams) stream.onmessage?.({ data })
+    },
     /** Everything currently on screen. */
     text: () => container.textContent ?? '',
     /** Requests for the lightweight list, never for a card's detail. */
@@ -968,6 +988,48 @@ test('the Session tab remembers which cards the user left open', async () => {
     assert.doesNotMatch(second.sectionOf('feat-demo').textContent, /taichu-info/u)
   } finally {
     second.unmount()
+  }
+})
+
+test('a change event does not re-read the open card', async () => {
+  const { list, detail } = twoCardProject()
+  const panel = await mountPanel({ mode: 'session', list, detail, eventSource: true })
+  try {
+    await panel.settle(120)
+    const before = panel.detailCalls().length
+    for (let index = 0; index < 3; index += 1) {
+      panel.fireEvent()
+      await panel.settle(60)
+    }
+    await panel.settle(200)
+    const after = panel.detailCalls().length - before
+    assert.equal(after, 0, `3 events re-read the open card ${after} times`)
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('a burst of change events coalesces into one refresh', async () => {
+  const { list, detail } = twoCardProject()
+  const panel = await mountPanel({ mode: 'admin', list, detail, eventSource: true })
+  try {
+    await panel.settle(120)
+    const listsBefore = panel.listCalls().length
+    const rendersBefore = panel.renders()
+    // The Host pushes one event per change; a busy Agent produces them in
+    // bursts. Space them like real arrivals so each one can start its own
+    // refresh instead of sharing one in-flight request.
+    for (let index = 0; index < 5; index += 1) {
+      panel.fireEvent()
+      await panel.settle(60)
+    }
+    await panel.settle(200)
+    const lists = panel.listCalls().length - listsBefore
+    const renders = panel.renders() - rendersBefore
+    assert.ok(lists <= 1, `5 events caused ${lists} list refetches`)
+    assert.ok(renders <= 2, `5 events caused ${renders} panel renders`)
+  } finally {
+    panel.unmount()
   }
 })
 

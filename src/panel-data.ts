@@ -49,14 +49,16 @@ interface ScanSlices {
   status: 0 | 1
   /** Whether the scan stopped at card headers. */
   light: 0 | 1
+  /** Workspace the scan described with Git, or '' for the whole project. */
+  scope: string
 }
 
 /** Every slice combination a scan can cover, narrowest first. */
 const SCAN_SLICES: readonly ScanSlices[] = [
-  { status: 0, light: 0 },
-  { status: 0, light: 1 },
-  { status: 1, light: 0 },
-  { status: 1, light: 1 },
+  { status: 0, light: 0, scope: '' },
+  { status: 0, light: 1, scope: '' },
+  { status: 1, light: 0, scope: '' },
+  { status: 1, light: 1, scope: '' },
 ]
 
 /**
@@ -69,7 +71,7 @@ const SCAN_SLICES: readonly ScanSlices[] = [
  * @returns the cache key.
  */
 function scanKeyOf(root: string, slices: ScanSlices): string {
-  return `${root}|${slices.status}|${slices.light}`
+  return `${root}|${slices.status}|${slices.light}|${slices.scope}`
 }
 
 /**
@@ -97,18 +99,26 @@ function scanCovers(have: ScanSlices, want: ScanSlices): boolean {
 export async function scanProjectCached(
   root: string,
   settings: WorkbenchSettings,
-  options: { includeStatus?: boolean, lightweight?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+  options: {
+    includeStatus?: boolean
+    lightweight?: boolean
+    refresh?: boolean
+    describeOnly?: string
+    signal?: AbortSignal
+  } = {},
 ): Promise<Awaited<ReturnType<typeof scanProject>>> {
   const want: ScanSlices = {
     status: options.includeStatus === true ? 1 : 0,
     light: options.lightweight === true ? 1 : 0,
+    scope: options.describeOnly ?? '',
   }
   const key = scanKeyOf(root, want)
   // A scan that already read a superset of the slices can serve a narrower
   // request, so a full scan can answer the light list without reading the
-  // project again.
+  // project again. A scoped scan is its own key: its answer omits the worktrees
+  // of every other Workspace, so no other entry can stand in for it.
   let cached = options.refresh === true ? undefined : scanCache.read(key)
-  if (cached === undefined && options.refresh !== true) {
+  if (cached === undefined && options.refresh !== true && want.scope === '') {
     for (const candidate of SCAN_SLICES) {
       if (!scanCovers(candidate, want)) continue
       if (candidate.status === want.status && candidate.light === want.light) continue
@@ -126,6 +136,7 @@ export async function scanProjectCached(
     // never pays for it, whichever slices it is asked to cover.
     includeLegacy: false,
     lightweight: options.lightweight === true,
+    ...(options.describeOnly === undefined ? {} : { describeOnly: options.describeOnly }),
     signal: options.signal,
   }), { refresh: options.refresh })
 }
@@ -180,11 +191,12 @@ export function classifyDoc(settings: WorkbenchSettings, relativePath: string): 
 export async function scanPanelList(
   root: string,
   settings: WorkbenchSettings,
-  options: { refresh?: boolean, signal?: AbortSignal } = {},
+  options: { refresh?: boolean, describeOnly?: string, signal?: AbortSignal } = {},
 ): Promise<PanelSnapshot> {
   const scan = await scanProjectCached(root, settings, {
     includeStatus: false,
     lightweight: true,
+    ...(options.describeOnly === undefined ? {} : { describeOnly: options.describeOnly }),
     ...(options.refresh === true ? { refresh: true } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   })

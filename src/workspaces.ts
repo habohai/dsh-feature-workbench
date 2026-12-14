@@ -563,6 +563,14 @@ export interface ScanOptions {
    * does not wait for the whole project.
    */
   lightweight?: boolean
+  /**
+   * Describe only this Workspace with Git.
+   *
+   * The Session tab shows the whole project as a switcher but works in one
+   * Workspace; asking Git about the others buys a branch label nobody reads
+   * before the card is opened, and costs a worktree read per card.
+   */
+  describeOnly?: string
   signal?: AbortSignal
 }
 
@@ -631,6 +639,31 @@ export async function findLegacyWorktrees(
 }
 
 /**
+ * Name the directories that could hold a worktree, without asking Git.
+ *
+ * The result feeds card headers only; whether each directory really is a
+ * registered worktree is the detail request's question.
+ * @param workspaceDir - one Workspace directory.
+ * @param settings - normalized plugin settings.
+ * @returns sorted entry names that are neither hidden nor the docs directory.
+ */
+async function listRepositoryDirs(workspaceDir: string, settings: WorkbenchSettings): Promise<string[]> {
+  let entries
+  try {
+    entries = await readdir(workspaceDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  return entries
+    .filter(entry => entry.isDirectory()
+      && !entry.name.startsWith('.')
+      && entry.name !== settings.docsDir
+      && entry.name !== 'refs')
+    .map(entry => entry.name)
+    .sort()
+}
+
+/**
  * Scan one project root for workspace workspaces and stray worktrees.
  *
  * A directory counts as a workspace workspace when it has the `FEATURE.md` index
@@ -671,6 +704,17 @@ export async function scanProject(
     // a monorepo, a scratch dir) must stay a folder, not become a workspace.
     if (!(await isWorkspaceDirectory(dir))) return undefined
     if (options.lightweight === true) {
+      if (options.describeOnly !== undefined && options.describeOnly !== name) {
+        // A Workspace this Session is not in is only a switch target: counting
+        // its directories costs one readdir, and the card shows no branch.
+        const names = await listRepositoryDirs(dir, settings)
+        return {
+          name,
+          dir,
+          repos: names.map(repo => ({ name: repo, repository: repo, path: join(dir, repo), branch: '' })),
+          docs: [],
+        }
+      }
       // Repository names and branches only: docs, references, and release state
       // each cost I/O or Git calls and belong to a detail request.
       const repos = await describeWorkspaceRepos(dir, settings, { ...describe, includeStatus: false })

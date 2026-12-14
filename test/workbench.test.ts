@@ -2290,6 +2290,36 @@ describe('stale projection ownership', () => {
   })
 })
 
+describe('first paint cost', () => {
+  test('opening the Session tab reads Git only for its bound Workspace', { timeout: 90_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'repo-a'))
+    const built = install(root, {})
+    for (const name of ['ws-one', 'ws-two', 'ws-three']) {
+      await call(built, 'workspace_create', { workspace: name, repos: [{ name: 'repo-a' }] }, root)
+    }
+    // The Session works inside ws-one, so only that Workspace can cost a scan.
+    built.addSession('session-scoped', join(root, 'ws-one'))
+    let body = ''
+    const res = {
+      writeHead() {},
+      setHeader() {},
+      write(chunk: string) { body += chunk; return true },
+      end(chunk?: string) { if (typeof chunk === 'string') body += chunk },
+    }
+    const req = { method: 'GET', url: '/workspace/api/workspaces?sessionId=session-scoped' }
+    resetGitCallStats()
+    await handlePanelRequest(built.ctx, normalizeConfig({ root }), req as never, res as never)
+    const stats = gitCallStats()
+    // Every other Workspace is only a name in the switcher: reading its tree is
+    // what made the first open wait on the whole project.
+    assert.ok(
+      stats.total <= 2,
+      `the list for one bound Workspace ran ${stats.total} Git calls: ${JSON.stringify(stats.byCommand)}`,
+    )
+  })
+})
+
 describe('releasing a closed owner', () => {
   test('a stored owner does not re-claim the Workspace after a release', { timeout: 60_000 }, async () => {
     const root = await tempProject()

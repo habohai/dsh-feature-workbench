@@ -644,8 +644,12 @@ export async function handlePanelRequest(
     }
     if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
+      // The Session's own Workspace is the only card whose worktrees the list
+      // describes with Git; every other card is a switch target.
+      const boundWorkspace = (await boundWorkspaceOf(ctx, root, session))?.workspace
       const snapshot = await timer.time('scan', () => scanPanelList(root, settings, {
         refresh,
+        ...(boundWorkspace === undefined ? {} : { describeOnly: boundWorkspace }),
       }))
       const record = session as Record<string, unknown> | undefined
       const header = record?.header !== null && typeof record?.header === 'object'

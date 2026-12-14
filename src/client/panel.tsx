@@ -3981,13 +3981,21 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     // dropped stream.
     const source = typeof EventSource === 'undefined' ? undefined : new EventSource(eventsUrl(sessionId))
     let opened = false
+    // A busy Agent emits a change per write. One refresh per quiet moment is
+    // enough: the panel only needs to end up agreeing with the Host, and a
+    // refresh per message repaints the whole surface while the user is reading.
+    let pending: ReturnType<typeof setTimeout> | undefined
     if (source !== undefined) {
       source.onmessage = () => {
-        // Something really changed, so the shared read cache must not answer
-        // with the batch the other tab loaded a moment ago.
-        invalidateSharedReads()
-        void loadSessions()
-        void load(false, true)
+        if (pending !== undefined) return
+        pending = setTimeout(() => {
+          pending = undefined
+          // Something really changed, so the shared read cache must not answer
+          // with the batch the other tab loaded a moment ago.
+          invalidateSharedReads()
+          void loadSessions()
+          void load(false, true)
+        }, 250)
       }
       // A reconnect may have missed events; refresh once when the stream is back.
       source.onopen = () => {
@@ -4013,6 +4021,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
+      if (pending !== undefined) clearTimeout(pending)
       source?.close()
       document.removeEventListener('visibilitychange', onVisible)
     }
