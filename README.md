@@ -256,11 +256,13 @@ Workbench（本插件）
 mise install          # 按仓根 mise.toml 装 node 与 pnpm（首次检出、或改了 mise.toml 之后）
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 249 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
+pnpm test             # 目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
 pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开、正文进剪贴板
 pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
 ```
+
+**改了 host 的 `src/`**：`pnpm check` 只重建客户端产物；要 `pnpm build` 重建 host 的 `lib/`，再重启 DSH 才生效——顺序是先 build 再重启。
 
 **工具链**：`node` 与 `pnpm` 的版本只写在仓根 `mise.toml`，本地与 CI 都从这一份读，workflow 和文档里不另写版本号。
 没有 mise 先装（<https://mise.jdx.dev>），之后每次检出先 `mise install` 再 `pnpm install`。**升级版本**只改 `mise.toml`
