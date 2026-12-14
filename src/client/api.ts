@@ -12,6 +12,7 @@ import type {
   PanelDocument,
   PanelPulls,
   PanelSnapshot,
+  PanelWorkspaceDetail,
   SettingsSnapshot,
   WorkbenchConfigValues,
 } from '../panel-types.js'
@@ -64,6 +65,13 @@ interface FeatureRead {
 const featureReads = new Map<string, FeatureRead>()
 const featureInflight = new Map<string, { includesLegacy: boolean; promise: Promise<PanelSnapshot> }>()
 
+/** How long one Workspace's detail stays fresh for a remount. */
+const DETAIL_TTL_MS = 5_000
+
+/** Details the panel already fetched, keyed by Session and Workspace. */
+const detailReads = new Map<string, { at: number; value: PanelWorkspaceDetail }>()
+const detailInflight = new Map<string, Promise<PanelWorkspaceDetail>>()
+
 /** Self-heal runs already triggered per Session, so two tabs do not repeat one. */
 const cleanupRuns = new Map<string, Promise<{ removed: string[] }>>()
 
@@ -77,6 +85,11 @@ export function invalidateSharedReads(): void {
   sharedReads.clear()
   featureReads.clear()
   featureInflight.clear()
+  // A Workspace's repository table and documents change as often as the list:
+  // dropping the list but keeping a detail would show a card that disagrees with
+  // the header above it.
+  detailReads.clear()
+  detailInflight.clear()
 }
 
 /**
@@ -136,6 +149,44 @@ export function fetchFeatures(
     if (featureInflight.get(key)?.promise === request) featureInflight.delete(key)
   })
   featureInflight.set(key, { includesLegacy: wantedLegacy, promise: request })
+  return request
+}
+
+/**
+ * Read one Workspace's detail: its repository table, documents, and Git state.
+ *
+ * The panel only asks for a Workspace whose card is expanded, so opening the
+ * page never pays for repositories nobody is looking at.
+ * @param sessionId - Session the panel belongs to.
+ * @param workspace - Workspace directory name.
+ * @param refresh - whether the Host should bypass its short-lived cache.
+ * @returns the detail payload for that Workspace.
+ */
+export function fetchWorkspaceDetail(
+  sessionId: string | undefined,
+  workspace: string,
+  refresh = false,
+): Promise<PanelWorkspaceDetail> {
+  const key = `${sessionId ?? ''}|${workspace}`
+  if (!refresh) {
+    const cached = detailReads.get(key)
+    if (cached !== undefined && Date.now() - cached.at < DETAIL_TTL_MS) return Promise.resolve(cached.value)
+    const pending = detailInflight.get(key)
+    if (pending !== undefined) return pending
+  }
+  const request = callRoute<PanelWorkspaceDetail>('workspaces', {
+    sessionId,
+    // TEMP(03): the detail contract becomes `GET /workspace/api/workspaces/<slot>`
+    // in ticket 03; this query parameter is the bridge until then.
+    detail: workspace,
+    refresh: refresh ? '1' : undefined,
+  }).then((value) => {
+    detailReads.set(key, { at: Date.now(), value })
+    return value
+  }).finally(() => {
+    if (detailInflight.get(key) === request) detailInflight.delete(key)
+  })
+  detailInflight.set(key, request)
   return request
 }
 

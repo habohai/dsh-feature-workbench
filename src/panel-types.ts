@@ -82,6 +82,47 @@ export interface PanelWorkspace {
   references?: PanelReference[]
 }
 
+/**
+ * One Workspace as the list knows it.
+ *
+ * The first paint only needs enough to draw a card header: the name, how many
+ * worktrees it holds, their branches, who owns it, and which Sessions work in
+ * it. The repository table, documents, uncommitted state, and integration state
+ * belong to the detail query, so opening a panel never pays for them.
+ */
+export interface PanelWorkspaceSummary {
+  name: string
+  dir: string
+  /** How many repository worktrees the Workspace holds. */
+  repoCount: number
+  /** Distinct branches of those worktrees, in directory order. */
+  branches: string[]
+  /** Live Sessions whose working directory is inside this Workspace. */
+  sessions?: string[]
+  /** Session that owns this Workspace, when another live Session has it bound. */
+  owner?: string
+  /** Sessions of the DSH project registered for `dir`, when one exists. */
+  projectSessions?: string[]
+}
+
+/**
+ * One Workspace's detail: the repository table, documents, and Git state.
+ *
+ * TEMP(03): ticket 03 serves this from `GET /workspace/api/workspaces/<slot>`.
+ * Until then the list route answers a `detail=<slot>` query with it.
+ */
+export interface PanelWorkspaceDetail {
+  root: string
+  workspace: PanelWorkspace
+  /** id → title for the Sessions this Workspace mentions, when the Host exposes titles. */
+  sessionTitles?: Record<string, string>
+  warnings: string[]
+  /** ISO timestamp of the scan that produced this value. */
+  scannedAt: string
+  /** Version of the Host half that produced this payload. */
+  pluginVersion?: string
+}
+
 /** A worktree that still sits directly in the project root. */
 export interface PanelLegacy {
   repo: string
@@ -108,7 +149,8 @@ export interface PanelSnapshot {
     overviewCacheEntries: number
     error?: string
   }
-  workspaces: PanelWorkspace[]
+  /** Lightweight cards: the detail of a Workspace is a separate request. */
+  workspaces: PanelWorkspaceSummary[]
   legacy: PanelLegacy[]
   warnings: string[]
   /** Workspace the requesting Session is working in, or an empty string when unbound. */

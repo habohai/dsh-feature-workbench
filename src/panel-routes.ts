@@ -8,10 +8,11 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkbenchSettings } from './config.js'
-import type { SessionQueryServiceLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext, WorkspaceRegistryLike } from './dsh.js'
+import type { SessionQueryServiceLike, SessionRecordLike, SessionTitleServiceLike, TitleSnapshotLike, WorkbenchContext, WorkspaceRegistryLike } from './dsh.js'
 import { canonicalPath, isDirectory } from './git.js'
 import { isWorkspaceDirectory, projectRootOf } from './docs.js'
-import { readPanelDocument, scanPanel } from './panel-data.js'
+import { readPanelDocument, scanPanelDetail, scanPanelList } from './panel-data.js'
+import type { PanelWorkspace, PanelWorkspaceSummary } from './panel-types.js'
 import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
 import { readSessionProjections } from './session-state.js'
@@ -65,8 +66,9 @@ async function pluginVersion(): Promise<string> {
   return cachedVersion
 }
 import { boundWorkspaceOf } from './bound.js'
+import type { BoundWorkspace } from './bound.js'
 import { workspaceNameOf } from './ledger.js'
-import type { LedgerBindPlan } from './ledger.js'
+import type { LedgerBindPlan, WorkspaceBinding } from './ledger.js'
 import { bindingsOf, reconcileInLedger } from './ledger.js'
 
 /** Prefix of every route this bundle serves. */
@@ -332,6 +334,137 @@ async function readTitlesFromQuery(ctx: WorkbenchContext, wanted: readonly strin
   }
 }
 
+/** One panel request's view of who owns which Workspace. */
+interface OwnershipView {
+  /** Live Sessions and their canonical working directories. */
+  sessionCwds: Array<{ id: string, cwd: string }>
+  /** Ledger bindings; a list request heals them, a detail request only reads. */
+  bindings: Record<string, WorkspaceBinding>
+  /** DSH project Sessions keyed by canonical project path. */
+  projectsByPath: Map<string, readonly string[]>
+  /** The requesting Session's bound Workspace, when any. */
+  bound: BoundWorkspace | undefined
+}
+
+/**
+ * Live Sessions whose working directory is a directory or inside it.
+ * @param sessionCwds - every live Session's canonical working directory.
+ * @param path - directory to match.
+ * @returns Session ids.
+ */
+async function sessionsIn(sessionCwds: readonly { id: string, cwd: string }[], path: string): Promise<string[]> {
+  const base = await canonicalPath(path)
+  return sessionCwds
+    .filter(row => row.cwd === base || row.cwd.startsWith(`${base}/`))
+    .map(row => row.id)
+    .filter(id => id !== '')
+}
+
+/**
+ * Read who owns which Workspace and where every live Session works.
+ *
+ * The list and the detail query need the same ownership view; only the list
+ * heals the ledger, and it does so in one write with no SSE broadcast — the
+ * response already carries the reconciled state, so an event would only make
+ * the browser refetch what it is about to render.
+ * @param ctx - plugin context.
+ * @param root - canonical project root.
+ * @param session - Session the panel request belongs to.
+ * @param workspaceNames - Workspaces the project currently holds.
+ * @param options - whether this request may persist a reconciled ledger.
+ * @returns the ownership view.
+ */
+async function readOwnership(
+  ctx: WorkbenchContext,
+  root: string,
+  session: SessionRecordLike | undefined,
+  workspaceNames: readonly string[],
+  options: { reconcile: boolean },
+): Promise<OwnershipView> {
+  const bound = await boundWorkspaceOf(ctx, root, session)
+  // Which Sessions are working inside each workspace and worktree. Read once,
+  // then test each path against the list.
+  const live = optionalService(() => ctx.agents)?.list() ?? []
+  const sessionCwds: Array<{ id: string, cwd: string }> = []
+  for (const agent of live) {
+    let cwd = ''
+    try {
+      cwd = ctx.workingDirectory.get(agent.session)
+    } catch {
+      continue
+    }
+    if (cwd === '') continue
+    sessionCwds.push({ id: agent.session.id ?? '', cwd: await canonicalPath(cwd) })
+  }
+  const ledgerRoot = await canonicalPath(root)
+  // The ledger is the authority; live cwd only fills bindings it lacks.
+  const bindings = await bindingsOf(root)
+  // A Workspace directory may already be a DSH project: the platform keys its
+  // projects by path, so that project's Sessions are the only ones the
+  // directory really belongs to.
+  const projectsByPath = new Map<string, readonly string[]>()
+  const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
+  for (const project of registry?.list?.() ?? []) {
+    if (project.path === undefined) continue
+    projectsByPath.set(await canonicalPath(project.path), project.sessionIds ?? [])
+  }
+  if (!options.reconcile) return { sessionCwds, bindings, projectsByPath, bound }
+  const reconciliation: { bind: LedgerBindPlan[], forget: string[] } = { bind: [], forget: [] }
+  // A pending assignment is NOT applied automatically: moving another Session's
+  // cwd in the background injects a working-directory notice the user never
+  // asked for. The owner sees the card and switches explicitly.
+  for (const row of sessionCwds) {
+    const name = workspaceNameOf(row.cwd, ledgerRoot)
+    // A binding only matters for a directory this panel manages; a Session
+    // parked in a plain project subdirectory must not enter the ledger.
+    if (name !== undefined && bindings[name] === undefined && workspaceNames.includes(name)) {
+      reconciliation.bind.push({ workspace: name, owner: row.id })
+      bindings[name] = { owner: row.id, boundAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'cwd' }
+    }
+  }
+  for (const name of Object.keys(bindings)) {
+    if (!workspaceNames.includes(name)) {
+      const previous = bindings[name]
+      if (previous !== undefined && previous.owner !== '') {
+        const now = new Date().toISOString()
+        reconciliation.forget.push(name)
+        bindings[name] = {
+          owner: '',
+          boundAt: previous.boundAt,
+          releasedFrom: previous.owner,
+          releasedAt: now,
+          updatedAt: now,
+          source: 'bind',
+        }
+      }
+    }
+  }
+  // DSH's projections remember which Session last worked in a directory,
+  // including Sessions that are closed now. Seed missing bindings from them so
+  // a restart does not erase who owns a Workspace.
+  const projections = await withTimeout(readSessionProjections(), 1_000, {})
+  const liveIdSet = new Set(sessionCwds.map(row => row.id))
+  for (const [id, projection] of Object.entries(projections)) {
+    if (projection.cwd === undefined) continue
+    // A live Session's projection can lag its real cwd (for example right
+    // after an explicit unbind); live cwd reconciliation already covers it.
+    if (liveIdSet.has(id)) continue
+    const name = workspaceNameOf(await canonicalPath(projection.cwd), ledgerRoot)
+    if (name === undefined || bindings[name] !== undefined) continue
+    if (!workspaceNames.includes(name)) continue
+    reconciliation.bind.push({ workspace: name, owner: id, ...(projection.title === undefined ? {} : { title: projection.title }) })
+    bindings[name] = {
+      owner: id,
+      ...(projection.title === undefined ? {} : { ownerTitle: projection.title }),
+      boundAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      source: 'cwd',
+    }
+  }
+  await reconcileInLedger(root, reconciliation)
+  return { sessionCwds, bindings, projectsByPath, bound }
+}
+
 export async function handlePanelRequest(
   ctx: WorkbenchContext,
   settings: WorkbenchSettings,
@@ -390,7 +523,6 @@ export async function handlePanelRequest(
     }
     if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
-      const snapshot = await scanPanel(root, settings, refresh, undefined, { includeLegacy: url.searchParams.get('legacy') !== '0' })
       const sessions = optionalService(() => ctx.sessions)
       let session
       try {
@@ -398,7 +530,55 @@ export async function handlePanelRequest(
       } catch {
         session = undefined
       }
-      const bound = await boundWorkspaceOf(ctx, root, session)
+      // TEMP(03): ticket 03 owns `GET /workspace/api/workspaces/<slot>`. Until it
+      // exists, the list route answers `?detail=<slot>` so the collapsed and
+      // lazy-loaded client path runs against a real endpoint; replace this branch
+      // with the dedicated detail route in 03.
+      const detailOf = url.searchParams.get('detail') ?? ''
+      if (detailOf !== '') {
+        const detail = await scanPanelDetail(root, settings, detailOf, { refresh })
+        const ownership = await readOwnership(ctx, root, session, [detail.workspace.name], { reconcile: false })
+        const sessionsHere = await sessionsIn(ownership.sessionCwds, detail.workspace.dir)
+        const repos = await Promise.all(detail.workspace.repos.map(async (repo) => {
+          const inside = await sessionsIn(ownership.sessionCwds, repo.path)
+          return inside.length === 0 ? repo : { ...repo, sessions: inside }
+        }))
+        const binding = ownership.bindings[detail.workspace.name]
+        const projectSessions = ownership.projectsByPath.get(detail.workspace.dir)
+        const workspace: PanelWorkspace = {
+          ...detail.workspace,
+          repos,
+          ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
+          ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
+          ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
+        }
+        const related = [...new Set([
+          ...sessionsHere,
+          ...(workspace.owner === undefined ? [] : [workspace.owner]),
+          ...(workspace.projectSessions ?? []),
+          ...repos.flatMap(repo => repo.sessions ?? []),
+        ])]
+        const sessionTitles = (await resolveSessionTitles(ctx, related)).titles
+        if (binding?.ownerTitle !== undefined && sessionTitles[binding.owner] === undefined) {
+          sessionTitles[binding.owner] = binding.ownerTitle
+        }
+        writeJson(res, {
+          ok: true,
+          value: {
+            root,
+            workspace,
+            ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
+            warnings: detail.warnings,
+            scannedAt: detail.scannedAt,
+            pluginVersion: await pluginVersion(),
+          },
+        })
+        return true
+      }
+      const snapshot = await scanPanelList(root, settings, {
+        includeLegacy: url.searchParams.get('legacy') !== '0',
+        refresh,
+      })
       const record = session as Record<string, unknown> | undefined
       const header = record?.header !== null && typeof record?.header === 'object'
         ? record.header as Record<string, unknown>
@@ -435,107 +615,22 @@ export async function handlePanelRequest(
           titleSource = 'sessionLog'
         }
       }
-      // Which Sessions are working inside each workspace and worktree. Read once,
-      // then test each path against the list.
-      const live = optionalService(() => ctx.agents)?.list() ?? []
-      const sessionCwds: Array<{ id: string, cwd: string }> = []
-      for (const agent of live) {
-        let cwd = ''
-        try {
-          cwd = ctx.workingDirectory.get(agent.session)
-        } catch {
-          continue
-        }
-        if (cwd === '') continue
-        sessionCwds.push({ id: agent.session.id ?? '', cwd: await canonicalPath(cwd) })
-      }
-      const sessionsIn = async (path: string): Promise<string[]> => {
-        const base = await canonicalPath(path)
-        return sessionCwds
-          .filter(row => row.cwd === base || row.cwd.startsWith(`${base}/`))
-          .map(row => row.id)
-          .filter(id => id !== '')
-      }
-      // The ledger is the authority; live cwd only fills bindings it lacks.
-      let bindings = await bindingsOf(root)
-      const ledgerRoot = await canonicalPath(root)
-      // Read paths derive ownership every time but persist it only when the disk
-      // disagrees, in one write, and never broadcast: the response already shows
-      // the reconciled state, so an SSE event would only make the browser refetch.
-      const reconciliation: { bind: LedgerBindPlan[], forget: string[] } = { bind: [], forget: [] }
-      // A pending assignment is NOT applied automatically: moving another
-      // Session's cwd in the background injects a working-directory notice the
-      // user never asked for. The owner sees the card and switches explicitly.
-      for (const row of sessionCwds) {
-        const name = workspaceNameOf(row.cwd, ledgerRoot)
-        // A binding only matters for a directory this panel manages; a Session
-        // parked in a plain project subdirectory must not enter the ledger.
-        if (name !== undefined && bindings[name] === undefined && snapshot.workspaces.some(workspace => workspace.name === name)) {
-          reconciliation.bind.push({ workspace: name, owner: row.id })
-          bindings[name] = { owner: row.id, boundAt: new Date().toISOString(), updatedAt: new Date().toISOString(), source: 'cwd' }
-        }
-      }
-      for (const name of Object.keys(bindings)) {
-        if (!snapshot.workspaces.some(workspace => workspace.name === name)) {
-          const previous = bindings[name]
-          if (previous !== undefined && previous.owner !== '') {
-            const now = new Date().toISOString()
-            reconciliation.forget.push(name)
-            bindings[name] = {
-              owner: '',
-              boundAt: previous.boundAt,
-              releasedFrom: previous.owner,
-              releasedAt: now,
-              updatedAt: now,
-              source: 'bind',
-            }
-          }
-        }
-      }
-      // DSH's projections remember which Session last worked in a directory,
-      // including Sessions that are closed now. Seed missing bindings from them so
-      // a restart does not erase who owns a Workspace.
-      const projections = await withTimeout(readSessionProjections(), 1_000, {})
-      const liveIdSet = new Set(sessionCwds.map(row => row.id))
-      for (const [id, projection] of Object.entries(projections)) {
-        if (projection.cwd === undefined) continue
-        // A live Session's projection can lag its real cwd (for example right
-        // after an explicit unbind); live cwd reconciliation already covers it.
-        if (liveIdSet.has(id)) continue
-        const name = workspaceNameOf(await canonicalPath(projection.cwd), ledgerRoot)
-        if (name === undefined || bindings[name] !== undefined) continue
-        if (!snapshot.workspaces.some(workspace => workspace.name === name)) continue
-        reconciliation.bind.push({ workspace: name, owner: id, ...(projection.title === undefined ? {} : { title: projection.title }) })
-        bindings[name] = {
-          owner: id,
-          ...(projection.title === undefined ? {} : { ownerTitle: projection.title }),
-          boundAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          source: 'cwd',
-        }
-      }
-      await reconcileInLedger(root, reconciliation)
-      // A Workspace directory may already be a DSH project: the platform keys its
-      // projects by path, so that project's Sessions are the only ones the
-      // directory really belongs to.
-      const registry = optionalService(() => ctx.get?.('workspaceRegistry')) as WorkspaceRegistryLike | undefined
-      const projectsByPath = new Map<string, readonly string[]>()
-      for (const project of registry?.list?.() ?? []) {
-        if (project.path === undefined) continue
-        projectsByPath.set(await canonicalPath(project.path), project.sessionIds ?? [])
-      }
-      const workspaces = await Promise.all(snapshot.workspaces.map(async (workspace) => {
-        const sessions = await sessionsIn(workspace.dir)
-        const repos = await Promise.all(workspace.repos.map(async (repo) => {
-          const inside = await sessionsIn(repo.path)
-          return inside.length === 0 ? repo : { ...repo, sessions: inside }
-        }))
-        const binding = bindings[workspace.name]
-        const projectSessions = projectsByPath.get(workspace.dir)
+      const ownership = await readOwnership(
+        ctx,
+        root,
+        session,
+        snapshot.workspaces.map(workspace => workspace.name),
+        { reconcile: true },
+      )
+      // A card header needs the Sessions working in the Workspace and who owns
+      // it; the repository table (and its per-repository Sessions) is detail.
+      const workspaces: PanelWorkspaceSummary[] = await Promise.all(snapshot.workspaces.map(async (summary) => {
+        const sessionsHere = await sessionsIn(ownership.sessionCwds, summary.dir)
+        const binding = ownership.bindings[summary.name]
+        const projectSessions = ownership.projectsByPath.get(summary.dir)
         return {
-          ...workspace,
-          repos,
-          ...(sessions.length === 0 ? {} : { sessions }),
+          ...summary,
+          ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
           ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
           ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
         }
@@ -546,13 +641,12 @@ export async function handlePanelRequest(
           ...(workspace.sessions ?? []),
           ...(workspace.owner === undefined ? [] : [workspace.owner]),
           ...(workspace.projectSessions ?? []),
-          ...workspace.repos.flatMap(repo => repo.sessions ?? []),
         ]),
       ])]
       const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
-      for (const [name, binding] of Object.entries(bindings)) {
+      for (const [name, binding] of Object.entries(ownership.bindings)) {
         if (binding.ownerTitle === undefined || sessionTitles[binding.owner] !== undefined) continue
-        if (snapshot.workspaces.some(workspace => workspace.name === name)) sessionTitles[binding.owner] = binding.ownerTitle
+        if (workspaces.some(workspace => workspace.name === name)) sessionTitles[binding.owner] = binding.ownerTitle
       }
       writeJson(res, {
         ok: true,
@@ -566,12 +660,13 @@ export async function handlePanelRequest(
           ...(url.searchParams.get('debug') === '1' ? { titleDebug: await probeTitleSeams(ctx) } : {}),
           pluginVersion: await pluginVersion(),
           ...(label === undefined ? {} : { sessionLabel: label.trim() }),
-          boundWorkspace: bound?.workspace ?? '',
-          boundRepo: bound?.repo ?? '',
+          boundWorkspace: ownership.bound?.workspace ?? '',
+          boundRepo: ownership.bound?.repo ?? '',
         },
       })
       return true
     }
+
     const workspace = url.searchParams.get('workspace') ?? ''
     const path = url.searchParams.get('path') ?? ''
     writeJson(res, { ok: true, value: await readPanelDocument(root, settings, workspace, path) })
