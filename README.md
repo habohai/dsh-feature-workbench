@@ -256,7 +256,7 @@ Workbench（本插件）
 mise install          # 按仓根 mise.toml 装 node 与 pnpm（首次检出、或改了 mise.toml 之后）
 pnpm install
 pnpm build            # tsc（Host）+ tsc（Client 类型）+ esbuild（lib/client.js）
-pnpm test             # 249 个用例：目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
+pnpm test             # 目录/文档约定、真实 Git 工作树、面板路由、设置与 token、Gitee/GitHub PR、前端产物，以及 jsdom 真实渲染面板
 pnpm verify:routes    # 在真实 Cordis 容器里验证 Host 路由
 pnpm pr-link          # 由 PR_BODY.md 生成预填 PR 链接：打印、打开、正文进剪贴板
 pnpm run doctor       # 环境体检：本地 main 漂移、上游配置多值、钩子状态（默认离线）
