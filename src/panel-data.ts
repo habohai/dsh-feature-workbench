@@ -315,6 +315,11 @@ export function invalidatePanel(root?: string): void {
   publishWorkbenchChange(root === undefined ? { kind: 'panel' } : { kind: 'panel', root })
   // A 24-hour legacy answer outlives the change that made it wrong (an adopted
   // or migrated worktree, for example), so a mutation drops it too.
+  // Deliberately detached: this only deletes an advisory cache entry, and every
+  // caller of invalidatePanel is a synchronous mutation whose answer must not
+  // wait on a disk write it cannot observe. It writes nothing when the root has
+  // no cached answer, so it stays a rare writer; the suite's teardown retry is
+  // the backstop for the window where a write does happen.
   void invalidateLegacyScan(root).catch(() => undefined)
   if (root === undefined) {
     detailCache.clear()
