@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -418,6 +418,12 @@ describe('invocation', () => {
 
     assert.equal(result.status, 0, output(result))
     assert.match(result.stdout, /用法: pnpm run doctor/)
+  })
+
+  test('package.json wires pnpm run doctor to the script', () => {
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+
+    assert.equal(manifest.scripts.doctor, 'node scripts/doctor.mjs')
   })
 
   test('an unknown option exits with a usage error', () => {
