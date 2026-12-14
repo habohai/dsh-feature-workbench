@@ -9,7 +9,8 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { WorkbenchSettings } from './config.js'
-import { canonicalPath, checkoutState, currentBranch, isDirty, pathExists, repositoryRoot, worktreeEntries } from './git.js'
+import { canonicalPath, checkoutState, pathExists, worktreeEntries } from './git.js'
+import type { WorktreeEntry } from './git.js'
 import { describeReferences } from './refs.js'
 import { authorLabel, docRelativePath } from './layout.js'
 import type { DocKind } from './layout.js'
@@ -301,7 +302,7 @@ export async function describeWorkspaceRepos(
       && entry.name !== settings.docsDir
       && entry.name !== 'refs')
     .map(entry => entry.name)
-  // Describe the worktrees concurrently: each one costs a couple of Git calls.
+  // Describe the worktrees concurrently: each one costs Git calls.
   const limit = 6
   const groups: string[][] = []
   for (let index = 0; index < directories.length; index += limit) groups.push(directories.slice(index, index + limit))
@@ -309,15 +310,21 @@ export async function describeWorkspaceRepos(
   for (const group of groups) {
     const described = await Promise.all(group.map(async (name): Promise<FeatureRepo | undefined> => {
       const directory = join(workspaceDir, name)
-      const top = await repositoryRoot(directory, { signal, timeoutMs })
-      if (top === undefined) return undefined
-      if (top !== await canonicalPath(directory)) return undefined
+      // One `worktree list` answers every question a row asks: whether this
+      // directory is a registered worktree at all (so a plain folder inside a
+      // checkout is skipped), which checkout it came from, and which branch it
+      // has out. Reading the root and the branch with `rev-parse` as well made
+      // this three Git processes per worktree, which is what the panel list used
+      // to pay for on every open.
+      const worktrees = await worktreeEntries(directory, { signal, timeoutMs })
+      const self = await worktreeAt(worktrees, directory)
+      if (self === undefined) return undefined
       const state = includeStatus
         ? await checkoutState(directory, { signal, timeoutMs })
-        : { branch: await currentBranch(directory, { signal, timeoutMs }), dirty: false }
+        : { branch: self.branch, dirty: false }
       const repo: FeatureRepo = {
         name,
-        repository: basename((await worktreeEntries(directory, { signal, timeoutMs }))[0]?.path ?? top),
+        repository: basename(worktrees[0]?.path ?? directory),
         path: directory,
         branch: state.branch,
       }
@@ -327,6 +334,26 @@ export async function describeWorkspaceRepos(
     for (const repo of described) if (repo !== undefined) rows.push(repo)
   }
   return rows.sort((left, right) => left.name.localeCompare(right.name))
+}
+
+/**
+ * Find the `git worktree list` entry describing one directory.
+ *
+ * A directory belongs to a repository whether or not it is the top of a
+ * worktree; only a registered entry means "this directory is the checkout
+ * itself". Git reports canonical paths, so both sides are resolved first.
+ * @param worktrees - entries from `git worktree list --porcelain`.
+ * @param directory - directory to match.
+ * @returns the matching entry, or undefined when the directory is not a worktree root.
+ */
+async function worktreeAt(worktrees: readonly WorktreeEntry[], directory: string): Promise<WorktreeEntry | undefined> {
+  const wanted = await canonicalPath(directory)
+  for (const entry of worktrees) {
+    // A bare repository registers itself but has no working tree to describe.
+    if (entry.bare) continue
+    if (await canonicalPath(entry.path) === wanted) return entry
+  }
+  return undefined
 }
 
 /**

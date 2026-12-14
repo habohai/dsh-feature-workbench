@@ -14,6 +14,7 @@ import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanelDetail, scanPanelList } from './panel-data.js'
 import { scanLegacyWorktrees } from './legacy-scan.js'
 import type { PanelWorkspace, PanelWorkspaceSummary } from './panel-types.js'
+import { createPerfTimer } from './perf.js'
 import { onWorkbenchChange } from './events.js'
 import { titleFromSessionLog, titlesFromOverviewCache } from './session-titles.js'
 import { readSessionProjections } from './session-state.js'
@@ -488,6 +489,9 @@ export async function handlePanelRequest(
     return true
   }
   try {
+    // One timer per request. It stays disabled unless the caller asks for
+    // timings, in which case each stage is reported back inside the response.
+    const timer = createPerfTimer(url.searchParams.get('perf') === '1')
     const sessionId = url.searchParams.get('sessionId') ?? ''
     const root = await resolveRouteRoot(ctx, settings, sessionId)
     if (pathname === `${PANEL_API_PATH}/events`) {
@@ -545,15 +549,18 @@ export async function handlePanelRequest(
       // One Workspace's repository table, documents, uncommitted state, and
       // release state. The read is scoped to that directory, so a project with
       // many Workspaces costs the same as one with a single card open.
-      const detail = await scanPanelDetail(root, settings, detailSlot, {
+      const detail = await timer.time('scan', () => scanPanelDetail(root, settings, detailSlot, {
         refresh: url.searchParams.get('refresh') === '1',
-      })
-      const ownership = await readOwnership(ctx, root, session, [detail.workspace.name], { reconcile: false })
+      }))
+      const ownership = await timer.time(
+        'projection',
+        () => readOwnership(ctx, root, session, [detail.workspace.name], { reconcile: false }),
+      )
       const sessionsHere = await sessionsIn(ownership.sessionCwds, detail.workspace.dir)
-      const repos = await Promise.all(detail.workspace.repos.map(async (repo) => {
+      const repos = await timer.time('projection', () => Promise.all(detail.workspace.repos.map(async (repo) => {
         const inside = await sessionsIn(ownership.sessionCwds, repo.path)
         return inside.length === 0 ? repo : { ...repo, sessions: inside }
-      }))
+      })))
       const binding = ownership.bindings[detail.workspace.name]
       const projectSessions = ownership.projectsByPath.get(detail.workspace.dir)
       const workspace: PanelWorkspace = {
@@ -569,28 +576,27 @@ export async function handlePanelRequest(
         ...(workspace.projectSessions ?? []),
         ...repos.flatMap(repo => repo.sessions ?? []),
       ])]
-      const sessionTitles = (await resolveSessionTitles(ctx, related)).titles
+      const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, related))).titles
       if (binding?.ownerTitle !== undefined && sessionTitles[binding.owner] === undefined) {
         sessionTitles[binding.owner] = binding.ownerTitle
       }
-      writeJson(res, {
-        ok: true,
-        value: {
-          root,
-          workspace,
-          ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
-          warnings: detail.warnings,
-          scannedAt: detail.scannedAt,
-          pluginVersion: await pluginVersion(),
-        },
-      })
+      const value: Record<string, unknown> = {
+        root,
+        workspace,
+        ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
+        warnings: detail.warnings,
+        scannedAt: detail.scannedAt,
+        pluginVersion: await pluginVersion(),
+      }
+      if (timer.enabled) value.perf = timer.report({ ok: true, value })
+      writeJson(res, { ok: true, value })
       return true
     }
     if (pathname === `${PANEL_API_PATH}/workspaces`) {
       const refresh = url.searchParams.get('refresh') === '1'
-      const snapshot = await scanPanelList(root, settings, {
+      const snapshot = await timer.time('scan', () => scanPanelList(root, settings, {
         refresh,
-      })
+      }))
       const record = session as Record<string, unknown> | undefined
       const header = record?.header !== null && typeof record?.header === 'object'
         ? record.header as Record<string, unknown>
@@ -599,7 +605,7 @@ export async function handlePanelRequest(
         .find(value => typeof value === 'string' && value.trim() !== '') as string | undefined
       let titleSource: 'sessionQuery' | 'sessionTitle' | 'sessionLog' | 'overviewCache' | 'record' | 'none' =
         label === undefined ? 'none' : 'record'
-      const resolved = await resolveSessionTitles(ctx, [sessionId])
+      const resolved = await timer.time('titles', () => resolveSessionTitles(ctx, [sessionId]))
       const titles = resolved.titles
       if (titles[sessionId] !== undefined) {
         label = titles[sessionId]
@@ -621,32 +627,34 @@ export async function handlePanelRequest(
       }
       if (label === undefined) {
         // Titles are durable session/title events; the log is the last resort.
-        const fromLog = await titleFromSessionLog(sessionId)
+        const fromLog = await timer.time('titles', () => titleFromSessionLog(sessionId))
         if (fromLog !== undefined) {
           label = fromLog
           titleSource = 'sessionLog'
         }
       }
-      const ownership = await readOwnership(
+      const ownership = await timer.time('projection', () => readOwnership(
         ctx,
         root,
         session,
         snapshot.workspaces.map(workspace => workspace.name),
         { reconcile: true },
-      )
+      ))
       // A card header needs the Sessions working in the Workspace and who owns
       // it; the repository table (and its per-repository Sessions) is detail.
-      const workspaces: PanelWorkspaceSummary[] = await Promise.all(snapshot.workspaces.map(async (summary) => {
-        const sessionsHere = await sessionsIn(ownership.sessionCwds, summary.dir)
-        const binding = ownership.bindings[summary.name]
-        const projectSessions = ownership.projectsByPath.get(summary.dir)
-        return {
-          ...summary,
-          ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
-          ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
-          ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
-        }
-      }))
+      const workspaces: PanelWorkspaceSummary[] = await timer.time('projection', () => Promise.all(
+        snapshot.workspaces.map(async (summary) => {
+          const sessionsHere = await sessionsIn(ownership.sessionCwds, summary.dir)
+          const binding = ownership.bindings[summary.name]
+          const projectSessions = ownership.projectsByPath.get(summary.dir)
+          return {
+            ...summary,
+            ...(sessionsHere.length === 0 ? {} : { sessions: sessionsHere }),
+            ...(binding === undefined || binding.owner === '' ? {} : { owner: binding.owner }),
+            ...(projectSessions === undefined ? {} : { projectSessions: [...projectSessions] }),
+          }
+        }),
+      ))
       const liveIds = [...new Set([
         ...(sessionId === undefined ? [] : [sessionId]),
         ...workspaces.flatMap(workspace => [
@@ -655,27 +663,26 @@ export async function handlePanelRequest(
           ...(workspace.projectSessions ?? []),
         ]),
       ])]
-      const sessionTitles = (await resolveSessionTitles(ctx, liveIds)).titles
+      const sessionTitles = (await timer.time('titles', () => resolveSessionTitles(ctx, liveIds))).titles
       for (const [name, binding] of Object.entries(ownership.bindings)) {
         if (binding.ownerTitle === undefined || sessionTitles[binding.owner] !== undefined) continue
         if (workspaces.some(workspace => workspace.name === name)) sessionTitles[binding.owner] = binding.ownerTitle
       }
-      writeJson(res, {
-        ok: true,
-        value: {
-          ...snapshot,
-          workspaces,
-          ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
-          titleSource,
-          // Diagnostics cost a projection-cache read of their own; they are opt-in
-          // so a normal open never pays for them.
-          ...(url.searchParams.get('debug') === '1' ? { titleDebug: await probeTitleSeams(ctx) } : {}),
-          pluginVersion: await pluginVersion(),
-          ...(label === undefined ? {} : { sessionLabel: label.trim() }),
-          boundWorkspace: ownership.bound?.workspace ?? '',
-          boundRepo: ownership.bound?.repo ?? '',
-        },
-      })
+      const value: Record<string, unknown> = {
+        ...snapshot,
+        workspaces,
+        ...(Object.keys(sessionTitles).length === 0 ? {} : { sessionTitles }),
+        titleSource,
+        // Diagnostics cost a projection-cache read of their own; they are opt-in
+        // so a normal open never pays for them.
+        ...(url.searchParams.get('debug') === '1' ? { titleDebug: await probeTitleSeams(ctx) } : {}),
+        pluginVersion: await pluginVersion(),
+        ...(label === undefined ? {} : { sessionLabel: label.trim() }),
+        boundWorkspace: ownership.bound?.workspace ?? '',
+        boundRepo: ownership.bound?.repo ?? '',
+      }
+      if (timer.enabled) value.perf = timer.report({ ok: true, value })
+      writeJson(res, { ok: true, value })
       return true
     }
 

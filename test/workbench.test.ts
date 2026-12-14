@@ -38,6 +38,7 @@ import { legacyScanFile } from '../src/legacy-scan.js'
 import type { PanelRoute } from '../src/panel-routes.js'
 import { handleSettingsRequest } from '../src/settings-routes.js'
 import { canonicalPath, currentBranch, gitCallStats, isDirty, resetGitCallStats } from '../src/git.js'
+import type { GitCallStats } from '../src/git.js'
 import { bindingsFile, forgetWorktree, listRemembered, MAX_REMEMBERED, migrateBindings, rememberWorktree } from '../src/bindings.js'
 import { branchForFeature, docRelativePath, requireWorkspaceName, slugify } from '../src/layout.js'
 
@@ -907,6 +908,92 @@ async function panelEnvelope(route: PanelRoute, url: string): Promise<{ ok: bool
   return JSON.parse(response.read()) as { ok: boolean, value: any, error?: string }
 }
 
+/** A Git budget: a fixed part plus a part that grows with the project. */
+interface GitBudget {
+  /** Git calls allowed per worktree the request describes. */
+  perWorktree: number
+  /** Git calls allowed no matter how many worktrees there are. */
+  constant: number
+}
+
+/**
+ * What one panel request may spend in Git processes.
+ *
+ * The cost of a request is "a fixed part plus a part per worktree", never an
+ * absolute number: opening a project with one more repository must cost one more
+ * repository's worth of Git, not trip a magic constant. Each subcommand carries
+ * its own budget, so a regression is reported by the command that caused it
+ * instead of as a bare total.
+ */
+interface GitBudgetPlan {
+  total: GitBudget
+  byCommand: Record<string, GitBudget>
+}
+
+/**
+ * Allowed Git calls for one budget at a given project size.
+ * @param budget - the budget.
+ * @param worktrees - worktrees the request describes.
+ * @returns the allowed call count.
+ */
+function allowance(budget: GitBudget, worktrees: number): number {
+  return budget.perWorktree * worktrees + budget.constant
+}
+
+/**
+ * Assert one panel request's Git cost against its budget.
+ *
+ * A failure names every subcommand that overran, so the report says
+ * `worktree list: 6 > 4` instead of "20 is too many".
+ * @param label - the request being measured.
+ * @param stats - counters taken around the request.
+ * @param worktrees - worktrees the request describes.
+ * @param plan - the total budget and every allowed subcommand's budget.
+ */
+function assertGitBudget(label: string, stats: GitCallStats, worktrees: number, plan: GitBudgetPlan): void {
+  const calls = Object.entries(stats.byCommand)
+    .sort((left, right) => right[1] - left[1])
+    .map(([command, count]) => `${command}×${count}`)
+    .join(', ')
+  const totalLimit = allowance(plan.total, worktrees)
+  const problems: string[] = []
+  if (stats.total > totalLimit) {
+    problems.push(`total ${stats.total} > ${totalLimit} = ${plan.total.perWorktree}/worktree × ${worktrees} + ${plan.total.constant}`)
+  }
+  for (const [command, count] of Object.entries(stats.byCommand)) {
+    const budget = plan.byCommand[command]
+    const limit = budget === undefined ? 0 : allowance(budget, worktrees)
+    if (count <= limit) continue
+    problems.push(budget === undefined
+      ? `${command}: ${count} calls, a command this request never runs`
+      : `${command}: ${count} > ${limit} = ${budget.perWorktree}/worktree × ${worktrees} + ${budget.constant}`)
+  }
+  if (problems.length === 0) return
+  assert.fail(`${label} over its Git budget — ${problems.join('; ')} [calls: ${calls}]`)
+}
+
+/**
+ * A list read describes its worktrees and nothing else: no status, no documents,
+ * no legacy walk. One `git worktree list` answers all three questions a card
+ * header asks (is this directory a worktree, which checkout owns it, which
+ * branch is out), so that is the whole per-worktree cost.
+ */
+const LIST_BUDGET: GitBudgetPlan = {
+  total: { perWorktree: 1, constant: 1 },
+  byCommand: {
+    'worktree list': { perWorktree: 1, constant: 0 },
+  },
+}
+
+/** A detail read is a list read that also asks the open card's worktrees for status. */
+const DETAIL_BUDGET: GitBudgetPlan = {
+  total: { perWorktree: 2, constant: 1 },
+  byCommand: {
+    'worktree list': { perWorktree: 1, constant: 0 },
+    status: { perWorktree: 1, constant: 0 },
+  },
+}
+
 describe('panel read path', () => {
   test('reopening the panel shows a Workspace created after the first render', { timeout: 60_000 }, async () => {
     const root = await tempProject()
@@ -1059,7 +1146,7 @@ describe('panel list and detail', () => {
 
       const stats = gitCallStats()
       assert.equal(stats.byCommand['status'] ?? 0, 0, `legacy=${legacy}: the list path must not run git status`)
-      assert.ok(stats.total <= 20, `list git calls: ${stats.total} (${JSON.stringify(stats.byCommand)})`)
+      assertGitBudget(`list (legacy=${legacy})`, stats, 2, LIST_BUDGET)
     }
   })
 
@@ -1131,7 +1218,7 @@ describe('panel list and detail', () => {
     // detail of feat-one must cost one workspace, not the project.
     assert.equal(stats.byCommand['status'] ?? 0, 1, `only feat-one's repository is asked for status: ${JSON.stringify(stats.byCommand)}`)
     assert.equal(stats.byCommand['worktree list'] ?? 0, 1, `only feat-one's worktree is described: ${JSON.stringify(stats.byCommand)}`)
-    assert.ok(stats.total <= 6, `one-workspace detail: ${JSON.stringify(stats.byCommand)}`)
+    assertGitBudget('detail of one Workspace', stats, 1, DETAIL_BUDGET)
   })
 
   test('a repeated detail read is cached, and a change invalidates it', { timeout: 60_000 }, async () => {
@@ -1203,7 +1290,7 @@ describe('panel list and detail', () => {
       1,
       `only the Workspace's own worktree is listed: ${JSON.stringify(stats.byCommand)}`,
     )
-    assert.equal(stats.total, 3, `listing one Workspace costs three Git calls: ${JSON.stringify(stats.byCommand)}`)
+    assertGitBudget('management list over one Workspace', stats, 1, LIST_BUDGET)
     assert.equal(stats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
   })
 
@@ -1253,7 +1340,7 @@ describe('panel list and detail', () => {
     assert.ok(gitCallStats().total > 0, 'an expired cache scans the root again')
   })
 
-  test('opening the Session tab stays within 15 Git calls and neither list path runs git status', { timeout: 60_000 }, async () => {
+  test('the Session tab costs a per-worktree part plus a constant, and no list path runs git status', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     const main = await initRepo(join(root, 'taichu-info'))
     await initRepo(join(root, 'taichu-api'))
@@ -1263,7 +1350,7 @@ describe('panel list and detail', () => {
     await writeFile(join(root, 'feat-one', 'taichu-info', 'wip.txt'), 'wip\n', 'utf8')
     // The root also holds a plain checkout and a stray worktree. They are what an
     // unconditional walk used to read; opening either tab must now cost nothing
-    // for them, which is why the budgets below can be this small.
+    // for them, which is why the per-worktree budget can be this small.
     await run('git', ['worktree', 'add', '-b', 'feat/parked', join(root, 'taichu-info-parked'), 'HEAD'], { cwd: main })
     const route = panelRouteOf(built)
 
@@ -1273,25 +1360,108 @@ describe('panel list and detail', () => {
     assert.equal(list.ok, true, list.error ?? '')
     const listStats = gitCallStats()
     assert.equal(listStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
-    assert.ok(listStats.total <= 20, `management list budget: ${listStats.total} (${JSON.stringify(listStats.byCommand)})`)
-    // Two Workspaces with one repository each: three Git calls per worktree
-    // (repository root, branch, worktree list), and nothing for the root's own
-    // checkout or the parked worktree.
-    assert.equal(listStats.total, 6, `management list: ${JSON.stringify(listStats.byCommand)}`)
+    // Two Workspaces with one repository each: two worktrees described.
+    assertGitBudget('management list', listStats, 2, LIST_BUDGET)
 
+    resetGitCallStats()
     const detail = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1')
     assert.equal(detail.ok, true, detail.error ?? '')
-    const sessionStats = gitCallStats()
-    assert.ok(
-      sessionStats.total <= 15,
-      `Session tab budget: ${sessionStats.total} (${JSON.stringify(sessionStats.byCommand)})`,
-    )
-    assert.equal(sessionStats.total, 9, `Session tab: ${JSON.stringify(sessionStats.byCommand)}`)
+    const detailStats = gitCallStats()
+    assertGitBudget('Session tab detail', detailStats, 1, DETAIL_BUDGET)
     // Status belongs to the open card alone: one repository, one status read.
     assert.equal(
-      sessionStats.byCommand['status'] ?? 0,
+      detailStats.byCommand['status'] ?? 0,
       1,
-      `only the bound Workspace is asked for status: ${JSON.stringify(sessionStats.byCommand)}`,
+      `only the bound Workspace is asked for status: ${JSON.stringify(detailStats.byCommand)}`,
+    )
+    // The tab as a whole is those two reads; the spec's absolute "≤ 15 Git calls"
+    // is their sum at fixture scale, which is what the two budgets above encode.
+  })
+
+  test('one more worktree costs one more worktree\'s worth of Git', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    resetGitCallStats()
+    const small = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(small.ok, true, small.error ?? '')
+    const smallStats = gitCallStats()
+    assertGitBudget('list with one worktree', smallStats, 1, LIST_BUDGET)
+
+    // Three more Workspaces. Opening the list afterwards must cost their
+    // worktrees' worth of Git and nothing more: a project-wide walk, a legacy
+    // scan, or a status read would each show up as a cost that does not scale.
+    for (const [workspace, repo] of [['feat-two', 'taichu-api'], ['feat-three', 'taichu-web'], ['feat-four', 'taichu-ml']] as const) {
+      await initRepo(join(root, repo))
+      await call(built, 'workspace_create', { workspace, repos: [{ name: repo }] }, root)
+    }
+    resetGitCallStats()
+    const large = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&refresh=1')
+    assert.equal(large.ok, true, large.error ?? '')
+    assert.equal(large.value.workspaces.length, 4)
+    const largeStats = gitCallStats()
+    assertGitBudget('list with four worktrees', largeStats, 4, LIST_BUDGET)
+    assert.equal(largeStats.byCommand['status'] ?? 0, 0, 'the list path never runs git status')
+
+    // The marginal cost of the three added worktrees is the real guard: it is
+    // what would grow if a per-project scan came back.
+    const marginal = (largeStats.total - smallStats.total) / 3
+    assert.ok(
+      marginal <= LIST_BUDGET.total.perWorktree,
+      `three more worktrees added ${largeStats.total - smallStats.total} Git calls, `
+      + `${marginal} per worktree against a budget of ${LIST_BUDGET.total.perWorktree} `
+      + `[calls: ${JSON.stringify(largeStats.byCommand)}]`,
+    )
+  })
+
+  test('?perf=1 adds stage timings, and a normal open carries no timing fields', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    await initRepo(join(root, 'taichu-info'))
+    const built = install(root, {})
+    await call(built, 'workspace_create', { workspace: 'feat-one', repos: [{ name: 'taichu-info' }] }, root)
+    const route = panelRouteOf(built)
+
+    // The shape a client paints on every open. Timing fields must not ride along:
+    // the diagnostic is opt-in, so the normal response stays exactly what it was.
+    const plain = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1')
+    assert.equal(plain.ok, true, plain.error ?? '')
+    assert.equal('perf' in plain.value, false, 'a normal list open carries no timing payload')
+    const plainKeys = Object.keys(plain.value).sort()
+
+    const list = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&perf=1')
+    assert.equal(list.ok, true, list.error ?? '')
+    const listPerf = list.value.perf as { totalMs: number, stagesMs: Record<string, number> }
+    assert.equal(typeof listPerf, 'object', 'perf=1 asks for the stage timings')
+    assert.deepEqual(Object.keys(listPerf.stagesMs).sort(), ['projection', 'scan', 'serialize', 'titles'])
+    for (const [stage, ms] of Object.entries(listPerf.stagesMs)) {
+      assert.equal(typeof ms, 'number', `${stage} is a duration`)
+      assert.ok(Number.isFinite(ms) && ms >= 0, `${stage}: ${ms}`)
+    }
+    // The total is wall clock, so it can never be smaller than a stage it covers.
+    assert.ok(
+      listPerf.totalMs >= Math.max(...Object.values(listPerf.stagesMs)),
+      `total ${listPerf.totalMs} covers ${JSON.stringify(listPerf.stagesMs)}`,
+    )
+    // Asking for timings adds fields and nothing else: it is the same contract.
+    assert.deepEqual(Object.keys(list.value).sort(), [...plainKeys, 'perf'].sort())
+
+    const detail = await panelEnvelope(route, '/workspace/api/workspaces/feat-one?sessionId=s1&perf=1')
+    assert.equal(detail.ok, true, detail.error ?? '')
+    assert.deepEqual(Object.keys(detail.value.perf.stagesMs).sort(), ['projection', 'scan', 'serialize', 'titles'])
+    assert.ok(detail.value.perf.totalMs >= 0)
+
+    // Timings observe the request, they do not change it: a warm timed open still
+    // reads no Git at all.
+    resetGitCallStats()
+    const again = await panelEnvelope(route, '/workspace/api/workspaces?sessionId=s1&perf=1')
+    assert.equal(again.ok, true, again.error ?? '')
+    assert.deepEqual(
+      gitCallStats(),
+      { total: 0, byCommand: {} },
+      'timings must not make a warm open read Git',
     )
   })
 })
