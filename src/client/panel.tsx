@@ -59,6 +59,14 @@ type WorkspaceView = PanelWorkspace & {
 const EXPANDED_KEY = 'dsh-feature-workbench.expanded'
 
 /**
+ * How long a list snapshot stays fresh for a remount or a visible tab.
+ *
+ * The Host caches a scan for 30 seconds too, so asking sooner would only return
+ * the same value; a visible tab catches up once the window passes.
+ */
+const SNAPSHOT_TTL_MS = 30_000
+
+/**
  * Read the Workspaces whose cards the user left open.
  * @returns the names, or undefined when this browser has no preference yet.
  */
@@ -3604,20 +3612,47 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
   const boundName = snapshot?.boundWorkspace ?? ''
   // Usage and ownership change in other Sessions; the lightweight /sessions
   // poll supplies fresher values than the Git scan, so overlay them here.
-  const ownerOf = useCallback((dir: string): string | undefined => {
-    return liveSessions.find(row => row.workspaces?.includes(dir))?.id
-  }, [liveSessions])
-  const sessionsInside = useCallback((dir: string): string[] => {
-    return liveSessions
-      .filter(row => row.cwd === dir || row.cwd.startsWith(`${dir}/`))
-      .map(row => row.id)
-  }, [liveSessions])
+  //
+  // The overlay is a table computed once per sessions batch, not a full scan per
+  // card and per repository row on every render: a project with dozens of
+  // Workspaces and Sessions would otherwise multiply the two on each paint.
+  const ownership = useMemo(() => {
+    const sessionsByDir = new Map<string, string[]>()
+    const ownersByDir = new Map<string, string>()
+    const root = snapshot?.root ?? ''
+    const add = (dir: string, id: string): void => {
+      const ids = sessionsByDir.get(dir)
+      if (ids === undefined) sessionsByDir.set(dir, [id])
+      else if (!ids.includes(id)) ids.push(id)
+    }
+    for (const row of liveSessions) {
+      const id = row.id
+      if (typeof id !== 'string' || id === '') continue
+      // A Session parked in a worktree is also inside its Workspace, so every
+      // ancestor of its cwd up to the project root maps to it.
+      let current = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/u, '') : ''
+      while (current !== '' && (root === '' || current === root || current.startsWith(`${root}/`))) {
+        add(current, id)
+        if (current === root) break
+        const slash = current.lastIndexOf('/')
+        if (slash <= 0) break
+        current = current.slice(0, slash)
+      }
+      for (const dir of row.workspaces ?? []) {
+        if (!ownersByDir.has(dir)) ownersByDir.set(dir, id)
+      }
+    }
+    return {
+      sessionsIn: (dir: string): string[] => sessionsByDir.get(dir) ?? [],
+      ownerOf: (dir: string): string | undefined => ownersByDir.get(dir),
+    }
+  }, [liveSessions, snapshot?.root])
   const workspaces: WorkspaceView[] = (snapshot?.workspaces ?? []).map(summary => {
     const detail = details[summary.name]
-    const owner = ownerOf(summary.dir) ?? detail?.owner ?? summary.owner
-    const sessions = sessionsInside(summary.dir)
+    const owner = ownership.ownerOf(summary.dir) ?? detail?.owner ?? summary.owner
+    const sessions = ownership.sessionsIn(summary.dir)
     const repos = (detail?.repos ?? []).map(repo => {
-      const inside = sessionsInside(repo.path)
+      const inside = ownership.sessionsIn(repo.path)
       return inside.length === 0 ? repo : { ...repo, sessions: inside }
     })
     const projectSessions = detail?.projectSessions ?? summary.projectSessions
@@ -3661,7 +3696,7 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     if (loadingRef.current && !refresh) return
     const cached = snapshotCache.get(cacheKey)
     // A tab switch within the freshness window reuses the last snapshot.
-    if (!refresh && cached !== undefined && Date.now() - cached.at < 5_000) {
+    if (!refresh && cached !== undefined && Date.now() - cached.at < SNAPSHOT_TTL_MS) {
       snapshotRef.current = cached.value
       setSnapshot(cached.value)
       setLoading(false)
@@ -3775,20 +3810,18 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     })()
   }, [load, loadPulls, loadBindings, loadSessions, loadLegacy])
 
-  // The first list decides what starts open. The management tab restores the
-  // user's own expansion; the Session tab always starts from the Workspace this
-  // Session is bound to, because its other cards are switch targets and a
-  // remembered choice must not turn into their detail reads.
+  // The first list decides what starts open. Both tabs restore the user's own
+  // expansion; the bound Workspace is only what a first visit defaults to.
   useEffect(() => {
     if (snapshot === undefined || expansionSeeded.current) return
     expansionSeeded.current = true
-    const remembered = mode === 'admin' ? readExpandedNames() : undefined
+    const remembered = readExpandedNames()
     if (remembered !== undefined) {
       setExpanded(new Set(remembered))
       return
     }
     setExpanded(new Set(snapshot.boundWorkspace === '' ? [] : [snapshot.boundWorkspace]))
-  }, [snapshot, mode])
+  }, [snapshot])
 
   const toggleWorkspace = useCallback((name: string): void => {
     setExpanded(current => {
@@ -3832,6 +3865,15 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
     }
   }, [expanded, details, detailErrors, loadDetail])
 
+  // The visibility listener must not re-subscribe the event stream every time a
+  // card is toggled, so it reads the latest expansion through a ref.
+  const expandedRef = useRef(expanded)
+  useEffect(() => {
+    expandedRef.current = expanded
+  }, [expanded])
+  const loadDetailRef = useRef(loadDetail)
+  loadDetailRef.current = loadDetail
+
   const retryDetail = useCallback((name: string): void => {
     // Clearing the recorded failure is what lets the effect above ask again;
     // keeping it would make the retry a no-op that looks like a hang.
@@ -3869,11 +3911,17 @@ function WorkbenchSurface({ ctx, mode, sessionId: sessionIdProp }: { ctx: Client
         opened = true
       }
     }
-    // Visibility is not a polling trigger: only the cheap ownership list is
-    // re-read, so a dropped stream cannot leave stale owners behind.
+    // Visibility is not a polling trigger: when the tab comes back, the cheap
+    // ownership list and the list itself are refreshed (each serves a 30-second
+    // window, so this is free when nothing is stale), and every open card
+    // catches up too. Nothing runs on a timer.
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible') return
-      void loadSessions()
+      void (async () => {
+        await load(false, true)
+        for (const name of expandedRef.current) void loadDetailRef.current(name)
+        void loadSessions()
+      })()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {

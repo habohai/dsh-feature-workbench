@@ -900,22 +900,131 @@ test('the Session tab asks only for its bound Workspace detail, never the others
   // The Session owns a second Workspace, so both cards render; only the bound
   // one is allowed to cost a detail request.
   list.workspaces[1].owner = 'session-x'
-  const key = 'dsh-feature-workbench.expanded'
-  const panel = await mountPanel({
-    mode: 'session',
-    list,
-    detail,
-    // A previous visit left another card open. On the management tab that state
-    // is restored; the Session tab must not turn it into a detail request for a
-    // Workspace this Session is not bound to.
-    stored: { [key]: JSON.stringify(['feat-other']) },
-  })
+  const panel = await mountPanel({ mode: 'session', list, detail })
   try {
     await panel.settle(100)
+    // A first visit has no remembered expansion, so the bound Workspace is the
+    // one card that opens and the one detail request.
     assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'only the bound Workspace is read')
     assert.match(panel.sectionOf('feat-demo').textContent, /taichu-info/u)
     // The other Workspace stays in the list for switching, without a request.
     assert.match(panel.text(), /feat-other/u)
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('the Session tab remembers which cards the user left open', async () => {
+  const { list, detail } = twoCardProject()
+  // Both cards belong to the Session, so both can be opened from this tab.
+  list.workspaces[1].owner = 'session-x'
+  const key = 'dsh-feature-workbench.expanded'
+  const first = await mountPanel({ mode: 'session', list, detail })
+  let remembered
+  try {
+    await first.settle(80)
+    assert.deepEqual(first.detailCalls(), ['feat-demo'], 'the bound Workspace is the default open card')
+    // The user collapses the bound card and opens the other one.
+    first.clickButton('feat-demo', first.sectionOf('feat-demo'))
+    await first.settle(60)
+    first.clickButton('feat-other', first.sectionOf('feat-other'))
+    await first.settle(60)
+    remembered = first.window.localStorage.getItem(key)
+    assert.equal(remembered, JSON.stringify(['feat-other']), 'the Session tab writes the user\'s expansion')
+  } finally {
+    first.unmount()
+  }
+
+  // Reopening the Session tab restores it instead of falling back to the bound
+  // Workspace, which is only the first-visit default.
+  const second = await mountPanel({
+    mode: 'session',
+    list,
+    detail,
+    stored: { [key]: remembered ?? '[]' },
+  })
+  try {
+    await second.settle(80)
+    assert.deepEqual(second.detailCalls(), ['feat-other'], 'the remembered card opens')
+    assert.match(second.sectionOf('feat-other').textContent, /taichu-other/u)
+    assert.doesNotMatch(second.sectionOf('feat-demo').textContent, /taichu-info/u)
+  } finally {
+    second.unmount()
+  }
+})
+
+test('a live Session nested in a worktree still attributes to its Workspace card', async () => {
+  const { list, detail } = twoCardProject()
+  // Only the live sessions batch knows this owner: the list has nobody.
+  delete list.workspaces[0].owner
+  delete list.workspaces[0].sessions
+  const panel = await mountPanel({
+    mode: 'admin',
+    list,
+    detail,
+    replies: [['/settings-api/sessions', {
+      sessions: [{
+        id: 'session-y',
+        title: '另一个会话',
+        cwd: '/tmp/project/feat-demo/taichu-info',
+        workspaces: ['/tmp/project/feat-demo'],
+      }],
+    }]],
+  })
+  try {
+    await panel.settle(100)
+    const demo = panel.sectionOf('feat-demo')
+    // A Session working two levels down is inside the Workspace, and the lookup
+    // table is what resolves it instead of scanning every Session per paint.
+    assert.match(demo.textContent, /已绑定 · 另一个会话/u)
+    const caption = [...demo.querySelectorAll('span')]
+      .find(span => span.getAttribute('title')?.startsWith('绑定：'))
+    assert.ok(caption !== undefined, 'the card names the Sessions inside it')
+    assert.match(caption.getAttribute('title'), /另一个会话/u)
+  } finally {
+    panel.unmount()
+  }
+})
+
+test('a visible tab refreshes its list and open cards only after the 30-second window', async () => {
+  const { list, detail } = twoCardProject()
+  const panel = await mountPanel({ mode: 'session', list, detail })
+  const advance = (ms) => {
+    const realNow = Date.now
+    Date.now = () => realNow() + ms
+    return () => { Date.now = realNow }
+  }
+  try {
+    await panel.settle(100)
+    assert.equal(panel.listCalls().length, 1)
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'])
+
+    // Six seconds later the shared read is still inside the 30-second window, so
+    // becoming visible must not refetch: the cache is not a 5-second one.
+    let restore = advance(6_000)
+    try {
+      panel.window.document.dispatchEvent(new panel.window.Event('visibilitychange'))
+      await panel.settle(120)
+    } finally {
+      restore()
+    }
+    assert.equal(panel.listCalls().length, 1, 'a fresh panel stays quiet when it becomes visible')
+    assert.deepEqual(panel.detailCalls(), ['feat-demo'], 'a fresh detail is not refetched')
+
+    // Past the window, visibility refreshes the list and every open card.
+    restore = advance(31_000)
+    try {
+      panel.window.document.dispatchEvent(new panel.window.Event('visibilitychange'))
+      await panel.settle(160)
+    } finally {
+      restore()
+    }
+    assert.equal(panel.listCalls().length, 2, 'a stale panel reloads its list when it becomes visible')
+    assert.equal(
+      panel.detailCalls().filter(name => name === 'feat-demo').length,
+      2,
+      'the open card reloads its detail as well',
+    )
   } finally {
     panel.unmount()
   }

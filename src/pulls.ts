@@ -142,7 +142,6 @@ async function buildPulls(
 ): Promise<PanelPulls> {
   const scan = await scanProjectCached(options.root, settings, {
     includeStatus: false,
-    includeLegacy: false,
     signal: options.signal,
   })
   const notes: string[] = []

@@ -236,6 +236,8 @@ export interface WorkbenchConfigValues {
   promptSection: boolean
   autoEnter: boolean
   gitTimeoutMs: number
+  /** How many Git processes may run at once. */
+  gitConcurrency: number
   /** Gitee instances (host names) whose remotes get a PR column. */
   giteeHosts: string[]
   /** GitHub instances (host names) whose remotes get a PR column. */

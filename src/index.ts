@@ -6,6 +6,7 @@
  */
 
 import { normalizeConfig } from './config.js'
+import { configureGitConcurrency } from './git.js'
 import { migrateBindings, rememberedBySession } from './bindings.js'
 import { importLegacyBindings, pruneLedger } from './ledger.js'
 import type { WorkbenchContext } from './dsh.js'
@@ -43,6 +44,9 @@ workspace_docs_write.`
  */
 export function apply(ctx: WorkbenchContext, config?: unknown): void {
   const settings = normalizeConfig(config)
+  // The cap applies to every Git call, so it is installed before any tool or
+  // route can start one.
+  configureGitConcurrency(settings.gitConcurrency)
   registerTools(ctx, settings)
   // Both route groups need Host services that headless profiles do not provide,
   // so each lives in a child plugin that waits for them. Declaring `inject` is

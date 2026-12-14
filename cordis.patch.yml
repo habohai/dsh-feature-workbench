@@ -17,3 +17,5 @@
         autoEnter: false
         # 每条 git 命令的超时时间（毫秒）。
         gitTimeoutMs: 120000
+        # 同时运行的 git 进程上限（默认 4）；一次打开面板不再拉起几十个进程。
+        gitConcurrency: 4

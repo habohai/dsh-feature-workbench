@@ -54,6 +54,46 @@ const detailInflight = new Map<string, Promise<PanelWorkspaceDetail>>()
 const scanCache = new Map<string, { at: number, value: Awaited<ReturnType<typeof scanProject>> }>()
 const scanInflight = new Map<string, Promise<Awaited<ReturnType<typeof scanProject>>>>()
 
+/** Which slices of the project one scan covered. */
+interface ScanSlices {
+  /** Whether `git status` was read. */
+  status: 0 | 1
+  /** Whether the scan stopped at card headers. */
+  light: 0 | 1
+}
+
+/** Every slice combination a scan can cover, narrowest first. */
+const SCAN_SLICES: readonly ScanSlices[] = [
+  { status: 0, light: 0 },
+  { status: 0, light: 1 },
+  { status: 1, light: 0 },
+  { status: 1, light: 1 },
+]
+
+/**
+ * Cache key of one scan.
+ *
+ * The key names the project and the slices the scan covered; the root alone is
+ * not a key, because one project holds a status and a status-less scan at once.
+ * @param root - canonical project root.
+ * @param slices - what the scan read.
+ * @returns the cache key.
+ */
+function scanKeyOf(root: string, slices: ScanSlices): string {
+  return `${root}|${slices.status}|${slices.light}`
+}
+
+/**
+ * Whether a cached scan already read everything a request needs.
+ * @param have - slices a cached scan covered.
+ * @param want - slices the request asks for.
+ * @returns whether the cached value can answer the request.
+ */
+function scanCovers(have: ScanSlices, want: ScanSlices): boolean {
+  // A status read answers a status-less one; a full scan answers a light one.
+  return have.status >= want.status && have.light <= want.light
+}
+
 /**
  * Scan the project once and reuse the result briefly.
  *
@@ -61,35 +101,29 @@ const scanInflight = new Map<string, Promise<Awaited<ReturnType<typeof scanProje
  * caching the raw scan keeps the two requests from walking the project twice.
  * @param root - canonical project root.
  * @param settings - normalized plugin settings.
- * @param options - status, legacy worktrees, cache bypass, and cancellation.
+ * @param options - status, cache bypass, and cancellation. The legacy walk is
+ *   its own explicit action, so this cache never covers it.
  * @returns the raw scan.
  */
 export async function scanProjectCached(
   root: string,
   settings: WorkbenchSettings,
-  options: { includeStatus?: boolean, includeLegacy?: boolean, lightweight?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
+  options: { includeStatus?: boolean, lightweight?: boolean, refresh?: boolean, signal?: AbortSignal } = {},
 ): Promise<Awaited<ReturnType<typeof scanProject>>> {
-  const status = options.includeStatus === true ? 1 : 0
-  const legacy = options.includeLegacy === false ? 0 : 1
-  const light = options.lightweight === true ? 1 : 0
-  const key = `${root}|${status}|${legacy}|${light}`
-  // A scan that already read a superset of the slices can serve a narrower
-  // request: a status read covers a status-less one, a legacy walk covers a list
-  // that skips it, and a full scan covers a lightweight one.
-  const supersets: string[] = []
-  for (const scannedStatus of [0, 1]) {
-    for (const scannedLegacy of [0, 1]) {
-      for (const scannedLight of [0, 1]) {
-        if (scannedStatus < status || scannedLegacy < legacy || scannedLight > light) continue
-        if (scannedStatus === status && scannedLegacy === legacy && scannedLight === light) continue
-        supersets.push(`${root}|${scannedStatus}|${scannedLegacy}|${scannedLight}`)
-      }
-    }
+  const want: ScanSlices = {
+    status: options.includeStatus === true ? 1 : 0,
+    light: options.lightweight === true ? 1 : 0,
   }
+  const key = scanKeyOf(root, want)
+  // A scan that already read a superset of the slices can serve a narrower
+  // request, so a full scan can answer the light list without reading the
+  // project again.
   let cached = scanCache.get(key)
   if (cached === undefined && options.refresh !== true) {
-    for (const candidate of supersets) {
-      const hit = scanCache.get(candidate)
+    for (const candidate of SCAN_SLICES) {
+      if (!scanCovers(candidate, want)) continue
+      if (candidate.status === want.status && candidate.light === want.light) continue
+      const hit = scanCache.get(scanKeyOf(root, candidate))
       if (hit !== undefined && Date.now() - hit.at < CACHE_TTL_MS) {
         cached = hit
         break
@@ -101,7 +135,9 @@ export async function scanProjectCached(
   if (pending !== undefined) return pending
   const run = scanProject(root, settings, {
     includeStatus: options.includeStatus === true,
-    includeLegacy: options.includeLegacy !== false,
+    // Only the explicit legacy action walks the project root; a cached scan
+    // never pays for it, whichever slices it is asked to cover.
+    includeLegacy: false,
     lightweight: options.lightweight === true,
     signal: options.signal,
   }).then((value) => {
@@ -167,8 +203,6 @@ export async function scanPanelList(
 ): Promise<PanelSnapshot> {
   const scan = await scanProjectCached(root, settings, {
     includeStatus: false,
-    // Stray worktrees are found by the explicit scan, never by opening a tab.
-    includeLegacy: false,
     lightweight: true,
     ...(options.refresh === true ? { refresh: true } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),

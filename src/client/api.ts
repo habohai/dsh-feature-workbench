@@ -25,7 +25,7 @@ const BASE = '/workspace/api'
 const SETTINGS_BASE = '/workspace/settings-api'
 
 /** How long a batch read stays shared between the two mounted panel tabs. */
-const SHARED_READ_TTL_MS = 5_000
+const SHARED_READ_TTL_MS = 30_000
 
 /** One response kept for the other tab; the key is the request URL. */
 const sharedReads = new Map<string, { at: number; value: unknown }>()
@@ -66,7 +66,7 @@ const featureReads = new Map<string, FeatureRead>()
 const featureInflight = new Map<string, Promise<PanelSnapshot>>()
 
 /** How long one Workspace's detail stays fresh for a remount. */
-const DETAIL_TTL_MS = 5_000
+const DETAIL_TTL_MS = 30_000
 
 /** Details the panel already fetched, keyed by Session and Workspace. */
 const detailReads = new Map<string, { at: number; value: PanelWorkspaceDetail }>()
