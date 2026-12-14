@@ -566,15 +566,16 @@ describe('startup reconciliation', () => {
     let applying: Promise<void> = Promise.resolve()
     try {
       applying = apply(harness(root).ctx, {}).then(() => { finished = true })
-      // Let startup reach its ledger write.
-      for (let turn = 0; turn < 200 && !blockedWrite; turn += 1) {
-        await new Promise(resolve => setImmediate(resolve))
+      // Let startup reach its ledger write. Poll with a real timer: a busy
+      // `setImmediate` loop can finish before the first filesystem read does,
+      // which made this test fail on a slower CI runner.
+      const deadline = Date.now() + 10_000
+      while (!blockedWrite && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10))
       }
       assert.equal(blockedWrite, true, 'startup reconciliation should rewrite the pruned ledger')
       // While that write is held open, an awaited startup cannot let apply finish.
-      for (let turn = 0; turn < 10; turn += 1) {
-        await new Promise(resolve => setImmediate(resolve))
-      }
+      await new Promise(resolve => setTimeout(resolve, 20))
       assert.equal(finished, false, 'apply resolved while its startup ledger write was still in flight')
       release()
       await applying
