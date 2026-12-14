@@ -12,6 +12,7 @@ import type { SessionQueryServiceLike, SessionRecordLike, SessionTitleServiceLik
 import { canonicalPath, gitCallStats, isDirectory } from './git.js'
 import { isWorkspaceDirectory, projectRootOf } from './docs.js'
 import { readPanelDocument, scanPanelDetail, scanPanelList } from './panel-data.js'
+import { scanCompleteness } from './completeness.js'
 import { scanLegacyWorktrees } from './legacy-scan.js'
 import type { PanelWorkspace, PanelWorkspaceSummary } from './panel-types.js'
 import { createPerfTimer, noteStages, recordRequest, takeStages } from './perf.js'
@@ -570,9 +571,15 @@ async function handlePanelRequestInner(
   const pathname = url.pathname.replace(/\/+$/u, '')
   // A card's detail names its Workspace in the path: `/workspaces/<slot>`.
   const detailPrefix = `${PANEL_API_PATH}/workspaces/`
-  const detailSlot = pathname.startsWith(detailPrefix) ? pathname.slice(detailPrefix.length) : ''
+  const detailPath = pathname.startsWith(detailPrefix) ? pathname.slice(detailPrefix.length) : ''
+  // A read-only sub-route hangs off the detail path. The suffix is stripped
+  // before the slot is parsed: `feat-x/completeness` is not a Workspace name,
+  // and validating it as one is what used to reject the whole request.
+  const completenessSuffix = '/completeness'
+  const wantsCompleteness = detailPath.endsWith(completenessSuffix)
+  const detailSlot = wantsCompleteness ? detailPath.slice(0, -completenessSuffix.length) : detailPath
   const owned = pathname === `${PANEL_API_PATH}/workspaces`
-    || detailSlot !== ''
+    || detailPath !== ''
     || pathname === `${PANEL_API_PATH}/legacy-worktrees`
     || pathname === `${PANEL_API_PATH}/doc`
     || pathname === `${PANEL_API_PATH}/events`
@@ -639,6 +646,18 @@ async function handlePanelRequestInner(
       // the project root, and asking twice inside the window runs no Git.
       const scan = await scanLegacyWorktrees(root, settings)
       writeJson(res, { ok: true, value: scan })
+      return true
+    }
+    if (wantsCompleteness) {
+      // Basic information is derived from two files on every request, so the
+      // badge agrees with what the Agent just wrote without an invalidation hook.
+      const value: Record<string, unknown> = {
+        ...(await timer.time('scan', () => scanCompleteness(root, settings, detailSlot))),
+      }
+      const report = timer.report({ ok: true, value })
+      noteStages(report.stagesMs)
+      if (wantsPerf) value.perf = report
+      writeJson(res, { ok: true, value })
       return true
     }
     if (detailSlot !== '') {
