@@ -2963,6 +2963,32 @@ describe('commit reads', () => {
     const patch = await commitPatch(repo, normalizeConfig({}), head, undefined, 'README.md')
     assert.match(patch.patch, /README/u)
   })
+
+  test('reads a clean merge against its first parent', { timeout: 60_000 }, async () => {
+    const root = await tempProject()
+    const repo = await initRepo(join(root, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: repo })
+    await run('git', ['checkout', '-qb', 'feature'], { cwd: repo })
+    await writeFile(join(repo, 'feature.txt'), 'hello\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'feature change'], { cwd: repo })
+    await run('git', ['checkout', 'main'], { cwd: repo })
+    await writeFile(join(repo, 'main.txt'), 'main\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: repo })
+    await run('git', ['commit', '-qm', 'main change'], { cwd: repo })
+    await run('git', ['merge', '--no-ff', 'feature', '-m', 'merge feature'], { cwd: repo })
+
+    const merge = (await run('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout.trim()
+    const settings = normalizeConfig({})
+    const files = await commitFiles(repo, settings, merge)
+    assert.deepEqual(files.map(file => file.path), ['feature.txt'])
+    assert.equal(files[0]?.added, 1)
+
+    const patch = await commitPatch(repo, settings, merge, undefined, 'feature.txt')
+    assert.match(patch.patch, /^diff --git/u)
+    assert.match(patch.patch, /\+hello/u)
+    assert.doesNotMatch(patch.patch, /^diff --cc/mu)
+  })
 })
 
 describe('contract repositories', () => {
