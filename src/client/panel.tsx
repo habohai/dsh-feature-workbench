@@ -722,25 +722,6 @@ function diffLineStyle(text: string): CSSProperties {
   }
 }
 
-/**
- * Style for one side of a split diff line.
- *
- * The two sides sit in separate grid columns. Without clipping, a long line
- * painted with `pre` overflows its column and runs into the other side; the
- * wrap toggle still lets the reader see the whole line.
- * @param text - one diff line, including its +/- prefix.
- * @param wrap - whether the reader asked for wrapped lines.
- * @returns the cell style.
- */
-function splitLineStyle(text: string, wrap: boolean): CSSProperties {
-  return {
-    whiteSpace: wrap ? 'pre-wrap' : 'pre',
-    minWidth: 0,
-    overflow: 'hidden',
-    ...diffLineStyle(text),
-  }
-}
-
 /** Body of the right-sidebar review tab: local PR range, files, and comparison. */
 export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const { ctx } = props
@@ -1138,9 +1119,9 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 }}
               >
                 <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{oldLine ?? ''}</span>
-                <span style={splitLineStyle(row.old?.text ?? '', wrap)} title={row.old?.text ?? ''}>{row.old?.text ?? ''}</span>
+                <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.old?.text ?? '') }}>{row.old?.text ?? ''}</span>
                 <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{newLine ?? ''}</span>
-                <span style={splitLineStyle(row.new?.text ?? '', wrap)} title={row.new?.text ?? ''}>{row.new?.text ?? ''}</span>
+                <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.new?.text ?? '') }}>{row.new?.text ?? ''}</span>
               </div>
             )
           })}
@@ -1644,9 +1625,9 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                   }}
                 >
                   <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{oldLine ?? ''}</span>
-                  <span style={splitLineStyle(row.old?.text ?? '', wrap)} title={row.old?.text ?? ''}>{row.old?.text ?? ''}</span>
+                  <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.old?.text ?? '') }}>{row.old?.text ?? ''}</span>
                   <span style={{ textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }}>{newLine ?? ''}</span>
-                  <span style={splitLineStyle(row.new?.text ?? '', wrap)} title={row.new?.text ?? ''}>{row.new?.text ?? ''}</span>
+                  <span style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', ...diffLineStyle(row.new?.text ?? '') }}>{row.new?.text ?? ''}</span>
                 </div>
               )
             }
