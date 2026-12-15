@@ -1192,6 +1192,58 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   )
 }
 
+/** Recent-commit rows; the selected row stays marked while its diff is open. */
+function CommitList(props: {
+  commits: CommitRow[]
+  selectedSha?: string
+  onSelect: (commit: CommitRow) => void
+}): ReactNode {
+  const { commits, selectedSha, onSelect } = props
+  const activeRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    activeRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [selectedSha])
+  return (
+    <div style={{ display: 'grid', gap: 1, alignContent: 'start' }}>
+      {commits.map(commit => {
+        const when = commit.at === '' ? '' : new Date(commit.at).toLocaleString()
+        const active = selectedSha === commit.sha
+        return (
+          <button
+            key={commit.sha}
+            type="button"
+            ref={active ? activeRef : undefined}
+            aria-current={active ? 'true' : undefined}
+            onClick={() => onSelect(commit)}
+            style={{
+              appearance: 'none',
+              border: 'none',
+              background: active ? 'rgba(47,85,232,0.12)' : 'transparent',
+              boxShadow: active ? `inset 2px 0 0 ${ACCENT}` : 'none',
+              borderRadius: 5,
+              padding: '3px 0',
+              display: 'flex',
+              alignItems: 'baseline',
+              gap: 8,
+              fontSize: 11.5,
+              cursor: 'pointer',
+              textAlign: 'left',
+              color: TOKEN.text,
+              width: '100%',
+            }}
+          >
+            <span style={{ flex: 'none', fontFamily: MONO, color: TOKEN.muted }}>{commit.short}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
+              {commit.subject}
+            </span>
+            <span style={{ flex: 'none', fontSize: 10.5, color: TOKEN.muted }}>{commit.author} · {when}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 /** Body of the right-sidebar history tab: commits, working-tree groups, patches. */
 export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   const { ctx } = props
@@ -1512,6 +1564,20 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
         }}>
           {selection?.kind === 'commit' ? (
             <>
+              {(page?.commits ?? []).length > 0 && (
+                <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>最近提交</div>
+              )}
+              <div style={{ maxHeight: 220, overflow: 'auto' }}>
+                <CommitList
+                  commits={page?.commits ?? []}
+                  selectedSha={selection.commit.sha}
+                  onSelect={commit => setSelection({ kind: 'commit', commit })}
+                />
+              </div>
+              {page?.hasMore === true && (
+                <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 20)}>加载更多提交</button>
+              )}
+              <div style={{ borderTop: `1px solid ${TOKEN.border}`, margin: '4px 0' }} />
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ flex: '1 1 auto' }} />
                 <span style={{ fontFamily: MONO, fontSize: 10.5, color: TOKEN.muted }}>{selection.commit.sha.slice(0, 8)}</span>
@@ -1562,27 +1628,10 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
               {(page?.commits ?? []).length > 0 && (
                 <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '4px 0 2px' }}>最近提交</div>
               )}
-              {(page?.commits ?? []).map(commit => {
-                const when = commit.at === '' ? '' : new Date(commit.at).toLocaleString()
-                return (
-                  <button
-                    key={commit.sha}
-                    type="button"
-                    onClick={() => setSelection({ kind: 'commit', commit })}
-                    style={{
-                      appearance: 'none', border: 'none', background: 'transparent',
-                      borderRadius: 5, padding: '3px 0', display: 'flex', alignItems: 'baseline', gap: 8,
-                      fontSize: 11.5, cursor: 'pointer', textAlign: 'left', color: TOKEN.text, width: '100%',
-                    }}
-                  >
-                    <span style={{ flex: 'none', fontFamily: MONO, color: TOKEN.muted }}>{commit.short}</span>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 auto' }}>
-                      {commit.subject}
-                    </span>
-                    <span style={{ flex: 'none', fontSize: 10.5, color: TOKEN.muted }}>{commit.author} · {when}</span>
-                  </button>
-                )
-              })}
+              <CommitList
+                commits={page?.commits ?? []}
+                onSelect={commit => setSelection({ kind: 'commit', commit })}
+              />
               {page?.hasMore === true && (
                 <button type="button" style={ghostButton()} onClick={() => setLimit(value => value + 20)}>加载更多提交</button>
               )}

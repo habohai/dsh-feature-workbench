@@ -1861,7 +1861,7 @@ describe('gitee and settings', () => {
     await run('git', ['remote', 'add', 'origin', 'https://gitee.com/acme/taichu-info.git'], { cwd: join(root, 'taichu-info') })
     const built = await install(root, {})
     const settings = normalizeConfig({})
-    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }], fetch: false }, root)
 
     const token = fakeResponse()
     await handleSettingsRequest(built.ctx, settings, {}, fakeRequest('POST', '/workspace/settings-api/token', { host: 'gitee.com', token: 'secret' }), token.res)
@@ -1935,7 +1935,7 @@ describe('gitee and settings', () => {
     assert.equal(JSON.parse(token.read()).ok, true)
     assert.equal(built.token('GITEE_TOKEN_GIT_CORP_EXAMPLE'), 'corp-token')
 
-    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-dcu-mlu', repos: [{ name: 'taichu-info' }], fetch: false }, root)
 
     const seen: string[] = []
     const fetchImpl = async (url: string) => {
@@ -3866,8 +3866,8 @@ describe('pull query scope', () => {
     await run('git', ['remote', 'add', 'origin', 'git@gitee.com:acme/taichu-info.git'], { cwd: repoA })
     await run('git', ['remote', 'add', 'origin', 'git@gitee.com:acme/taichu-web.git'], { cwd: repoB })
     const built = await install(root, {})
-    await call(built, 'workspace_create', { workspace: 'feat-a', repos: [{ name: 'taichu-info' }] }, root)
-    await call(built, 'workspace_create', { workspace: 'feat-b', repos: [{ name: 'taichu-web' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-a', repos: [{ name: 'taichu-info' }], fetch: false }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-b', repos: [{ name: 'taichu-web' }], fetch: false }, root)
     await storeToken(built.ctx, 'gitee.com', 'gitee_test', ['gitee.com'], ['github.com'])
 
     let calls = 0
@@ -4016,7 +4016,7 @@ describe('github pull requests', () => {
     await run('git', ['remote', 'add', 'origin', 'git@github.com:acme/taichu-web.git'], { cwd: repo })
     await run('git', ['branch', '-M', 'main'], { cwd: repo })
     const built = await install(root, {})
-    await call(built, 'workspace_create', { workspace: 'feat-gh', repos: [{ name: 'taichu-web' }] }, root)
+    await call(built, 'workspace_create', { workspace: 'feat-gh', repos: [{ name: 'taichu-web' }], fetch: false }, root)
     await storeToken(built.ctx, 'github.com', 'ghp_test', ['gitee.com'], ['github.com'])
 
     const fetchImpl = async () => ({
