@@ -199,7 +199,11 @@ export async function commitFiles(
   rev: string,
   signal?: AbortSignal,
 ): Promise<CommitFile[]> {
-  const result = await gitWithFetchRetry(dir, ['show', '--numstat', '--no-renames', '--format=', '-z', rev], {
+  // A merge commit's default patch is a combined diff, which is empty for a
+  // clean merge even though the stat below lists what the merge brought in.
+  // Read every commit against its first parent so the file list and patch
+  // describe the same change.
+  const result = await gitWithFetchRetry(dir, ['show', '--diff-merges=first-parent', '--numstat', '--no-renames', '--format=', '-z', rev], {
     signal,
     timeoutMs: Math.max(settings.gitTimeoutMs, 30_000),
   })
@@ -228,7 +232,7 @@ export async function commitPatch(
 ): Promise<PatchResult> {
   // No commit header: the panel shows the commit metadata itself, and the patch
   // must start at `diff --git` so its line numbers belong to the file.
-  const args = ['show', '--no-color', '--unified=3', '--format=', rev]
+  const args = ['show', '--diff-merges=first-parent', '--no-color', '--unified=3', '--format=', rev]
   if (file !== undefined && file !== '') args.push('--', file)
   const result = await gitWithFetchRetry(dir, args, {
     signal,
