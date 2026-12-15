@@ -741,69 +741,153 @@ function splitLineStyle(text: string, wrap: boolean): CSSProperties {
   }
 }
 
-/**
- * Approximate the monospace cells a diff line occupies.
- *
- * Wide (CJK/emoji) glyphs count as two cells, tabs as eight, and combining
- * marks as none. The estimate is deliberately conservative: a little extra
- * width is harmless, while an underestimated column would clip the line.
- * @param text - one diff line, including its +/- prefix.
- * @returns the width in `ch` units.
- */
-function lineDisplayCells(text: string): number {
-  let cells = 0
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0
-    if (char === '\t') cells += 8
-    else if (code >= 0x0300 && code <= 0x036f) continue
-    else if ((code >= 0xfe00 && code <= 0xfe0f) || code === 0x200b || code === 0x200d) continue
-    else if (isWideCodePoint(code)) cells += 2
-    else cells += 1
-  }
-  return cells
-}
+/** One line row of the rendered diff. */
+type DiffLineRow = Extract<PatchRow, { kind: 'line' }>
+
+/** A full-width meta/hunk row or a contiguous block of paired line rows. */
+type SplitBlock =
+  | { kind: 'lines', lines: DiffLineRow[] }
+  | { kind: 'text', text: string, hunk: boolean }
 
 /**
- * Whether a code point is rendered double-width in a monospace font.
- * @param code - Unicode code point.
- * @returns true for East Asian wide/fullwidth and emoji ranges.
- */
-function isWideCodePoint(code: number): boolean {
-  return (code >= 0x1100 && code <= 0x115f)
-    || (code >= 0x2e80 && code <= 0xa4cf)
-    || (code >= 0xac00 && code <= 0xd7a3)
-    || (code >= 0xf900 && code <= 0xfaff)
-    || (code >= 0xfe10 && code <= 0xfe19)
-    || (code >= 0xfe30 && code <= 0xfe6f)
-    || (code >= 0xff00 && code <= 0xff60)
-    || (code >= 0xffe0 && code <= 0xffe6)
-    || (code >= 0x1f300 && code <= 0x1faff)
-    || (code >= 0x20000 && code <= 0x3fffd)
-}
-
-/**
- * Size the two text columns of a non-wrapping split diff.
+ * Group rendered rows into meta/hunk rows and contiguous line blocks.
  *
- * The two sides share the same column widths row by row. Sizing every row from
- * the longest line on each side keeps the columns aligned and lets the diff
- * container scroll horizontally instead of clipping at half the pane.
+ * A block is the unit that gets the two independent side panes: everything
+ * between two hunk headers belongs to the same block, so its rows stay aligned
+ * in both panes.
  * @param rows - the rendered diff rows.
- * @returns the grid template and the minimum row width.
+ * @returns the ordered blocks.
  */
-function splitDiffLayout(rows: PatchRow[]): { template: string, minWidth: string } {
-  let oldCells = 8
-  let newCells = 8
+function splitBlocks(rows: PatchRow[]): SplitBlock[] {
+  const blocks: SplitBlock[] = []
+  let lines: DiffLineRow[] = []
+  const flush = (): void => {
+    if (lines.length > 0) {
+      blocks.push({ kind: 'lines', lines })
+      lines = []
+    }
+  }
   for (const row of rows) {
-    if (row.kind !== 'line') continue
-    oldCells = Math.max(oldCells, lineDisplayCells(row.old?.text ?? ''))
-    newCells = Math.max(newCells, lineDisplayCells(row.new?.text ?? ''))
+    if (row.kind === 'line') {
+      lines.push(row)
+      continue
+    }
+    flush()
+    blocks.push({ kind: 'text', text: row.text, hunk: row.kind === 'hunk' })
   }
-  const oldWidth = oldCells + 4
-  const newWidth = newCells + 4
-  return {
-    template: `44px minmax(calc(${oldWidth}ch + 12px), 1fr) 44px minmax(calc(${newWidth}ch + 12px), 1fr)`,
-    minWidth: `calc(130px + ${oldWidth + newWidth}ch)`,
-  }
+  flush()
+  return blocks
+}
+
+/**
+ * Non-wrapping split lines: each side keeps its own line numbers and scrolls
+ * its own text horizontally.
+ *
+ * Both sides therefore stay visible. Growing every row to the longest line
+ * made the whole diff wider than the pane and pushed the new side off screen.
+ * @param lines - paired old/new rows of one block.
+ * @param clickedLine - currently selected logical line.
+ * @param onLine - selects a line in both side rows.
+ * @returns the two-pane block.
+ */
+function SplitLineBlock(props: {
+  lines: DiffLineRow[]
+  clickedLine?: number
+  onLine: (line: number) => void
+}): ReactNode {
+  const { lines, clickedLine, onLine } = props
+  const side = (which: 'old' | 'new'): ReactNode => (
+    <div style={{ display: 'flex', minWidth: 0 }}>
+      <div style={{ display: 'grid', flex: 'none', width: 44, alignContent: 'start' }}>
+        {lines.map((row, index) => {
+          const current = row.new?.no ?? row.old?.no
+          const active = current !== undefined && clickedLine === current
+          const number = which === 'old' ? row.old?.no : row.new?.no
+          return (
+            <div
+              key={index}
+              data-diff-line={which === 'old' ? current : undefined}
+              onClick={() => { if (current !== undefined) onLine(current) }}
+              style={{
+                textAlign: 'right',
+                paddingRight: 8,
+                color: TOKEN.muted,
+                userSelect: 'none',
+                whiteSpace: 'pre',
+                cursor: current === undefined ? 'default' : 'pointer',
+                background: active ? 'rgba(47,85,232,0.12)' : 'transparent',
+                boxShadow: active ? `inset 2px 0 0 ${ACCENT}` : 'none',
+              }}
+            >
+              {number ?? ''}
+            </div>
+          )
+        })}
+      </div>
+      <div style={{ flex: '1 1 auto', minWidth: 0, overflowX: 'auto' }}>
+        <div style={{ width: 'max-content', minWidth: '100%' }}>
+          {lines.map((row, index) => {
+            const current = row.new?.no ?? row.old?.no
+            const active = current !== undefined && clickedLine === current
+            const text = which === 'old' ? row.old?.text ?? '' : row.new?.text ?? ''
+            return (
+              <div
+                key={index}
+                onClick={() => { if (current !== undefined) onLine(current) }}
+                style={{
+                  whiteSpace: 'pre',
+                  cursor: current === undefined ? 'default' : 'pointer',
+                  ...diffLineStyle(text),
+                  ...(active ? { background: 'rgba(47,85,232,0.12)' } : {}),
+                }}
+              >
+                {text}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', columnGap: 6, alignItems: 'start' }}>
+      {side('old')}
+      {side('new')}
+    </div>
+  )
+}
+
+/**
+ * Full-width meta/hunk rows plus the two-pane line blocks of a non-wrapping
+ * split diff.
+ * @param rows - the rendered diff rows.
+ * @param clickedLine - currently selected logical line.
+ * @param onLine - selects a line in both side rows.
+ * @returns the split diff body.
+ */
+function SplitDiffPanes(props: {
+  rows: PatchRow[]
+  clickedLine?: number
+  onLine: (line: number) => void
+}): ReactNode {
+  const { rows, clickedLine, onLine } = props
+  const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
+  return (
+    <>
+      {splitBlocks(rows).map((block, index) => {
+        if (block.kind === 'lines') {
+          return <SplitLineBlock key={index} lines={block.lines} clickedLine={clickedLine} onLine={onLine} />
+        }
+        return (
+          <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
+            <span style={gutter} />
+            <span style={gutter} />
+            <span style={{ flex: '1 1 auto', color: TOKEN.muted, padding: block.hunk ? '2px 6px' : '0 6px' }}>{block.text}</span>
+          </div>
+        )
+      })}
+    </>
+  )
 }
 
 /** Body of the right-sidebar review tab: local PR range, files, and comparison. */
@@ -967,11 +1051,11 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const trackScroll = useCallback((): void => {
     const container = diffRef.current
     if (container === null) return
-    const top = container.scrollTop
+    const top = container.getBoundingClientRect().top
     let current: number | undefined
     const elements = Array.from(container.querySelectorAll<HTMLElement>('[data-diff-line]'))
     for (const element of elements) {
-      if (element.offsetTop + element.offsetHeight > top + 2) {
+      if (element.getBoundingClientRect().bottom > top + 2) {
         const value = Number(element.dataset.diffLine)
         if (Number.isFinite(value)) current = value
         break
@@ -1048,7 +1132,6 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     </button>
   )
   const rows = patch === undefined ? [] : patchRows(patch, split)
-  const splitLayout = split && !wrap ? splitDiffLayout(rows) : undefined
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
     <div ref={rootRef} style={PANEL}>
@@ -1133,9 +1216,19 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
             lineHeight: 1.5,
             background: TOKEN.surface,
             whiteSpace: wrap ? 'pre-wrap' : 'pre',
+            ...(split && !wrap ? { overflowX: 'hidden' } : {}),
           }}
         >
-          {rows.map((row, index) => {
+          {split && !wrap ? (
+            <SplitDiffPanes
+              rows={rows}
+              clickedLine={clickedLine}
+              onLine={(line) => {
+                setClickedLine(line)
+                saveView({ line })
+              }}
+            />
+          ) : rows.map((row, index) => {
             if (row.kind === 'meta') {
               return (
                 <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
@@ -1195,8 +1288,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 }}
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: splitLayout?.template ?? '44px minmax(0,1fr) 44px minmax(0,1fr)',
-                  ...(splitLayout === undefined ? {} : { minWidth: splitLayout.minWidth }),
+                  gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)',
                   columnGap: 6,
                   alignItems: 'start',
                   cursor: 'pointer',
@@ -1498,11 +1590,11 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   useEffect(() => {
     const container = diffRef.current
     if (container === null) return
-    const top = container.scrollTop
+    const top = container.getBoundingClientRect().top
     let current: number | undefined
     const elements = Array.from(container.querySelectorAll<HTMLElement>('[data-diff-line]'))
     for (const element of elements) {
-      if (element.offsetTop + element.offsetHeight > top + 2) {
+      if (element.getBoundingClientRect().bottom > top + 2) {
         const value = Number(element.dataset.diffLine)
         if (Number.isFinite(value)) current = value
         break
@@ -1532,7 +1624,6 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   }
   const changes = page?.changes ?? []
   const rows = patch === undefined ? [] : patchRows(patch, split)
-  const splitLayout = split && !wrap ? splitDiffLayout(rows) : undefined
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
     <div ref={rootRef} style={PANEL}>
@@ -1720,9 +1811,16 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
             border: `1px solid ${TOKEN.border}`, borderRadius: 6, padding: '4px 0',
             fontFamily: MONO, fontSize: 11, lineHeight: 1.5, background: TOKEN.surface,
             whiteSpace: wrap ? 'pre-wrap' : 'pre',
+            ...(split && !wrap ? { overflowX: 'hidden' } : {}),
           }}
         >
-          {rows.map((row, index) => {
+          {split && !wrap ? (
+            <SplitDiffPanes
+              rows={rows}
+              clickedLine={clickedLine}
+              onLine={(line) => setClickedLine(line)}
+            />
+          ) : rows.map((row, index) => {
             if (row.kind === 'meta') {
               return (
                 <div key={index} style={{ display: 'flex', whiteSpace: 'pre' }}>
@@ -1752,8 +1850,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                   onClick={() => { if (current !== undefined) setClickedLine(current) }}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: splitLayout?.template ?? '44px minmax(0,1fr) 44px minmax(0,1fr)',
-                    ...(splitLayout === undefined ? {} : { minWidth: splitLayout.minWidth }),
+                    gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)',
                     columnGap: 6,
                     alignItems: 'start',
                     cursor: current === undefined ? 'default' : 'pointer',
