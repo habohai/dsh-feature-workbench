@@ -21,11 +21,14 @@ import {
   currentBranch,
   defaultBranch,
   git,
+  isBareRepository,
   isDirectory,
   isDirty,
   pathExists,
+  refExists,
   repositoryRoot,
   worktreeEntries,
+  type GitOptions,
 } from './git.js'
 import { branchForFeature, isRemoteSource, nameFromRemote, workspacePath, requireWorkspaceName, requireRepositoryName } from './layout.js'
 import { mapLimit } from './async.js'
@@ -277,6 +280,50 @@ function normalizeRepoSpecs(input: unknown): RepoSpec[] {
 }
 
 /**
+ * Resolve the repository a remote URL's project-level directory stands for.
+ *
+ * A checkout or linked worktree counts only when the directory itself is the
+ * worktree root; a plain folder nested in some other repository must not make
+ * that outer repository the source. A bare repository has no work tree, so its
+ * own root is the repository.
+ * @param path - canonical project-level directory.
+ * @param options - cancellation and timeout.
+ * @returns the repository directory, or undefined when the path is not one.
+ */
+async function repositoryAt(path: string, options: GitOptions): Promise<string | undefined> {
+  const top = await repositoryRoot(path, options)
+  if (top !== undefined) return await canonicalPath(path) === top ? top : undefined
+  return await isBareRepository(path, options) ? await canonicalPath(path) : undefined
+}
+
+/**
+ * Ref a new branch starts from.
+ *
+ * An explicit base always wins. Otherwise a fetched remote-tracking trunk is
+ * authoritative, so the new worktree starts from what was just fetched rather
+ * than from an older local branch.
+ * @param repository - repository directory.
+ * @param spec - repository request.
+ * @param preferRemote - whether fetching was requested.
+ * @param options - cancellation and timeout.
+ * @returns a ref name Git can use as the start point.
+ */
+async function startingRef(
+  repository: string,
+  spec: RepoSpec,
+  preferRemote: boolean,
+  options: GitOptions,
+): Promise<string> {
+  if (spec.base !== undefined) return spec.base
+  const trunk = await defaultBranch(repository, options)
+  if (trunk === undefined) return 'HEAD'
+  if (preferRemote && await refExists(repository, `refs/remotes/origin/${trunk}`, options)) {
+    return `origin/${trunk}`
+  }
+  return trunk
+}
+
+/**
  * Create (or reuse) one repository's worktree inside a workspace directory.
  * @param request - workspace context and repository specification.
  * @returns the per-repository result row.
@@ -299,16 +346,31 @@ async function ensureRepoWorktree(request: {
     // A remote source means "this repository", not "this checkout": reuse the
     // project-level clone when it exists, otherwise clone it there first.
     source = await canonicalPath(join(root, spec.name))
-    if (!(await pathExists(source))) {
+    if (await pathExists(source)) {
+      repository = await repositoryAt(source, options)
+      if (repository === undefined) {
+        if (!(await isDirectory(source))) {
+          throw new Error(`路径已存在但不是目录：${source}；请移走或改名后重试`)
+        }
+        const entries = await readdir(source)
+        if (entries.length > 0) {
+          throw new Error(
+            `本地同名目录已存在但不是 Git 仓库：${source}；请移走或改名后重试，`
+            + '或把 repos[].source 指向已有的仓库目录',
+          )
+        }
+      }
+    }
+    if (repository === undefined) {
       const clone = await git(['clone', spec.source, source], {
         signal: exec.signal,
         timeoutMs: Math.max(settings.gitTimeoutMs, CLONE_TIMEOUT_MS),
         allowFailure: true,
       })
       if (!clone.ok) throw new Error(`clone failed: ${clone.detail}`)
+      repository = await repositoryAt(source, options)
+      if (repository === undefined) throw new Error(`${source} is not a Git repository after clone`)
     }
-    repository = await repositoryRoot(source, options)
-    if (repository === undefined) throw new Error(`${source} is not a Git repository after clone`)
   } else {
     source = await canonicalPath(spec.source ?? join(root, spec.name))
     if (!(await pathExists(source))) {
@@ -319,8 +381,11 @@ async function ensureRepoWorktree(request: {
   }
   if (request.fetch === true) {
     // Optional: follow the remote trunk. Failures are non-fatal (offline use is normal);
-    // the create still proceeds from whatever the local refs hold.
-    await git(['-C', repository, 'fetch', '--prune', 'origin'], {
+    // the create still proceeds from whatever the local refs hold. The explicit
+    // refspec also covers bare clones created without a remote.origin.fetch
+    // mapping: there a plain fetch would update only FETCH_HEAD, leaving
+    // origin/<trunk> stale (or missing) for the base below.
+    await git(['-C', repository, 'fetch', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'], {
       ...options,
       timeoutMs: Math.max(settings.gitTimeoutMs, 60_000),
       allowFailure: true,
@@ -352,7 +417,7 @@ async function ensureRepoWorktree(request: {
     throw new Error(`directory already exists but is not a registered worktree of ${repository}: ${target}`)
   }
   if (detached) {
-    const base = spec.base ?? (await defaultBranch(repository, options)) ?? 'HEAD'
+    const base = await startingRef(repository, spec, request.fetch === true, options)
     const added = await git(['-C', repository, 'worktree', 'add', '--detach', target, base], { ...options, allowFailure: true })
     if (!added.ok) throw new Error(added.detail)
     return { name: spec.name, slot: spec.slot, status: 'created', path: target, branch: '', source: repository }
@@ -394,7 +459,7 @@ async function ensureRepoWorktree(request: {
   // A repository picked from the list starts from its **default trunk**, not from
   // whatever happens to be checked out in the main checkout (that copy is often on
   // a workspace branch). An explicit `base` still wins.
-  const base = spec.base ?? (await defaultBranch(repository, options)) ?? 'HEAD'
+  const base = await startingRef(repository, spec, request.fetch === true, options)
   await git(['-C', repository, 'worktree', 'add', '-b', branch, target, base], options)
   return { name: spec.name, slot: spec.slot, status: 'created', path: target, branch, source: repository }
 }

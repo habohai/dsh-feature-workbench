@@ -4366,6 +4366,113 @@ describe('session workspace', () => {
     assert.equal(branch.stdout.trim(), 'feat/cloned')
   })
 
+  test('reuses an existing local clone and starts from the fetched remote trunk', { timeout: 60_000 }, async () => {
+    const originRoot = await tempProject()
+    const upstream = await initRepo(join(originRoot, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: upstream })
+    const root = await tempProject()
+    const local = join(root, 'taichu-info')
+    await run('git', ['clone', '-q', `file://${upstream}`, local])
+
+    await writeFile(join(upstream, 'next.txt'), 'next\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: upstream })
+    await run('git', ['commit', '-qm', 'remote trunk advanced'], { cwd: upstream })
+    const remoteHead = (await run('git', ['rev-parse', 'HEAD'], { cwd: upstream })).stdout.trim()
+
+    const built = await install(root, {})
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-existing',
+      repos: [{ source: `file://${upstream}` }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created.repos))
+    assert.equal(created.repos[0].status, 'created')
+    assert.equal(created.repos[0].source, await canonicalPath(local), 'the project-level clone is reused')
+
+    const target = join(root, 'feat-existing', 'taichu-info')
+    const branch = await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: target })
+    assert.equal(branch.stdout.trim(), 'feat/existing')
+    const worktreeHead = (await run('git', ['rev-parse', 'HEAD'], { cwd: target })).stdout.trim()
+    assert.equal(worktreeHead, remoteHead, 'the new branch starts from the fetched trunk')
+    const localHead = (await run('git', ['rev-parse', 'HEAD'], { cwd: local })).stdout.trim()
+    assert.notEqual(localHead, remoteHead, 'the existing local checkout is not moved')
+  })
+
+  test('reuses an existing bare repository and starts from the fetched remote trunk', { timeout: 60_000 }, async () => {
+    const originRoot = await tempProject()
+    const upstream = await initRepo(join(originRoot, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: upstream })
+    const root = await tempProject()
+    const bare = join(root, 'taichu-info')
+    await run('git', ['clone', '-q', '--bare', `file://${upstream}`, bare])
+
+    await writeFile(join(upstream, 'next.txt'), 'next\n', 'utf8')
+    await run('git', ['add', '.'], { cwd: upstream })
+    await run('git', ['commit', '-qm', 'remote trunk advanced'], { cwd: upstream })
+    const remoteHead = (await run('git', ['rev-parse', 'HEAD'], { cwd: upstream })).stdout.trim()
+
+    const built = await install(root, {})
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-bare',
+      repos: [{ source: `file://${upstream}` }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created.repos))
+    assert.equal(created.repos[0].status, 'created')
+    assert.equal(created.repos[0].source, await canonicalPath(bare), 'the bare repository itself is reused')
+    assert.equal(
+      (await run('git', ['-C', bare, 'rev-parse', '--is-bare-repository'], {})).stdout.trim(),
+      'true',
+      'no second non-bare clone was created at the same path',
+    )
+
+    const target = join(root, 'feat-bare', 'taichu-info')
+    const branch = await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: target })
+    assert.equal(branch.stdout.trim(), 'feat/bare')
+    const worktreeHead = (await run('git', ['rev-parse', 'HEAD'], { cwd: target })).stdout.trim()
+    assert.equal(worktreeHead, remoteHead, 'the new branch starts from the fetched trunk')
+    const originMain = (await run('git', ['-C', bare, 'rev-parse', 'origin/main'], {})).stdout.trim()
+    assert.equal(originMain, remoteHead, 'fetch filled the missing remote-tracking ref in the bare clone')
+  })
+
+  test('clones a remote into an existing empty same-name directory', { timeout: 60_000 }, async () => {
+    const originRoot = await tempProject()
+    const upstream = await initRepo(join(originRoot, 'taichu-info'))
+    await run('git', ['branch', '-M', 'main'], { cwd: upstream })
+    const root = await tempProject()
+    const local = join(root, 'taichu-info')
+    await mkdir(local)
+    const built = await install(root, {})
+
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-empty',
+      repos: [{ source: `file://${upstream}` }],
+    }, root)
+    assert.equal(created.ok, true, JSON.stringify(created.repos))
+    assert.equal(created.repos[0].status, 'created')
+    const top = (await run('git', ['-C', local, 'rev-parse', '--show-toplevel'], {})).stdout.trim()
+    assert.equal(await canonicalPath(top), await canonicalPath(local))
+    assert.equal((await stat(join(root, 'feat-empty', 'taichu-info'))).isDirectory(), true)
+  })
+
+  test('refuses to clone over a non-empty directory that is not a Git repository', { timeout: 60_000 }, async () => {
+    const originRoot = await tempProject()
+    const upstream = await initRepo(join(originRoot, 'taichu-info'))
+    const root = await tempProject()
+    const local = join(root, 'taichu-info')
+    await mkdir(local, { recursive: true })
+    await writeFile(join(local, 'keep.txt'), 'keep me\n', 'utf8')
+    const built = await install(root, {})
+
+    const created = await call(built, 'workspace_create', {
+      workspace: 'feat-taken',
+      repos: [{ source: `file://${upstream}` }],
+    }, root)
+    assert.equal(created.ok, false)
+    assert.equal(created.repos[0].status, 'failed')
+    assert.match(created.repos[0].error, /不是 Git 仓库/u)
+    assert.equal(await readFile(join(local, 'keep.txt'), 'utf8'), 'keep me\n')
+    await assert.rejects(stat(join(local, '.git')))
+  })
+
   test('creates and binds a workspace from the panel form', { timeout: 60_000 }, async () => {
     const root = await tempProject()
     await initRepo(join(root, 'taichu-info'))

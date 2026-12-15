@@ -286,8 +286,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
       + 'Use it instead of creating sibling checkouts such as <repo>-<workspace> or scattering worktrees in the project root. '
       + 'It also scaffolds <workspace>/docs (prd.md, pr/, bugs/) and the WORKSPACE.md index. '
       + 'An existing worktree or branch is reused, and failures are reported per repository so the rest still proceed. '
-      + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL without a local '
-      + 'checkout is cloned to <project>/<repo> first. Pass repos: [] to create a docs-only Workspace for an '
+      + 'A repository may be given as a local checkout path or a Git URL (Gitee included): a URL reuses '
+      + '<project>/<repo> when that directory is already a checkout or bare repository (fetching it '
+      + 'first), and is cloned there when missing. Pass repos: [] to create a docs-only Workspace for an '
       + 'investigation, then add repositories later with the same tool. Entering a worktree binds this Session to '
       + 'the Workspace. By default it then asks the basic-info questions that fill the Workspace AGENTS.md, so the '
       + 'human answers once; pass interview: false to skip that. Returns each worktree path and branch.',
@@ -308,9 +309,9 @@ export function registerTools(ctx: WorkbenchContext, settings: WorkbenchSettings
             properties: {
               name: { type: 'string', description: 'Real repository name. May be omitted when source is a URL, then it comes from the URL tail.' },
               slot: { type: 'string', description: 'Worktree directory name inside the workspace. Defaults to name. Use this for multiple worktrees from one repository.' },
-              source: { type: 'string', description: 'Existing main checkout path or a Git URL (https/ssh/git/file). A URL without a local checkout at <project>/<name> is cloned there first. Defaults to <project>/<name>.' },
+              source: { type: 'string', description: 'Existing main checkout path or a Git URL (https/ssh/git/file). A URL reuses a checkout or bare repository at <project>/<name> (fetching it first); a missing or empty directory is cloned there. Defaults to <project>/<name>.' },
               branch: { type: 'string', description: 'Branch to use. Defaults to <kind>/<workspace without prefix>.' },
-              base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to the repository\'s default trunk (origin/HEAD → main → master), falling back to HEAD.' },
+              base: { type: 'string', description: 'Commit or branch the new branch starts from. Defaults to the fetched origin/<trunk> when fetch is on, otherwise the local trunk, falling back to HEAD.' },
               integrationBranch: { type: 'string', description: 'Optional shared integration/release branch for this repository (e.g. dev). Omit to release the feature branch directly.' },
               kind: { type: 'string', enum: ['dev', 'contract'], description: 'Use "contract" for an interface-contract repository: it is writable but released by its own short-lived branch and tag, not with this Workspace.' },
             },
