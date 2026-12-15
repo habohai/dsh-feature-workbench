@@ -741,6 +741,71 @@ function splitLineStyle(text: string, wrap: boolean): CSSProperties {
   }
 }
 
+/**
+ * Approximate the monospace cells a diff line occupies.
+ *
+ * Wide (CJK/emoji) glyphs count as two cells, tabs as eight, and combining
+ * marks as none. The estimate is deliberately conservative: a little extra
+ * width is harmless, while an underestimated column would clip the line.
+ * @param text - one diff line, including its +/- prefix.
+ * @returns the width in `ch` units.
+ */
+function lineDisplayCells(text: string): number {
+  let cells = 0
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0
+    if (char === '\t') cells += 8
+    else if (code >= 0x0300 && code <= 0x036f) continue
+    else if ((code >= 0xfe00 && code <= 0xfe0f) || code === 0x200b || code === 0x200d) continue
+    else if (isWideCodePoint(code)) cells += 2
+    else cells += 1
+  }
+  return cells
+}
+
+/**
+ * Whether a code point is rendered double-width in a monospace font.
+ * @param code - Unicode code point.
+ * @returns true for East Asian wide/fullwidth and emoji ranges.
+ */
+function isWideCodePoint(code: number): boolean {
+  return (code >= 0x1100 && code <= 0x115f)
+    || (code >= 0x2e80 && code <= 0xa4cf)
+    || (code >= 0xac00 && code <= 0xd7a3)
+    || (code >= 0xf900 && code <= 0xfaff)
+    || (code >= 0xfe10 && code <= 0xfe19)
+    || (code >= 0xfe30 && code <= 0xfe6f)
+    || (code >= 0xff00 && code <= 0xff60)
+    || (code >= 0xffe0 && code <= 0xffe6)
+    || (code >= 0x1f300 && code <= 0x1faff)
+    || (code >= 0x20000 && code <= 0x3fffd)
+}
+
+/**
+ * Size the two text columns of a non-wrapping split diff.
+ *
+ * The two sides share the same column widths row by row. Sizing every row from
+ * the longest line on each side keeps the columns aligned and lets the diff
+ * container scroll horizontally instead of clipping at half the pane.
+ * @param rows - the rendered diff rows.
+ * @returns the grid template and the minimum row width.
+ */
+function splitDiffLayout(rows: PatchRow[]): { template: string, minWidth: string } {
+  let oldCells = 8
+  let newCells = 8
+  for (const row of rows) {
+    if (row.kind !== 'line') continue
+    oldCells = Math.max(oldCells, lineDisplayCells(row.old?.text ?? ''))
+    newCells = Math.max(newCells, lineDisplayCells(row.new?.text ?? ''))
+  }
+  const oldWidth = oldCells + 4
+  const newWidth = newCells + 4
+  return {
+    template: `44px minmax(calc(${oldWidth}ch + 12px), 1fr) 44px minmax(calc(${newWidth}ch + 12px), 1fr)`,
+    minWidth: `calc(130px + ${oldWidth + newWidth}ch)`,
+  }
+}
+
 /** Body of the right-sidebar review tab: local PR range, files, and comparison. */
 export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
   const { ctx } = props
@@ -983,6 +1048,7 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
     </button>
   )
   const rows = patch === undefined ? [] : patchRows(patch, split)
+  const splitLayout = split && !wrap ? splitDiffLayout(rows) : undefined
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
     <div ref={rootRef} style={PANEL}>
@@ -1129,7 +1195,8 @@ export function ReviewBody(props: { ctx: ClientContext }): ReactNode {
                 }}
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)',
+                  gridTemplateColumns: splitLayout?.template ?? '44px minmax(0,1fr) 44px minmax(0,1fr)',
+                  ...(splitLayout === undefined ? {} : { minWidth: splitLayout.minWidth }),
                   columnGap: 6,
                   alignItems: 'start',
                   cursor: 'pointer',
@@ -1465,6 +1532,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
   }
   const changes = page?.changes ?? []
   const rows = patch === undefined ? [] : patchRows(patch, split)
+  const splitLayout = split && !wrap ? splitDiffLayout(rows) : undefined
   const gutter: CSSProperties = { flex: 'none', width: 44, textAlign: 'right', paddingRight: 8, color: TOKEN.muted, userSelect: 'none' }
   return (
     <div ref={rootRef} style={PANEL}>
@@ -1567,7 +1635,7 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
               {(page?.commits ?? []).length > 0 && (
                 <div style={{ fontSize: 10.5, color: TOKEN.muted, padding: '2px 0' }}>最近提交</div>
               )}
-              <div style={{ maxHeight: 220, overflow: 'auto' }}>
+              <div style={pinned ? { maxHeight: 220, overflow: 'auto' } : undefined}>
                 <CommitList
                   commits={page?.commits ?? []}
                   selectedSha={selection.commit.sha}
@@ -1684,7 +1752,8 @@ export function HistoryBody(props: { ctx: ClientContext }): ReactNode {
                   onClick={() => { if (current !== undefined) setClickedLine(current) }}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '44px minmax(0,1fr) 44px minmax(0,1fr)',
+                    gridTemplateColumns: splitLayout?.template ?? '44px minmax(0,1fr) 44px minmax(0,1fr)',
+                    ...(splitLayout === undefined ? {} : { minWidth: splitLayout.minWidth }),
                     columnGap: 6,
                     alignItems: 'start',
                     cursor: current === undefined ? 'default' : 'pointer',
