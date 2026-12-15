@@ -3316,6 +3316,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
   }
 
   if (result !== undefined) {
+    const occupiedRows = result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined)
     return (
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
         <div style={HEADER}>
@@ -3326,8 +3327,9 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
           <div style={{ color: TOKEN.muted, fontSize: 11.5, lineHeight: 1.7, marginBottom: 8 }}>
             目录已创建：<span style={{ fontFamily: MONO }}>{result.workspaceDir}</span>
             <br />
-            下面这些仓库的分支已经被别的目录占用，可以直接把那个目录**移进**这个需求里
-            （分支不变、未提交改动一起带走），等于把分支从旧位置解绑、挂到新位置：
+            {occupiedRows.length > 0
+              ? '下面这些仓库的分支已经被别的目录占用，可以直接把那个目录移进这个需求里（分支不变、未提交改动一起带走），等于把分支从旧位置解绑、挂到新位置：'
+              : '以下仓库没有处理成功，请按每行的错误处理后重试：'}
           </div>
           {result.repos.map(row => {
             const statusText = row.status === 'failed' ? '失败'
@@ -3374,13 +3376,12 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
               </div>
             )
           })}
-          {result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length > 1 && (
+          {occupiedRows.length > 1 && (
             <button
               type="button"
               style={{ ...primaryButton(), marginBottom: 8 }}
               onClick={() => {
-                const rows = result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined)
-                void rows.reduce<Promise<unknown>>(
+                void occupiedRows.reduce<Promise<unknown>>(
                   (chain, row) => chain.then(() => adoptIntoFeature(sessionId, {
                     workspace: result.workspace,
                     path: row.occupied ?? '',
@@ -3392,7 +3393,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
                 })
               }}
             >
-              全部移到 {result.workspace}（{result.repos.filter(row => row.status === 'failed' && row.occupied !== undefined).length} 个）
+              全部移到 {result.workspace}（{occupiedRows.length} 个）
             </button>
           )}
           {result.warnings.map(warning => (
@@ -3637,7 +3638,7 @@ function CreatePanel(props: { sessionId?: string; initialFeature?: string; onCan
 
         <div style={{ fontSize: 12, fontWeight: 600, margin: '14px 0 4px' }}>或粘贴仓库地址</div>
         <div style={{ color: TOKEN.muted, fontSize: 10.5, marginBottom: 4 }}>
-          一行一个；本地没有时先 clone 到项目目录
+          一行一个；已有同名仓库（含裸仓库）直接复用，没有才 clone 到项目目录
         </div>
         <textarea
           rows={2}

@@ -337,6 +337,22 @@ export async function repositoryRoot(path: string, options: GitOptions = {}): Pr
 }
 
 /**
+ * Whether a directory is itself a bare repository.
+ *
+ * A bare repository has no work tree, so `repositoryRoot()` cannot name it;
+ * the common Git directory and the worktree host live in one directory. Only
+ * the repository root qualifies — a subdirectory of a normal checkout is not
+ * bare.
+ * @param path - candidate directory.
+ * @param options - cancellation and timeout.
+ * @returns whether `path` is a bare repository root.
+ */
+export async function isBareRepository(path: string, options: GitOptions = {}): Promise<boolean> {
+  const result = await git(['-C', path, 'rev-parse', '--is-bare-repository'], { ...options, allowFailure: true })
+  return result.ok && result.stdout.trim() === 'true'
+}
+
+/**
  * List the worktrees registered by the repository containing `path`.
  * @param path - repository directory.
  * @param options - cancellation and timeout.
@@ -356,6 +372,21 @@ export async function worktreeEntries(path: string, options: GitOptions = {}): P
  */
 export async function branchExists(repository: string, branch: string, options: GitOptions = {}): Promise<boolean> {
   const result = await git(['-C', repository, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], {
+    ...options,
+    allowFailure: true,
+  })
+  return result.ok
+}
+
+/**
+ * Whether a fully qualified ref resolves in a repository.
+ * @param repository - repository directory.
+ * @param ref - full ref name, such as `refs/remotes/origin/main`.
+ * @param options - cancellation and timeout.
+ * @returns whether the ref exists.
+ */
+export async function refExists(repository: string, ref: string, options: GitOptions = {}): Promise<boolean> {
+  const result = await git(['-C', repository, 'rev-parse', '--verify', '--quiet', ref], {
     ...options,
     allowFailure: true,
   })
